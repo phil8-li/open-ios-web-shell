@@ -41,3 +41,10 @@ Target: Add opt-in native theme and navigation providers. Verify four combinatio
   - `NavigationProvider` origin-trust invariant tests in [PolicyTests.swift](../Tests/WebShellTests/PolicyTests.swift).
 - **Remaining limitations:**
   - End-to-end Swift-to-JS cross-process execution inside `WKWebView` across the 4 client/host combinations requires macOS/iOS simulator or device testing.
+
+## Structured v2 and burst handling
+
+- Implemented: generation-bound timers, separate Retry and teardown lifetimes, script newline escaping, direct Data decoding, cached origin and capability checks, bounded tab snapshots, payload-free diagnostics, batch coalescing and host-gated v2 haptics, sheets and viewport metrics.
+- Preserve the existing 1–5 native destination policy. The 100-destination [stress suite](../test.mjs) exercises independent web readers, not hundreds of native views.
+- Before device rollout, run [Swift tests](../Tests/WebShellTests/StructuredBridgeTests.swift), the simulator build and [device checks](TESTING.md) including long-running memory profiles. Do not infer on-device performance from [Node measurements](../bench.mjs).
+- Offline assets, network interception, persistent storage and effect policy remain app-owned. Do not install a global URL handler or relax origin checks for caching.

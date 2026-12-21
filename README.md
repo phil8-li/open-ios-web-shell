@@ -34,13 +34,16 @@ let tabs = makeWebShell(config)
 ### Opt-in `ShellOptions` and providers
 
 ```swift
-let options = ShellOptions(
+var options = ShellOptions(
     sharedWebView: true,
     handshakeTimeout: 3.0,
     bridgeProvider: myBridgeProvider,       // opt-in app-owned script injection & epoch factory
     themeProvider: myThemeProvider,         // opt-in native theme tokens (never required)
     navigationProvider: myNavProvider       // opt-in hook run ONLY after origin trust passes
 )
+// Optional. The bridge provider must also advertise "haptics" and/or "sheet".
+options.hapticProvider = myHapticProvider
+options.sheetProvider = mySheetProvider
 let tabs = makeWebShell(config, options: options)
 ```
 
@@ -48,6 +51,18 @@ let tabs = makeWebShell(config, options: options)
 - **`ShellConfig.permits(_:)` & `WebOrigin`:** unified canonical origin checks comparing scheme, host, and effective port (so explicit default ports like `https://example.org:443/path` match `https://example.org`). Access the parsed origin via `config.webOrigin`.
 - **`NavigationPolicy`:** platform-neutral policy for navigation actions (`action(...)`, `redirectChain(...)`), main-frame and subframe responses (`response(...)`, `shouldPresentFailure(...)`), ignorable cancellation errors (`isIgnorableNavigationError(...)`), same-document fragment jumps (`isSameDocumentNavigation(...)`), and retry target selection (`retryURL(...)`).
 - **`BridgeProtocol` & `BridgeSession`:** platform-neutral protocol v1/v2 negotiation, safely JSON-escaped bootstrap script generation, document epoch rotation and invalidation on failure/process death, monotonic inbound/outbound sequence enforcement (including v2 keyboard insets), required `"navigated"` acknowledgement tracking with timeout fallback to loading the selected tab URL, and handshake timeout fallback.
+
+### Structured v2 capabilities
+
+Add only the names you support to `BridgeProvider.capabilities`. `ShellOptions` filters out haptics and sheets without corresponding providers. WebKit still checks the main frame and trusted origin before dispatch. Use a **fresh, unpredictable epoch per document** even though timers also carry independent generation tokens. Retry retains the registered handler; disposing the shell removes it.
+
+| Capability | Direction and contract |
+| --- | --- |
+| `haptics` | Web → `@MainActor HapticProvider.requestHaptic(_:destinationID:)`; `type: "haptic"` with `style` light, medium, heavy, selection, success, warning or error. |
+| `sheet` | Web → `@MainActor SheetProvider.requestSheet(id:detents:destinationID:)`; `type: "sheet"` with a nonempty opaque ID (≤256 UTF-16 units) and one or two distinct detents (`medium`, `large`). Allowlist IDs in the host; never interpret them as URLs. |
+| `viewport` | Native → web after handshake, on layout and keyboard changes. `width`, `height`, and `keyboard` overlap are in native points (0–16384); `top`, `right`, `bottom`, `left` are safe-area insets (0–1000). Keyboard and safe area can overlap. Legacy `insets` stays separate. |
+
+The app handles UI presentation, accessibility, rate limits and policy. The package never triggers device effects itself. `BridgeSession.receiveDelivery(_:config:)` accepts WebKit dictionaries; `receiveJSONData(_:config:)` takes JSON bytes directly. Both return `BridgeDelivery`; the older `receiveDictionary` and `ValidatedBridgeMessage` remain unchanged for existing exhaustive switches. `makeInsetsBatch(_:coalesce:)` can emit just the last valid sample using one outbound sequence number.
 
 ## TypeScript integration (`@phil8-li/open-ios-web-shell`)
 
@@ -89,6 +104,54 @@ if (result.mode === "native") {
 - **Event validation & ordering:** `currentMessage(value, epoch, options?)`, `readNavigationEvent(value, epoch, acceptsTab, options?)`, `createNavigationEventReader(epoch, acceptsTab, options?)`, `createTabGuard(ids)`, `EVENT_CAPABILITY`.
 - **Handshake & acknowledgement:** `createHandshakeController(options?)`, `waitForBridgeHandshake(source, options?)`, and `"navigated"` acknowledgement events.
 - **Origin parity helper:** `isValidOrigin(url, trustedOrigin, options?)`.
+
+### Reading bursts and requesting native effects
+
+```ts
+import { createNavigationEventReader, createTabGuard, postNativeRequest,
+  readNavigationBatch, syncViewportCSS, type HandshakeResult } from "@phil8-li/open-ios-web-shell"
+
+function forDocument(result: HandshakeResult) {
+  if (result.mode !== "native") return
+  const read = createNavigationEventReader(result.epoch, createTabGuard(["home", "guide"]), {
+    version: result.version, capabilities: result.capabilities,
+    requireSeq: result.version === 2, structured: true,
+  })
+  let seq = 0 // use one counter for web-originated commands in this document
+  return {
+    receive(burst: unknown[]) {
+      const events = readNavigationBatch(burst, read, { coalesceInsets: true })
+      for (const event of events) {
+        if (event.type === "viewport") syncViewportCSS(document.documentElement.style, event)
+      }
+      return events // route other events normally, including navigation acknowledgements
+    },
+    select: () => postNativeRequest(result, { type: "haptic", style: "selection", seq: ++seq }),
+    open: () => postNativeRequest(result, { type: "sheet", id: "settings", detents: ["medium", "large"], seq: ++seq }),
+    stats: read.stats,
+  }
+}
+```
+
+Structured messages require v2, a granted capability and a nonnegative safe `seq`. The reader additionally requires `structured: true`; ordinary readers preserve their old event union. `postNativeRequest` returns whether the request was posted, not whether the host acted. For navigation acks, echo the native sequence as before. CSS sync writes `--webshell-{width,height,top,right,bottom,left,keyboard}` as pixel values, not browser `env()` values. Use a device-width viewport at initial scale 1 for point-to-pixel parity.
+
+Use a single reader across bursts. It snapshots capabilities at creation or `reset(epoch, options)` and validates **every** input before replacing adjacent accepted insets. A different accepted event breaks a run. `reader.stats()` and Swift `session.stats()` return counter snapshots (`accepted`, `droppedStaleEpoch`, `droppedStaleSeq`, `droppedMissingCap`, `droppedUnknownTab`, `coalescedInsets`) without payloads; counters span document resets, not all rejections are classified. For repeated URL checks, `createOriginMatcher(trustedOrigin, options)` compiles one policy. JavaScript validation never grants native trust.
+
+### Warm shared tabs
+
+```ts
+import { createWarmTabStateStore } from "@phil8-li/open-ios-web-shell"
+const tabs = createWarmTabStateStore({ maxTabs: 5, maxEntryBytes: 65536 })
+tabs.set("home", { draft: "Notes", scrollY: 480 })
+const snapshot = tabs.snapshot() // app may save this outside the WebContent process
+const restored = createWarmTabStateStore()
+restored.restore(snapshot)
+const home = restored.get("home")
+```
+
+This is an in-memory LRU, not a persistence engine. `set` returns false for invalid or oversized `[tab, state]` JSON (UTF-8), preserving the previous entry. `get` refreshes recency and returns a copy. `restore` validates at most the last `maxTabs` entries of a snapshot. Defaults above; limits must be positive safe integers. Persist only app-approved drafts, scope by account and origin, and `clear()` on sign-out. Never store credentials or bridge epochs here.
+
+See [testing](docs/TESTING.md) for reproducible baseline benchmarks, stress workloads and device checks.
 
 ## Inputs, outputs, errors, and recovery
 

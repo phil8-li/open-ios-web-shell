@@ -57,3 +57,18 @@ rm -rf "$tmp"
 ```
 
 Record skipped or platform-unavailable checks separately from successful checks in [HANDOFF.md](HANDOFF.md). Compare a fresh `npm run build` against the tracked `dist/` files before committing.
+
+## Throughput and bounded-state checks
+
+```sh
+npm run build
+node bench.mjs
+# In shallow source archives without the baseline git object, pass its built file instead:
+node bench.mjs /absolute/path/to/previous/dist/index.js
+```
+
+The default baseline is `bb5aa80601fd36b09145cce7d9b02db56d05d87a` (before these changes). The script compares the same prebuilt 100,000 inputs per workload, checks consumer checksums, warms both versions for four pairs, then alternates order and reports median times over eleven pairs. Origin checks use unique paths at one canonical origin. Dispatch alternates v2 action and inset messages with three capabilities and a 100-ID allowlist. Coalescing uses 1,000 bursts of 100 insets; the old reader consumes every sample and retains the last, the new reader validates every sample and returns one event per burst. Final process RSS includes both modules and fixtures, not WebKit or retained memory per event.
+
+`npm test` also interleaves 100,000 messages across 100 independent logical destinations, writes 100,000 warm entries into two slots, and handles 10,000 switches with controller disposal and fallback. These are not 100 simultaneous native WebViews; `ShellConfig` still allows 1–5 destinations. `StructuredBridgeTests` covers Data decoding, strict numbers, escaped script metadata, bounded sheet requests, provider gating, viewport sequencing, batch emission and 10,000 replacement requests with stale timeouts or acks.
+
+On iPhone, repeatedly reparent a shared view and rotate with a keyboard open. Check viewport CSS values, handshakes after Retry, stale timer cancellation, and no duplicate deliveries after closing/reopening the shell. Confirm haptics and sheets are absent until enabled, ignored on hidden pages, and only processed by the opted-in host. Use Instruments to check retained controllers, handler proxies and WebContent memory under sustained load. Simulated Node throughput does not establish iPhone latency or memory limits.

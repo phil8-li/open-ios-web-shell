@@ -10,19 +10,20 @@ A student writes a draft, switches to a guide, returns, and retries after the we
 
 ## Verification record
 
-- **Branch / implementation commit:** `agent/open-ios-web-shell`, implementation commit `641f06aeb7d2ae9082fb86f81410f2010f20b651` (based on `9e48d6e`)
-- **Environment:** Linux x86_64, Node `v24.23.0`, npm `11.21.3`
-- **Verified locally (passed):**
-  1. `npm run typecheck` (`tsc --noEmit`) — passed (0 errors).
-  2. `npm test` (`npm run build && node --test test.mjs`) — passed (10/10 tests, up from 1/1).
-  3. `npm pack --dry-run` — passed (5 files: `LICENSE`, `README.md`, `dist/index.d.ts`, `dist/index.js`, `package.json`).
-  4. Isolated tarball install check in a clean `/tmp` consumer directory (`npm pack` -> `npm init -y` -> `npm install <tarball>` -> ESM runtime import of `@phil8-li/open-ios-web-shell` + `tsc --noEmit --strict` typecheck against shipped `dist/index.d.ts`) — passed.
-  5. Tracked `dist/` matches fresh `npm run build` output.
-- **Unverified / skipped locally (must be run on macOS / real iPhone):**
-  1. **Swift compilation & `swift test` — not compiled locally:** Swift 6 toolchain is not installed on this Linux host. Updated Swift sources (`Sources/WebShell/*.swift`, `Example/App/Demo.swift`) and tests (`Tests/WebShellTests/*.swift`, 16 test methods across 3 test suites, up from 4 across 2) were audited for Swift 6 strict concurrency and must be compiled and run via `swift test` on macOS 15 / Swift 6 (or GitHub Actions `swift` job).
-  2. **iOS Simulator demo build:** `cd Example && xcodegen generate && xcodebuild -project Demo.xcodeproj -scheme Demo -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO build` requires macOS with Xcode 16+ and XcodeGen.
-  3. **Live WebKit behavior:** `WKWebView` redirect callbacks, `webViewWebContentProcessDidTerminate` reload recovery, `sharedWebView` reparenting, `WKUserScript` injection, and `WKScriptMessageHandler` frame-origin verification.
-  4. **Real-device iPhone checks:** IME composition, soft-keyboard inset delivery (`keyboardWillChangeFrameNotification`), and restored focus across tab switches and process termination.
+Implementation commits `21b29fa` (TypeScript, generated package and benchmark) and `eb65654` (Swift) on baseline `bb5aa80`. Linux x86_64, Node v24.23.0, npm 11.21.3.
+
+- `npm run build && npm run typecheck && npm test`: 18/18 Node tests passed (previously 10). `git diff --exit-code dist/` after rebuild, `npm pack --dry-run`, offline isolated tarball installation and import of all 18 runtime exports, and a strict TypeScript declaration check all passed.
+- `node bench.mjs /absolute/path/to/previous/dist/index.js` with the baseline file matching `bb5aa80`; see [methodology](TESTING.md). Measured medians, not universal performance guarantees:
+
+| 100,000 inputs | Before | After | Speedup | After, inputs/s |
+| --- | ---: | ---: | ---: | ---: |
+| Canonical origin checks | 167.451 ms | 13.941 ms | 12.01× | 7,172,938 |
+| Mixed actions/insets | 7.165 ms | 4.718 ms | 1.52× | 21,197,354 |
+| Coalesced inset bursts | 6.534 ms | 5.104 ms | 1.28× | 19,592,246 |
+
+Final Node RSS including both versions and all fixtures: 172,392 KiB. Only origin checks crossed 10×; these measurements do not quantify Swift or device performance.
+
+- **Unverified here:** Swift 6 and Xcode are not installed. There are 23 XCTest methods (previously 16); run `swift test` and the [simulator build](TESTING.md) on macOS. Test keyboard, IME, native effect gating, view disposal, and WebContent restart on an iPhone. A long-running Instruments memory profile is still required.
 
 ## Next change
 
