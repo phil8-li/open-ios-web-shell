@@ -10,16 +10,16 @@ A student writes a draft, switches to a guide, returns, and retries after the we
 
 ## Verification record
 
-- **Branch / base commit:** `agent/open-ios-web-shell` (based on `9e48d6e`)
+- **Branch / implementation commit:** `agent/open-ios-web-shell`, implementation commit `641f06aeb7d2ae9082fb86f81410f2010f20b651` (based on `9e48d6e`)
 - **Environment:** Linux x86_64, Node `v24.23.0`, npm `11.21.3`
 - **Verified locally (passed):**
   1. `npm run typecheck` (`tsc --noEmit`) — passed (0 errors).
-  2. `npm test` (`npm run build && node --test test.mjs`) — passed (9/9 tests, up from 1/1).
+  2. `npm test` (`npm run build && node --test test.mjs`) — passed (10/10 tests, up from 1/1).
   3. `npm pack --dry-run` — passed (5 files: `LICENSE`, `README.md`, `dist/index.d.ts`, `dist/index.js`, `package.json`).
   4. Isolated tarball install check in a clean `/tmp` consumer directory (`npm pack` -> `npm init -y` -> `npm install <tarball>` -> ESM runtime import of `@phil8-li/open-ios-web-shell` + `tsc --noEmit --strict` typecheck against shipped `dist/index.d.ts`) — passed.
   5. Tracked `dist/` matches fresh `npm run build` output.
 - **Unverified / skipped locally (must be run on macOS / real iPhone):**
-  1. **Swift compilation & `swift test` — not compiled locally:** Swift 6 toolchain is not installed on this Linux host. Updated Swift sources (`Sources/WebShell/*.swift`, `Example/App/Demo.swift`) and tests (`Tests/WebShellTests/*.swift`, 13 test methods across 3 test suites, up from 4 across 2) were audited for Swift 6 strict concurrency and must be compiled and run via `swift test` on macOS 15 / Swift 6 (or GitHub Actions `swift` job).
+  1. **Swift compilation & `swift test` — not compiled locally:** Swift 6 toolchain is not installed on this Linux host. Updated Swift sources (`Sources/WebShell/*.swift`, `Example/App/Demo.swift`) and tests (`Tests/WebShellTests/*.swift`, 16 test methods across 3 test suites, up from 4 across 2) were audited for Swift 6 strict concurrency and must be compiled and run via `swift test` on macOS 15 / Swift 6 (or GitHub Actions `swift` job).
   2. **iOS Simulator demo build:** `cd Example && xcodegen generate && xcodebuild -project Demo.xcodeproj -scheme Demo -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO build` requires macOS with Xcode 16+ and XcodeGen.
   3. **Live WebKit behavior:** `WKWebView` redirect callbacks, `webViewWebContentProcessDidTerminate` reload recovery, `sharedWebView` reparenting, `WKUserScript` injection, and `WKScriptMessageHandler` frame-origin verification.
   4. **Real-device iPhone checks:** IME composition, soft-keyboard inset delivery (`keyboardWillChangeFrameNotification`), and restored focus across tab switches and process termination.
