@@ -104,6 +104,8 @@ export type ReadNavigationEventOptions = {
 export type NavigationEventReaderOptions = ReadNavigationEventOptions & {
   /** When `true`, rejects events that omit a monotonic `seq` number. Defaults to `false`. */
   requireSeq?: boolean
+  /** Opt in to a Set snapshot for a fixed capability list. Mutable policies remain live by default. */
+  snapshotCapabilities?: boolean
 }
 
 type Reader<E> = {
@@ -540,7 +542,6 @@ function parseEvent<T extends string>(
   caps: Set<string> | readonly string[] | undefined,
   structured: boolean,
   stats?: BridgeDiagnostics,
-  reusableInset?: Extract<NavigationEvent<T>, { type: "insets" }>,
 ): BridgeEvent<T> | null {
   const event = currentMessage(value, epoch, options)
   if (!event) {
@@ -575,16 +576,6 @@ function parseEvent<T extends string>(
       const { width, height, keyboard } = event
       if (!isDimension(width) || !isDimension(height) || !isDimension(keyboard) || seq === undefined) return null
       return { type, top, right, bottom, left, width, height, keyboard, seq }
-    }
-    // Only reuse an unpublished result inside a coalesced run. Reordered samples
-    // must never overwrite it, including when unsequenced samples are allowed.
-    if (reusableInset && seq !== undefined && reusableInset.seq !== undefined && seq > reusableInset.seq) {
-      reusableInset.top = top
-      reusableInset.right = right
-      reusableInset.bottom = bottom
-      reusableInset.left = left
-      reusableInset.seq = seq
-      return reusableInset
     }
     return seq === undefined ? { type, top, right, bottom, left } : { type, top, right, bottom, left, seq }
   }
@@ -666,18 +657,29 @@ export function createNavigationEventReader<T extends string>(
 ): BatchReader<BridgeEvent<T>> {
   const structured = options?.structured === true
   let activeOptions: NavigationEventReaderOptions | undefined = options
-  let caps = options?.capabilities && new Set(options.capabilities)
+  const snapshot = (policy?: NavigationEventReaderOptions) =>
+    policy?.snapshotCapabilities && policy.capabilities ? new Set(policy.capabilities) : undefined
+  let caps = snapshot(options)
+  let generation = 0
   let lastSeq: number | null = null
   const stats: BridgeDiagnostics = {
     accepted: 0, droppedStaleEpoch: 0, droppedStaleSeq: 0,
     droppedMissingCap: 0, droppedUnknownTab: 0, coalescedInsets: 0,
   }
-  const consume = (value: unknown, previous?: BridgeEvent<T>): BridgeEvent<T> | null => {
-    const reusable = previous?.type === "insets" && previous.seq === lastSeq ? previous : undefined
-    const parsed = parseEvent(value, epoch, acceptsTab, activeOptions, caps, structured, stats, reusable)
+  const read = (value: unknown): BridgeEvent<T> | null => {
+    const started = generation
+    const parsed = parseEvent(value, epoch, acceptsTab, activeOptions,
+      caps ?? activeOptions?.capabilities, structured, stats)
     if (!parsed) return null
+    const requireSeq = activeOptions?.requireSeq
+    // User-defined properties and tab guards can reenter the reader. Commit only
+    // after validation, against the current generation and current watermark.
+    if (started !== generation) {
+      stats.droppedStaleEpoch++
+      return null
+    }
     if (parsed.seq === undefined) {
-      if (activeOptions?.requireSeq) return null
+      if (requireSeq) return null
     } else {
       if (lastSeq !== null && parsed.seq <= lastSeq) {
         stats.droppedStaleSeq++
@@ -688,21 +690,23 @@ export function createNavigationEventReader<T extends string>(
     stats.accepted++
     return parsed
   }
-  const read = (value: unknown) => consume(value)
   const reset = (nextEpoch: string, nextOptions?: NavigationEventReaderOptions): void => {
+    generation++
     epoch = nextEpoch
     if (nextOptions !== undefined) {
       activeOptions = nextOptions
-      caps = nextOptions.capabilities && new Set(nextOptions.capabilities)
+      caps = snapshot(nextOptions)
     }
     lastSeq = null
   }
   const readBatch = (values: Iterable<unknown>, batch?: BatchOptions): BridgeEvent<T>[] => {
     const result: BridgeEvent<T>[] = []
+    const started = generation
     const coalesce = batch?.coalesceInsets === true
     for (const value of values) {
+      if (generation !== started) break
+      const parsed = read(value)
       const previous = coalesce ? result[result.length - 1] : undefined
-      const parsed = consume(value, previous)
       if (!parsed) continue
       if (parsed.type === "insets" && previous?.type === "insets") {
         result[result.length - 1] = parsed
@@ -711,7 +715,7 @@ export function createNavigationEventReader<T extends string>(
         result.push(parsed)
       }
     }
-    return result
+    return generation === started ? result : []
   }
   return Object.assign(read, {
     read, reset, readBatch, getEpoch: () => epoch, getLastSeq: () => lastSeq, stats: () => ({ ...stats }),

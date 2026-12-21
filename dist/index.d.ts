@@ -121,6 +121,8 @@ export type ReadNavigationEventOptions = {
 export type NavigationEventReaderOptions = ReadNavigationEventOptions & {
     /** When `true`, rejects events that omit a monotonic `seq` number. Defaults to `false`. */
     requireSeq?: boolean;
+    /** Opt in to a Set snapshot for a fixed capability list. Mutable policies remain live by default. */
+    snapshotCapabilities?: boolean;
 };
 type Reader<E> = {
     (value: unknown): E | null;

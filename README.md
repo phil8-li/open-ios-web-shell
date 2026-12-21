@@ -115,7 +115,7 @@ function forDocument(result: HandshakeResult) {
   if (result.mode !== "native") return
   const read = createNavigationEventReader(result.epoch, createTabGuard(["home", "guide"]), {
     version: result.version, capabilities: result.capabilities,
-    requireSeq: result.version === 2, structured: true,
+    requireSeq: result.version === 2, structured: true, snapshotCapabilities: true,
   })
   let seq = 0 // use one counter for web-originated commands in this document
   return {
@@ -135,7 +135,7 @@ function forDocument(result: HandshakeResult) {
 
 Structured messages require v2, a granted capability and a nonnegative safe `seq`. The reader additionally requires `structured: true`; ordinary readers preserve their old event union. `postNativeRequest` returns whether the request was posted, not whether the host acted. For navigation acks, echo the native sequence as before. CSS sync writes `--webshell-{width,height,top,right,bottom,left,keyboard}` as pixel values, not browser `env()` values. Use a device-width viewport at initial scale 1 for point-to-pixel parity.
 
-Use a single reader across bursts. It snapshots capabilities at creation or `reset(epoch, options)` and validates **every** input before replacing adjacent accepted insets. A different accepted event breaks a run. `reader.stats()` and Swift `session.stats()` return counter snapshots (`accepted`, `droppedStaleEpoch`, `droppedStaleSeq`, `droppedMissingCap`, `droppedUnknownTab`, `coalescedInsets`) without payloads; counters span document resets, not all rejections are classified. For repeated URL checks, `createOriginMatcher(trustedOrigin, options)` compiles one policy. JavaScript validation never grants native trust.
+Use a single reader across bursts. Mutable capability arrays and replacements remain live by default. For fixed grants, `snapshotCapabilities: true` builds a `Set` at creation or `reset(epoch, options)`; reset with new options to revoke grants. The reader validates **every** input before replacing adjacent accepted insets. A different accepted event breaks a run. `reader.stats()` and Swift `session.stats()` return counter snapshots (`accepted`, `droppedStaleEpoch`, `droppedStaleSeq`, `droppedMissingCap`, `droppedUnknownTab`, `coalescedInsets`) without payloads; counters span document resets, not all rejections are classified. For repeated URL checks, `createOriginMatcher(trustedOrigin, options)` compiles one policy. JavaScript validation never grants native trust.
 
 ### Warm shared tabs
 

@@ -747,7 +747,7 @@ const viewport = { ...inset, type: "viewport", seq: 1, width: 320, height: 640, 
 
 test("batch coalescing validates every event and never crosses an action or advances on a rejection", () => {
   const capabilities = ["navigation", "insets", "action"]
-  const reader = createNavigationEventReader(v2.epoch, acceptsHome, { version: 2, capabilities })
+  const reader = createNavigationEventReader(v2.epoch, acceptsHome, { version: 2, capabilities, snapshotCapabilities: true })
   capabilities.splice(0) // immutable policy snapshot until reset
   const a = { ...inset, seq: 1 }
   const b = { ...inset, seq: 2, bottom: 100 }
@@ -918,4 +918,37 @@ test("coalescing never mutates an earlier burst, skips a reordered sample and su
   assert.equal(first[0].seq, 10)
   assert.equal(reader.stats().coalescedInsets, 3)
   assert.equal(reader.stats().droppedStaleSeq, 1)
+})
+
+
+test("live grants observe both replacement and in-place revocation unless snapshotting is explicit", () => {
+  const options = { version: 2, capabilities: ["insets"] }
+  const reader = createNavigationEventReader(v2.epoch, acceptsHome, options)
+  options.capabilities = []
+  assert.equal(reader(inset), null)
+  options.capabilities.push("insets")
+  assert.equal(reader(inset).type, "insets")
+  options.capabilities.pop()
+  assert.equal(reader(inset), null)
+  assert.equal(reader.stats().droppedMissingCap, 2)
+})
+
+test("reentrant reads and same-epoch resets cannot overwrite accepted insets or advance a new watermark", () => {
+  const reader = createNavigationEventReader(v2.epoch, acceptsHome, { version: 2 })
+  const result = reader.readBatch([
+    { ...inset, seq: 1 },
+    { ...inset, seq: 2, get bottom() { reader({ ...inset, seq: 3 }); return 2 } },
+  ], { coalesceInsets: true })
+  assert.deepEqual(result.map(event => [event.seq, event.bottom]), [[1, 34]])
+  assert.equal(reader.getLastSeq(), 3)
+  assert.equal(reader.stats().droppedStaleSeq, 1)
+  const resetter = createNavigationEventReader(v2.epoch, () => {
+    resetter.reset(v2.epoch)
+    return true
+  }, { version: 2 })
+  const navigate = { ...v2, type: "navigate", tab: "home", seq: 100 }
+  assert.equal(resetter(navigate), null)
+  assert.equal(resetter.getLastSeq(), null)
+  assert.deepEqual(resetter.readBatch([{ ...inset, seq: 1 }, navigate]), [])
+  assert.equal(resetter.getLastSeq(), null)
 })

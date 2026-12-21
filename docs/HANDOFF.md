@@ -12,16 +12,16 @@ A student writes a draft, switches to a guide, returns, and retries after the we
 
 Implementation commits `21b29fa` (TypeScript, generated package and benchmark) and `eb65654` (Swift) on baseline `bb5aa80`. Linux x86_64, Node v24.23.0, npm 11.21.3.
 
-- `npm run build && npm run typecheck && npm test`: 18/18 Node tests passed (previously 10). `git diff --exit-code dist/` after rebuild, `npm pack --dry-run`, offline isolated tarball installation and import of all 18 runtime exports, and a strict TypeScript declaration check all passed.
+- `npm run build && npm run typecheck && npm test`: 20/20 Node tests passed (previously 10). `git diff --exit-code dist/` after rebuild, `npm pack --dry-run`, offline isolated tarball installation and import of all 18 runtime exports, and a strict TypeScript declaration check all passed.
 - `node bench.mjs /absolute/path/to/previous/dist/index.js` with the baseline file matching `bb5aa80`; see [methodology](TESTING.md). Measured medians, not universal performance guarantees:
 
 | 100,000 inputs | Before | After | Speedup | After, inputs/s |
 | --- | ---: | ---: | ---: | ---: |
-| Canonical origin checks | 167.451 ms | 13.941 ms | 12.01× | 7,172,938 |
-| Mixed actions/insets | 7.165 ms | 4.718 ms | 1.52× | 21,197,354 |
-| Coalesced inset bursts | 6.534 ms | 5.104 ms | 1.28× | 19,592,246 |
+| Canonical origin checks | 167.867 ms | 12.573 ms | 13.35× | 7,953,603 |
+| Mixed actions/insets | 7.402 ms | 4.786 ms | 1.55× | 20,894,498 |
+| Coalesced inset bursts | 6.427 ms | 5.053 ms | 1.27× | 19,791,359 |
 
-Final Node RSS including both versions and all fixtures: 172,392 KiB. Only origin checks crossed 10×; these measurements do not quantify Swift or device performance.
+Final Node RSS including both versions and all fixtures: 172,452 KiB. Only origin checks crossed 10×; these measurements do not quantify Swift or device performance.
 
 - **Unverified here:** Swift 6 and Xcode are not installed. There are 23 XCTest methods (previously 16); run `swift test` and the [simulator build](TESTING.md) on macOS. Test keyboard, IME, native effect gating, view disposal, and WebContent restart on an iPhone. A long-running Instruments memory profile is still required.
 

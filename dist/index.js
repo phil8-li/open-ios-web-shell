@@ -341,7 +341,7 @@ function parseOptionalTokens(value) {
 export function readNavigationEvent(value, epoch, acceptsTab, options) {
     return parseEvent(value, epoch, acceptsTab, options, options?.capabilities, false);
 }
-function parseEvent(value, epoch, acceptsTab, options, caps, structured, stats, reusableInset) {
+function parseEvent(value, epoch, acceptsTab, options, caps, structured, stats) {
     const event = currentMessage(value, epoch, options);
     if (!event) {
         if (stats && isPlainObject(value) && value.epoch !== epoch)
@@ -384,16 +384,6 @@ function parseEvent(value, epoch, acceptsTab, options, caps, structured, stats, 
             if (!isDimension(width) || !isDimension(height) || !isDimension(keyboard) || seq === undefined)
                 return null;
             return { type, top, right, bottom, left, width, height, keyboard, seq };
-        }
-        // Only reuse an unpublished result inside a coalesced run. Reordered samples
-        // must never overwrite it, including when unsequenced samples are allowed.
-        if (reusableInset && seq !== undefined && reusableInset.seq !== undefined && seq > reusableInset.seq) {
-            reusableInset.top = top;
-            reusableInset.right = right;
-            reusableInset.bottom = bottom;
-            reusableInset.left = left;
-            reusableInset.seq = seq;
-            return reusableInset;
         }
         return seq === undefined ? { type, top, right, bottom, left } : { type, top, right, bottom, left, seq };
     }
@@ -458,19 +448,28 @@ function parseEvent(value, epoch, acceptsTab, options, caps, structured, stats, 
 export function createNavigationEventReader(epoch, acceptsTab, options) {
     const structured = options?.structured === true;
     let activeOptions = options;
-    let caps = options?.capabilities && new Set(options.capabilities);
+    const snapshot = (policy) => policy?.snapshotCapabilities && policy.capabilities ? new Set(policy.capabilities) : undefined;
+    let caps = snapshot(options);
+    let generation = 0;
     let lastSeq = null;
     const stats = {
         accepted: 0, droppedStaleEpoch: 0, droppedStaleSeq: 0,
         droppedMissingCap: 0, droppedUnknownTab: 0, coalescedInsets: 0,
     };
-    const consume = (value, previous) => {
-        const reusable = previous?.type === "insets" && previous.seq === lastSeq ? previous : undefined;
-        const parsed = parseEvent(value, epoch, acceptsTab, activeOptions, caps, structured, stats, reusable);
+    const read = (value) => {
+        const started = generation;
+        const parsed = parseEvent(value, epoch, acceptsTab, activeOptions, caps ?? activeOptions?.capabilities, structured, stats);
         if (!parsed)
             return null;
+        const requireSeq = activeOptions?.requireSeq;
+        // User-defined properties and tab guards can reenter the reader. Commit only
+        // after validation, against the current generation and current watermark.
+        if (started !== generation) {
+            stats.droppedStaleEpoch++;
+            return null;
+        }
         if (parsed.seq === undefined) {
-            if (activeOptions?.requireSeq)
+            if (requireSeq)
                 return null;
         }
         else {
@@ -483,21 +482,24 @@ export function createNavigationEventReader(epoch, acceptsTab, options) {
         stats.accepted++;
         return parsed;
     };
-    const read = (value) => consume(value);
     const reset = (nextEpoch, nextOptions) => {
+        generation++;
         epoch = nextEpoch;
         if (nextOptions !== undefined) {
             activeOptions = nextOptions;
-            caps = nextOptions.capabilities && new Set(nextOptions.capabilities);
+            caps = snapshot(nextOptions);
         }
         lastSeq = null;
     };
     const readBatch = (values, batch) => {
         const result = [];
+        const started = generation;
         const coalesce = batch?.coalesceInsets === true;
         for (const value of values) {
+            if (generation !== started)
+                break;
+            const parsed = read(value);
             const previous = coalesce ? result[result.length - 1] : undefined;
-            const parsed = consume(value, previous);
             if (!parsed)
                 continue;
             if (parsed.type === "insets" && previous?.type === "insets") {
@@ -508,7 +510,7 @@ export function createNavigationEventReader(epoch, acceptsTab, options) {
                 result.push(parsed);
             }
         }
-        return result;
+        return generation === started ? result : [];
     };
     return Object.assign(read, {
         read, reset, readBatch, getEpoch: () => epoch, getLastSeq: () => lastSeq, stats: () => ({ ...stats }),

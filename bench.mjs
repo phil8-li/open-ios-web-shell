@@ -9,7 +9,7 @@ const baseline = await import(process.argv[2] ? pathToFileURL(process.argv[2]).h
   : `data:text/javascript;base64,${execFileSync("git", ["show", `${revision}:dist/index.js`]).toString("base64")}`)
 const count = 100_000
 const tabs = Array.from({ length: 100 }, (_, i) => `tab-${i}`)
-const options = { version: 2, requireSeq: true, capabilities: ["navigation", "action", "insets"] }
+const options = { version: 2, requireSeq: true, snapshotCapabilities: true, capabilities: ["navigation", "action", "insets"] }
 const origin = "https://example.org"
 const urls = Array.from({ length: count }, (_, i) => `${origin}/article/${i}?lang=en`)
 const insets = Array.from({ length: count }, (_, seq) => ({
