@@ -75,6 +75,24 @@ public extension BridgeProvider {
   func didFallbackToWeb(destinationID: String, epoch: String) {}
 }
 
+public enum HapticStyle: String, CaseIterable, Sendable {
+  case light, medium, heavy, selection, success, warning, error
+}
+
+public enum SheetDetent: String, Sendable {
+  case medium, large
+}
+
+/// Hosts decide whether to honor requests, including rate limiting and accessibility rules.
+public protocol HapticProvider: Sendable {
+  @MainActor func requestHaptic(_ style: HapticStyle, destinationID: String)
+}
+
+/// Interpret the opaque ID against a host-owned allowlist, never as a URL or script.
+public protocol SheetProvider: Sendable {
+  @MainActor func requestSheet(id: String, detents: [SheetDetent], destinationID: String)
+}
+
 /// Opt-in configuration for `makeWebShell(_:options:)`.
 public struct ShellOptions: Sendable {
   public var sharedWebView: Bool
@@ -82,6 +100,19 @@ public struct ShellOptions: Sendable {
   public var bridgeProvider: (any BridgeProvider)?
   public var themeProvider: (any ThemeProvider)?
   public var navigationProvider: (any NavigationProvider)?
+  public var hapticProvider: (any HapticProvider)?
+  public var sheetProvider: (any SheetProvider)?
+
+  var enabledCapabilities: [String] {
+    guard let bridgeProvider else { return [] }
+    return bridgeProvider.capabilities.filter { capability in
+      switch capability {
+      case "haptics": return hapticProvider != nil
+      case "sheet": return sheetProvider != nil
+      default: return true
+      }
+    }
+  }
 
   public init(
     sharedWebView: Bool = false,

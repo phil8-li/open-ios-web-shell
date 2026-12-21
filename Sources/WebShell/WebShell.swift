@@ -10,7 +10,7 @@
 
   @MainActor
   public func makeWebShell(_ config: ShellConfig, options: ShellOptions) -> UITabBarController {
-    let shell = UITabBarController()
+    let shell = ShellController()
     if let theme = options.themeProvider?.currentTheme() {
       shell.overrideUserInterfaceStyle = theme.colorScheme.uiInterfaceStyle
       if let accentHex = theme.accentHex, let accent = UIColor(webshellHex: accentHex) {
@@ -24,6 +24,7 @@
       : nil
     shell.viewControllers = config.destinations.enumerated().map { index, tab in
       let host = sharedHost ?? WebViewHost(config: config, storage: storage, options: options)
+      if sharedHost == nil || index == 0 { shell.hosts.append(host) }
       let page = WebPage(
         config: config,
         destination: tab,
@@ -41,6 +42,25 @@
       return nav
     }
     return shell
+  }
+
+  /// The shell owns the hosts, not individual pages (one host can serve many pages).
+  @MainActor
+  private final class ShellController: UITabBarController {
+    var hosts: [WebViewHost] = []
+
+    deinit {
+      // Swift 6 deinitializers are nonisolated. Capture only Sendable, main-actor hosts.
+      Task { @MainActor [hosts] in
+        for host in hosts { host.teardown() }
+      }
+    }
+  }
+
+  private struct Viewport: Equatable {
+    let size: CGSize
+    let safeArea: BridgeInsets
+    let keyboard: Double
   }
 
   @MainActor
@@ -63,7 +83,12 @@
   private final class WebViewHost {
     let web: WKWebView
     let proxy: WeakScriptMessageProxy
+    private var handlerName: String?
     var session: BridgeSession
+    var lastViewport: Viewport?
+    var keyboardHeight: Double = 0
+    private(set) var handshakeGeneration = TimeoutGeneration()
+    private(set) var ackGeneration = TimeoutGeneration()
     var lastCommittedURL: URL?
     var handshakeTask: Task<Void, Never>?
     var navigationAckTask: Task<Void, Never>?
@@ -77,9 +102,11 @@
       if let provider = options.bridgeProvider {
         self.session = BridgeSession(
           supportedVersions: provider.supportedVersions,
-          capabilities: provider.capabilities
+          capabilities: options.enabledCapabilities
         )
-        settings.userContentController.add(proxy, name: provider.handlerName)
+        let name = provider.handlerName
+        handlerName = name
+        settings.userContentController.add(proxy, name: name)
       } else {
         self.session = BridgeSession()
       }
@@ -88,13 +115,35 @@
       _ = config
     }
 
-    func cancelTimers() {
+    func cancelHandshake() {
+      handshakeGeneration.advance()
       handshakeTask?.cancel()
       handshakeTask = nil
+    }
+
+    func cancelAck() {
+      ackGeneration.advance()
       navigationAckTask?.cancel()
       navigationAckTask = nil
     }
 
+    func cancelTimers() {
+      cancelHandshake()
+      cancelAck()
+      lastViewport = nil
+    }
+
+    func teardown() {
+      invalidateSession()
+      proxy.target = nil
+      web.navigationDelegate = nil
+      if let handlerName {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
+        self.handlerName = nil
+      }
+    }
+
+    // Retry reuses the registered proxy; only teardown deregisters it.
     func invalidateSession() {
       cancelTimers()
       preparedNavigationURL = nil
@@ -105,7 +154,7 @@
     func prepareForMainFrameNavigation(provider: (any BridgeProvider)?, targetURL: URL? = nil) {
       cancelTimers()
       preparedNavigationURL = targetURL
-      guard let provider else {
+      guard let provider, let handlerName else {
         session.invalidate()
         return
       }
@@ -113,7 +162,7 @@
       session.beginDocumentLoad(epoch: epoch)
       let scriptSource = BridgeProtocol.makeBootstrapScript(
         handshake: session.currentHandshake,
-        handlerName: provider.handlerName
+        handlerName: handlerName
       )
       let controller = web.configuration.userContentController
       controller.removeAllUserScripts()
@@ -217,8 +266,7 @@
       if previousTab == nil {
         loadStart()
       } else if previousTab != destination.id {
-        host.navigationAckTask?.cancel()
-        host.navigationAckTask = nil
+        host.cancelAck()
         if options.bridgeProvider != nil,
           let request = host.session.beginNavigationRequest(to: destination.id, config: config),
           let payload = host.session.makeNavigatePayload(for: request)
@@ -311,18 +359,20 @@
     }
 
     private func scheduleHandshakeTimeout() {
-      host.handshakeTask?.cancel()
-      host.handshakeTask = nil
+      host.cancelHandshake()
+      let generation = host.handshakeGeneration.value
       guard let provider = options.bridgeProvider else { return }
       let expectedEpoch = host.session.epoch
-      guard !expectedEpoch.isEmpty else { return }
+      guard !expectedEpoch.isEmpty, !host.session.didCompleteHandshake else { return }
       let timeoutSeconds = options.handshakeTimeout
       let nanos = UInt64(min(max(0, timeoutSeconds), 3600) * 1_000_000_000)
       host.handshakeTask = Task { @MainActor [weak self] in
         if nanos > 0 {
           try? await Task.sleep(nanoseconds: nanos)
         }
-        guard !Task.isCancelled, let self, self.host.session.epoch == expectedEpoch else { return }
+        guard !Task.isCancelled, let self,
+          self.host.handshakeGeneration.value == generation,
+          self.host.session.epoch == expectedEpoch else { return }
         if !self.host.session.didCompleteHandshake {
           self.host.session.handleHandshakeTimeout()
           provider.didFallbackToWeb(destinationID: self.destination.id, epoch: expectedEpoch)
@@ -331,15 +381,15 @@
     }
 
     private func scheduleNavigationAckTimeout(for request: PendingNavigationRequest) {
-      host.navigationAckTask?.cancel()
-      host.navigationAckTask = nil
+      host.cancelAck()
+      let generation = host.ackGeneration.value
       let timeoutSeconds = options.handshakeTimeout
       let nanos = UInt64(min(max(0, timeoutSeconds), 3600) * 1_000_000_000)
       host.navigationAckTask = Task { @MainActor [weak self] in
         if nanos > 0 {
           try? await Task.sleep(nanoseconds: nanos)
         }
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, self.host.ackGeneration.value == generation else { return }
         guard !self.isSharedWebView || self.host.activeTabID == self.destination.id else { return }
         if self.host.session.handleNavigationAckTimeout(for: request) {
           self.loadURL(self.start)
@@ -348,16 +398,40 @@
     }
 
     private func dispatchNativeEventToWeb(_ payload: [String: Any]) {
-      guard JSONSerialization.isValidJSONObject(payload),
-        let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
-        let json = String(data: data, encoding: .utf8)
-      else { return }
-      let safeJSON = json
-        .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
-        .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+      guard let safeJSON = BridgeProtocol.jsonString(for: payload) else { return }
       let script =
         "window.dispatchEvent(new CustomEvent('webshell:message', { detail: \(safeJSON) }));"
       web.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      publishViewport()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      publishViewport()
+    }
+
+    private func publishViewport() {
+      guard isViewLoaded, view.window != nil, host.proxy.target === self,
+        host.session.negotiatedVersion == .v2 else { return }
+      let inset = view.safeAreaInsets
+      let metrics = Viewport(
+        size: view.bounds.size,
+        safeArea: BridgeInsets(
+          top: Double(inset.top), right: Double(inset.right),
+          bottom: Double(inset.bottom), left: Double(inset.left)),
+        keyboard: host.keyboardHeight
+      )
+      guard host.lastViewport != metrics,
+        let payload = host.session.makeViewportPayload(
+          width: Double(metrics.size.width), height: Double(metrics.size.height),
+          safeArea: metrics.safeArea, keyboard: metrics.keyboard)
+      else { return }
+      host.lastViewport = metrics
+      dispatchNativeEventToWeb(payload)
     }
 
     @objc private func handleKeyboardNotification(_ notification: Notification) {
@@ -370,16 +444,19 @@
       } else if let endFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
         as? NSValue)?.cgRectValue
       {
-        let converted = view.convert(endFrame, from: nil)
+        guard let window = view.window else { return }
+        let converted = view.convert(endFrame, from: window.screen.coordinateSpace)
         let intersection = view.bounds.intersection(converted)
-        bottomInset = intersection.isNull ? 0 : Double(max(0, min(1000, intersection.height)))
+        bottomInset = intersection.isNull ? 0 : Double(max(0, intersection.height))
       } else {
         return
       }
+      host.keyboardHeight = bottomInset
+      publishViewport()
       guard let payload = host.session.makeInsetsPayload(
         top: 0,
         right: 0,
-        bottom: bottomInset,
+        bottom: min(1000, bottomInset),
         left: 0
       ) else { return }
       dispatchNativeEventToWeb(payload)
@@ -396,20 +473,30 @@
         let body = message.body as? [String: Any]
       else { return }
 
-      let outcome = host.session.receiveDictionary(body, config: config)
-      guard case .accepted(let validated) = outcome else { return }
+      let validated: ValidatedBridgeMessage
+      switch host.session.receiveDelivery(body, config: config) {
+      case .rejected: return
+      case .haptic(let style, _):
+        guard viewIfLoaded?.window != nil, host.proxy.target === self else { return }
+        options.hapticProvider?.requestHaptic(style, destinationID: destination.id)
+        return
+      case .sheet(let id, let detents, _):
+        guard viewIfLoaded?.window != nil, host.proxy.target === self else { return }
+        options.sheetProvider?.requestSheet(id: id, detents: detents, destinationID: destination.id)
+        return
+      case .message(let message): validated = message
+      }
       provider.didReceiveValidatedMessage(validated)
       switch validated {
       case .handshake:
-        host.handshakeTask?.cancel()
-        host.handshakeTask = nil
+        host.cancelHandshake()
+        publishViewport()
       case .navigate(let targetTab, _):
         if let index = config.destinations.firstIndex(where: { $0.id == targetTab }) {
           tabBarController?.selectedIndex = index
         }
       case .navigated(let ackTab, _):
-        host.navigationAckTask?.cancel()
-        host.navigationAckTask = nil
+        host.cancelAck()
         options.navigationProvider?.didAcknowledgeNavigation(
           destinationID: ackTab,
           epoch: host.session.epoch

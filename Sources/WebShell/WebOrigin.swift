@@ -6,6 +6,7 @@ public struct WebOrigin: Equatable, Sendable {
   public let scheme: String
   public let host: String
   public let port: Int
+  private let defaultPort: Int
 
   public init?(_ raw: String, debug: Bool) {
     guard let components = URLComponents(string: raw),
@@ -33,16 +34,17 @@ public struct WebOrigin: Equatable, Sendable {
     self.scheme = scheme
     self.host = host
     self.port = effectivePort
+    self.defaultPort = defaultPort
   }
 
   public func trusts(_ url: URL?) -> Bool {
-    guard let url,
-      let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
-      parts.user == nil, parts.password == nil,
-      let urlScheme = parts.scheme?.lowercased(), urlScheme == scheme,
-      let urlHost = parts.url?.host()?.lowercased(), urlHost == host
+    // Use URL's parsed fields directly; avoid rebuilding URLComponents and a second URL
+    // on every navigation action, response and inbound script message.
+    guard let target = url?.absoluteURL,
+      target.user() == nil, target.password() == nil,
+      target.scheme?.lowercased() == scheme,
+      target.host()?.lowercased() == host
     else { return false }
-    let effectivePort = parts.port ?? (urlScheme == "https" ? 443 : 80)
-    return effectivePort == port
+    return (target.port ?? defaultPort) == port
   }
 }

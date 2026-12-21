@@ -1,0 +1,171 @@
+import Foundation
+@testable import WebShell
+import XCTest
+
+private struct Host: BridgeProvider, HapticProvider, SheetProvider {
+  let capabilities = ["navigation", "haptics", "sheet", "viewport"]
+  @MainActor func requestHaptic(_ style: HapticStyle, destinationID: String) {}
+  @MainActor func requestSheet(id: String, detents: [SheetDetent], destinationID: String) {}
+}
+
+final class StructuredBridgeTests: XCTestCase {
+  private func configuration() throws -> ShellConfig {
+    try ShellConfig(
+      origin: "https://example.org",
+      destinations: [
+        Destination(id: "home", title: "Home", path: "/"),
+        Destination(id: "guide", title: "Guide", path: "/guide"),
+      ])
+  }
+
+  private func connected(_ config: ShellConfig, version: Int = 2) -> BridgeSession {
+    var session = BridgeSession(capabilities: Host().capabilities + ["insets", "action"], epoch: "e")
+    _ = session.receive(version: version, epoch: "e", type: "handshake", config: config)
+    return session
+  }
+
+  func testHostMustOptInToEachEffect() {
+    let host = Host()
+    var options = ShellOptions(bridgeProvider: host)
+    XCTAssertEqual(options.enabledCapabilities, ["navigation", "viewport"])
+    options.hapticProvider = host
+    XCTAssertEqual(options.enabledCapabilities, ["navigation", "haptics", "viewport"])
+    options.sheetProvider = host
+    XCTAssertEqual(options.enabledCapabilities, host.capabilities)
+    options.bridgeProvider = nil
+    XCTAssertEqual(options.enabledCapabilities, [])
+  }
+
+  func testJSONDataRetainsStrictNumberValidationAndUnicode() throws {
+    let config = try configuration()
+    var session = connected(config)
+    for seq in ["true", "false", "null", "1.2", "\"1\""] {
+      let json = #"{"version":2,"epoch":"e","type":"action","revision":0,"id":"x","seq":\#(seq)}"#
+      XCTAssertEqual(session.receiveJSONData(Data(json.utf8), config: config), .rejected(.invalidPayload))
+    }
+    XCTAssertEqual(session.receiveJSONData(Data([0xff]), config: config), .rejected(.invalidPayload))
+    XCTAssertEqual(session.receiveJSONData(Data("[]".utf8), config: config), .rejected(.invalidPayload))
+    let action = #"{"version":2,"epoch":"e","type":"action","revision":0,"id":"🧭","seq":1}"#
+    XCTAssertEqual(session.receiveJSONData(Data(action.utf8), config: config),
+      .message(.action(revision: 0, id: "🧭", seq: 1)))
+    XCTAssertEqual(session.lastSequence, 1)
+  }
+
+  func testStructuredRequestsRequireV2HandshakeCapabilityAndFreshSequence() throws {
+    let config = try configuration()
+    let request: [String: Any] = [
+      "version": 2, "epoch": "e", "type": "haptic", "seq": 1, "style": "light",
+    ]
+    var session = BridgeSession(epoch: "e")
+    XCTAssertEqual(session.receiveDelivery(request, config: config), .rejected(.unsupportedVersion))
+    _ = session.receive(version: 2, epoch: "e", type: "handshake", config: config)
+    XCTAssertEqual(session.receiveDelivery(request, config: config), .rejected(.missingCapability))
+    XCTAssertEqual(session.stats().droppedMissingCap, 1)
+    session = connected(config, version: 1)
+    XCTAssertEqual(session.receiveDelivery(request, config: config), .rejected(.unsupportedVersion))
+    session = connected(config)
+    for (index, style) in HapticStyle.allCases.enumerated() {
+      var body = request
+      body["seq"] = index + 1
+      body["style"] = style.rawValue
+      XCTAssertEqual(session.receiveDelivery(body, config: config), .haptic(style: style, seq: index + 1))
+      XCTAssertEqual(session.receiveDelivery(body, config: config), .rejected(.staleSequence))
+    }
+    var invalid = request
+    invalid["seq"] = 50
+    invalid["style"] = "arbitrary"
+    XCTAssertEqual(session.receiveDelivery(invalid, config: config), .rejected(.invalidPayload))
+    XCTAssertEqual(session.lastSequence, 7)
+    XCTAssertEqual(session.stats().droppedStaleSeq, 7)
+    session.invalidate()
+    XCTAssertEqual(session.receiveDelivery(request, config: config), .rejected(.staleEpoch))
+    XCTAssertEqual(session.stats().droppedStaleEpoch, 1)
+  }
+
+  func testSheetDetentsAndIdentifiersAreBounded() throws {
+    let config = try configuration()
+    var session = connected(config)
+    var body: [String: Any] = ["version": 2, "epoch": "e", "type": "sheet", "seq": 3, "id": "settings"]
+    for detents in [[], ["small"], ["medium", "medium"], ["medium", "large", "medium"]] {
+      body["detents"] = detents
+      XCTAssertEqual(session.receiveDelivery(body, config: config), .rejected(.invalidPayload))
+    }
+    body["detents"] = ["medium", "large"]
+    for id in ["", String(repeating: "🧭", count: 129)] {
+      body["id"] = id
+      XCTAssertEqual(session.receiveDelivery(body, config: config), .rejected(.invalidPayload))
+    }
+    body["id"] = "settings"
+    let data = try JSONSerialization.data(withJSONObject: body)
+    XCTAssertEqual(session.receiveJSONData(data, config: config),
+      .sheet(id: "settings", detents: [.medium, .large], seq: 3))
+    XCTAssertEqual(session.stats().accepted, 2)
+  }
+
+  func testViewportAndCoalescingShareTheOutboundSequence() throws {
+    let config = try configuration()
+    var session = connected(config)
+    let inset = BridgeInsets(top: 1, right: 0, bottom: 34, left: 0)
+    let invalid = BridgeInsets(top: .nan, right: 0, bottom: 0, left: 0)
+    let batch = session.makeInsetsBatch([invalid, inset, inset, invalid], coalesce: true)
+    XCTAssertEqual(batch.count, 1)
+    XCTAssertEqual(batch.first?["bottom"] as? Double, 34)
+    XCTAssertEqual(session.stats().coalescedInsets, 1)
+    XCTAssertNil(session.makeViewportPayload(width: 1, height: 2, safeArea: invalid, keyboard: 0))
+    XCTAssertNil(session.makeViewportPayload(width: 1, height: 2, safeArea: inset, keyboard: .infinity))
+    let viewport = try XCTUnwrap(session.makeViewportPayload(
+      width: 320, height: 640, safeArea: inset, keyboard: 200))
+    XCTAssertEqual(viewport["keyboard"] as? Double, 200)
+    XCTAssertEqual(viewport["seq"] as? Int, 2)
+    XCTAssertEqual(session.makeInsetsBatch([inset, inset, invalid]).count, 2)
+    XCTAssertEqual(session.beginNavigationRequest(to: "home", config: config)?.seq, 5)
+    session = connected(config, version: 1)
+    XCTAssertNil(session.makeViewportPayload(width: 1, height: 2, safeArea: inset, keyboard: 0))
+  }
+
+  func testScriptsEscapeAllUnicodeNewlinesWithoutChangingMetadata() throws {
+    let raw = "a\u{0085}b\u{2028}c\u{2029}d"
+    let script = BridgeProtocol.makeBootstrapScript(
+      handshake: BridgeHandshake(epoch: raw, capabilities: [raw]), handlerName: raw)
+    let json = try XCTUnwrap(BridgeProtocol.jsonString(for: ["id": raw]))
+    for value in [script, json] {
+      for lineBreak in ["\u{0085}", "\u{2028}", "\u{2029}"] {
+        XCTAssertFalse(value.contains(lineBreak))
+      }
+    }
+    let decoded = try JSONDecoder().decode([String: String].self, from: Data(json.utf8))
+    XCTAssertEqual(decoded["id"], raw)
+  }
+
+  func testRapidSwitchesWithReusedEpochAndTimeoutGenerations() throws {
+    let config = try configuration()
+    var session = connected(config)
+    var timer = TimeoutGeneration()
+    for i in 0..<10_000 {
+      let tab = i.isMultiple(of: 2) ? "home" : "guide"
+      let stale = try XCTUnwrap(session.beginNavigationRequest(to: tab, config: config))
+      let oldToken = timer.value
+      timer.advance()
+      let active = try XCTUnwrap(session.beginNavigationRequest(to: tab, config: config))
+      XCTAssertNotEqual(oldToken, timer.value)
+      XCTAssertFalse(session.handleNavigationAckTimeout(for: stale))
+      if i.isMultiple(of: 3) {
+        XCTAssertTrue(session.handleNavigationAckTimeout(for: active))
+      } else {
+        XCTAssertEqual(session.receive(
+          version: 2, epoch: "e", type: "navigated", tab: tab, seq: active.seq, config: config),
+          .accepted(.navigated(tab: tab, seq: active.seq)))
+      }
+      XCTAssertNil(session.pendingNavigation)
+    }
+    // v1 has no sequence: a replaced request can compare equal, the tokens must not.
+    session = connected(config, version: 1)
+    let first = session.beginNavigationRequest(to: "home", config: config)
+    let token = timer.value
+    timer.advance()
+    session.beginDocumentLoad(epoch: "e")
+    _ = session.receive(version: 1, epoch: "e", type: "handshake", config: config)
+    XCTAssertEqual(first, session.beginNavigationRequest(to: "home", config: config))
+    XCTAssertNotEqual(token, timer.value)
+  }
+}
