@@ -1,6 +1,10 @@
 # Open iOS Web Shell
 
-Host one trusted web origin in a native iPhone tab bar. Each tab keeps its own history. All tabs share one ephemeral website data store. The shell checks navigation actions and final responses, blocks popup and off-origin navigation, and offers a retry to the configured start page on load failure.
+Wrap a web app in a native iPhone tab bar with Swift and WKWebView. Includes per-tab history, same-origin navigation, and retry controls.
+
+[![Tests](https://github.com/phil8-li/open-ios-web-shell/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-ios-web-shell/actions/workflows/test.yml) · [MIT License](LICENSE)
+
+Requires iOS 16+ and Swift 6. Tabs share an ephemeral website data store. Each keeps its own navigation history.
 
 ## Run the two-tab example
 
@@ -10,6 +14,23 @@ Host one trusted web origin in a native iPhone tab bar. Each tab keeps its own h
 
 ## Embed
 
-Add this directory as a Swift package and link WebShell. Pass a ShellConfig to makeWebShell on the main actor, as in Example/App/Demo.swift. Use a canonical HTTPS origin without a trailing slash and one to five Destination values. Paths start with one slash. A URL with a different explicit port is rejected.
+```swift
+import WebShell
+
+let config = try ShellConfig(
+    origin: "https://example.org",
+    destinations: [
+        .init(id: "home", title: "Home", path: "/"),
+        .init(id: "help", title: "Help", path: "/help")
+    ]
+)
+let tabs = makeWebShell(config)
+```
+
+Add this directory as a Swift package and link WebShell. Pass a ShellConfig to makeWebShell on the main actor, as in [Demo.swift](Example/App/Demo.swift). Use a canonical HTTPS origin without a trailing slash and one to five Destination values. Paths start with one slash. A URL with a different explicit port is rejected.
 
 Only the simulator demo opts into loopback HTTP. Never ship that opt-in or the example transport settings. This navigation policy does not filter subresource requests or implement authentication. Use a trusted site with its own CSP. There is no native message bridge, persistence, signing identity or privileged action handler included.
+
+## License
+
+Released under the [MIT License](LICENSE).
