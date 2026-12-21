@@ -72,6 +72,46 @@ export declare const EVENT_CAPABILITY: {
     readonly insets: "insets";
     readonly theme: "theme";
 };
+export type HapticStyle = "light" | "medium" | "heavy" | "selection" | "success" | "warning" | "error";
+export type SheetDetent = "medium" | "large";
+export type NativeRequest = {
+    type: "haptic";
+    style: HapticStyle;
+    seq: number;
+} | {
+    type: "sheet";
+    id: string;
+    detents: readonly SheetDetent[];
+    seq: number;
+};
+export type ViewportEvent = {
+    type: "viewport";
+    width: number;
+    height: number;
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+    keyboard: number;
+    seq: number;
+};
+export type BridgeEvent<T extends string> = NavigationEvent<T> | NativeRequest | ViewportEvent;
+export declare const STRUCTURED_CAPABILITY: {
+    readonly haptic: "haptics";
+    readonly sheet: "sheet";
+    readonly viewport: "viewport";
+};
+export type BridgeDiagnostics = {
+    accepted: number;
+    droppedStaleEpoch: number;
+    droppedStaleSeq: number;
+    droppedMissingCap: number;
+    droppedUnknownTab: number;
+    coalescedInsets: number;
+};
+export type BatchOptions = {
+    coalesceInsets?: boolean;
+};
 export type ReadNavigationEventOptions = {
     /** When supplied, rejects any event whose required capability is absent. */
     capabilities?: readonly string[];
@@ -82,12 +122,17 @@ export type NavigationEventReaderOptions = ReadNavigationEventOptions & {
     /** When `true`, rejects events that omit a monotonic `seq` number. Defaults to `false`. */
     requireSeq?: boolean;
 };
-export type NavigationEventReader<T extends string> = {
-    (value: unknown): NavigationEvent<T> | null;
-    read: (value: unknown) => NavigationEvent<T> | null;
+type Reader<E> = {
+    (value: unknown): E | null;
+    read: (value: unknown) => E | null;
     reset: (nextEpoch: string, nextOptions?: NavigationEventReaderOptions) => void;
     getEpoch: () => string;
     getLastSeq: () => number | null;
+};
+export type NavigationEventReader<T extends string> = Reader<NavigationEvent<T>>;
+export type BatchReader<E> = Reader<E> & {
+    readBatch: (values: Iterable<unknown>, options?: BatchOptions) => E[];
+    stats: () => BridgeDiagnostics;
 };
 export type HandshakeState = "pending" | "connected" | "fallback";
 export type HandshakeFallbackReason = "timeout" | "missing-bridge" | "unsupported-version" | "aborted";
@@ -147,12 +192,23 @@ export declare function createTabGuard<const T extends readonly string[]>(ids: T
  * Note: JavaScript checks are advisory only and never establish native trust.
  */
 export declare function isValidOrigin(url: unknown, trustedOrigin: string, options?: OriginValidationOptions): boolean;
+/** Compile a trusted origin once. Invalid configuration fails closed. */
+export declare function createOriginMatcher(trustedOrigin: string, options?: OriginValidationOptions): (url: unknown) => boolean;
+/** Send only whitelisted fields after v2 negotiation. Native decides whether to act. */
+export declare function postNativeRequest(result: HandshakeResult, request: NativeRequest): boolean;
+/** Apply validated viewport metrics to a host-owned element's style, without accessing the DOM. */
+export declare function syncViewportCSS(style: Pick<CSSStyleDeclaration, "setProperty">, event: ViewportEvent): boolean;
 export declare function readNavigationEvent<T extends string>(value: unknown, epoch: string, acceptsTab: (tab: unknown) => tab is T, options?: ReadNavigationEventOptions): NavigationEvent<T> | null;
 /**
  * Stateful event reader that enforces document epoch, optional capabilities, and strict
  * monotonic sequence numbers (`seq`), dropping stale, reordered, or duplicate messages.
  */
-export declare function createNavigationEventReader<T extends string>(epoch: string, acceptsTab: (tab: unknown) => tab is T, options?: NavigationEventReaderOptions): NavigationEventReader<T>;
+export declare function createNavigationEventReader<T extends string>(epoch: string, acceptsTab: (tab: unknown) => tab is T, options: NavigationEventReaderOptions & {
+    structured: boolean;
+}): BatchReader<BridgeEvent<T>>;
+export declare function createNavigationEventReader<T extends string>(epoch: string, acceptsTab: (tab: unknown) => tab is T, options?: NavigationEventReaderOptions): BatchReader<NavigationEvent<T>>;
+/** Reuse the same reader across bursts so stale/duplicate sequences never cross a batch boundary. */
+export declare function readNavigationBatch<E>(values: Iterable<unknown>, reader: BatchReader<E>, options?: BatchOptions): E[];
 /**
  * Manages the web-side bridge handshake with timeout-based fallback to plain web navigation
  * and navigation acknowledgement (`"navigated"`) dispatch.
@@ -163,3 +219,23 @@ export declare function createHandshakeController(options?: HandshakeControllerO
  * if the handshake times out, is aborted, or advertises no mutually supported protocol version.
  */
 export declare function waitForBridgeHandshake(source: unknown | (() => unknown), options?: WaitForBridgeHandshakeOptions): Promise<HandshakeResult>;
+export type WarmTabState = {
+    draft: string;
+    scrollX?: number;
+    scrollY?: number;
+};
+export type WarmTabSnapshot = [string, WarmTabState][];
+/** In-memory only. The app chooses whether and where to persist a snapshot. */
+export declare function createWarmTabStateStore({ maxTabs, maxEntryBytes }?: {
+    maxTabs?: number | undefined;
+    maxEntryBytes?: number | undefined;
+}): {
+    set: (tab: string, state: WarmTabState) => boolean;
+    get(tab: string): WarmTabState | undefined;
+    readonly size: number;
+    delete: (tab: string) => boolean;
+    clear: () => void;
+    snapshot: () => WarmTabSnapshot;
+    restore(snapshot: unknown): number;
+};
+export {};

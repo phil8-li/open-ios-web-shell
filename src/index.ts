@@ -62,6 +62,38 @@ export const EVENT_CAPABILITY = {
   theme: "theme",
 } as const satisfies Record<NavigationEvent<string>["type"], string>
 
+export type HapticStyle = "light" | "medium" | "heavy" | "selection" | "success" | "warning" | "error"
+export type SheetDetent = "medium" | "large"
+export type NativeRequest =
+  | { type: "haptic"; style: HapticStyle; seq: number }
+  | { type: "sheet"; id: string; detents: readonly SheetDetent[]; seq: number }
+
+export type ViewportEvent = {
+  type: "viewport"
+  width: number
+  height: number
+  top: number
+  right: number
+  bottom: number
+  left: number
+  keyboard: number
+  seq: number
+}
+
+export type BridgeEvent<T extends string> = NavigationEvent<T> | NativeRequest | ViewportEvent
+export const STRUCTURED_CAPABILITY = { haptic: "haptics", sheet: "sheet", viewport: "viewport" } as const
+
+export type BridgeDiagnostics = {
+  accepted: number
+  droppedStaleEpoch: number
+  droppedStaleSeq: number
+  droppedMissingCap: number
+  droppedUnknownTab: number
+  coalescedInsets: number
+}
+
+export type BatchOptions = { coalesceInsets?: boolean }
+
 export type ReadNavigationEventOptions = {
   /** When supplied, rejects any event whose required capability is absent. */
   capabilities?: readonly string[]
@@ -74,12 +106,19 @@ export type NavigationEventReaderOptions = ReadNavigationEventOptions & {
   requireSeq?: boolean
 }
 
-export type NavigationEventReader<T extends string> = {
-  (value: unknown): NavigationEvent<T> | null
-  read: (value: unknown) => NavigationEvent<T> | null
+type Reader<E> = {
+  (value: unknown): E | null
+  read: (value: unknown) => E | null
   reset: (nextEpoch: string, nextOptions?: NavigationEventReaderOptions) => void
   getEpoch: () => string
   getLastSeq: () => number | null
+}
+
+// Keep the original structural type usable by existing reader implementations.
+export type NavigationEventReader<T extends string> = Reader<NavigationEvent<T>>
+export type BatchReader<E> = Reader<E> & {
+  readBatch: (values: Iterable<unknown>, options?: BatchOptions) => E[]
+  stats: () => BridgeDiagnostics
 }
 
 export type HandshakeState = "pending" | "connected" | "fallback"
@@ -351,18 +390,36 @@ export function isValidOrigin(
   trustedOrigin: string,
   options?: OriginValidationOptions,
 ): boolean {
-  const trusted = parseCanonicalTrustedOrigin(trustedOrigin, options)
-  if (!trusted) return false
+  // One bounded cache entry; never retain arbitrary candidate URLs or invalid origins.
+  const loopback = options?.allowLoopback === true
+  if (lastOrigin && lastOrigin.raw === trustedOrigin && lastOrigin.loopback === loopback) {
+    return matchesOrigin(url, trustedOrigin, lastOrigin.parsed)
+  }
+  const parsed = parseCanonicalTrustedOrigin(trustedOrigin, { allowLoopback: loopback })
+  if (!parsed) return false
+  lastOrigin = { raw: trustedOrigin, parsed, loopback }
+  return matchesOrigin(url, trustedOrigin, parsed)
+}
+
+let lastOrigin: { raw: string; parsed: ParsedCanonicalOrigin; loopback: boolean } | undefined
+const INVALID_URL_SPACE = /[\r\n\t]/
+
+/** Compile a trusted origin once. Invalid configuration fails closed. */
+export function createOriginMatcher(trustedOrigin: string, options?: OriginValidationOptions) {
+  const parsed = parseCanonicalTrustedOrigin(trustedOrigin, options)
+  return (url: unknown): boolean => parsed !== null && matchesOrigin(url, trustedOrigin, parsed)
+}
+
+function matchesOrigin(url: unknown, raw: string, trusted: ParsedCanonicalOrigin): boolean {
   if (typeof url !== "string" && !(url instanceof URL)) return false
   if (typeof url === "string") {
-    if (
-      url.length === 0 ||
-      url !== url.trim() ||
-      /[\r\n\t]/.test(url) ||
-      hasRawAuthorityCredentials(url)
-    ) {
-      return false
-    }
+    if (url === raw) return true
+    if (!url || url !== url.trim() || INVALID_URL_SPACE.test(url)) return false
+    // Only bypass WHATWG parsing at an exact authority boundary. Other spellings,
+    // default ports, mixed case and credentials take the full validation path.
+    const boundary = url.charCodeAt(raw.length)
+    if ((boundary === 47 || boundary === 63 || boundary === 35) && url.startsWith(raw)) return true
+    if (hasRawAuthorityCredentials(url)) return false
   }
   let parsed: URL
   try {
@@ -381,28 +438,66 @@ export function isValidOrigin(
   return effectivePort === trusted.port
 }
 
-function readOptionalSeq(value: unknown): { ok: true; seq?: number } | { ok: false } {
-  if (value === undefined) return { ok: true }
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
-    return { ok: true, seq: value }
+function isSequence(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+function isInset(value: unknown): value is number {
+  return typeof value === "number" && value >= 0 && value <= 1000
+}
+
+function isDimension(value: unknown): value is number {
+  return typeof value === "number" && value >= 0 && value <= 16384
+}
+
+function isHapticStyle(value: unknown): value is HapticStyle {
+  return value === "light" || value === "medium" || value === "heavy" || value === "selection"
+    || value === "success" || value === "warning" || value === "error"
+}
+
+function isDetent(value: unknown): value is SheetDetent {
+  return value === "medium" || value === "large"
+}
+
+function parseRequest(event: Record<string, unknown>, type: unknown, seq: number): NativeRequest | null {
+  if (type === "haptic") {
+    const style = event.style
+    return isHapticStyle(style) ? { type: "haptic", style, seq } : null
   }
-  return { ok: false }
+  const { id, detents } = event
+  if (type !== "sheet" || typeof id !== "string" || !id || id.length > 256 ||
+      !Array.isArray(detents) || detents.length < 1 || detents.length > 2) return null
+  const first = detents[0]
+  const second = detents[1]
+  if (!isDetent(first)) return null
+  if (detents.length === 1) return { type: "sheet", id, detents: [first], seq }
+  if (!isDetent(second) || second === first) return null
+  return { type: "sheet", id, detents: [first, second], seq }
 }
 
-function withOptionalSeq<E extends Record<string, unknown>>(
-  event: E,
-  seq: number | undefined,
-): E & { seq?: number } {
-  return seq === undefined ? event : { ...event, seq }
+/** Send only whitelisted fields after v2 negotiation. Native decides whether to act. */
+export function postNativeRequest(result: HandshakeResult, request: NativeRequest): boolean {
+  if (result.mode !== "native" || result.version !== 2 || !isPlainObject(request)) return false
+  const seq = request.seq
+  if (!isSequence(seq)) return false
+  const parsed = parseRequest(request, request.type, seq)
+  if (!parsed || !result.capabilities.includes(STRUCTURED_CAPABILITY[parsed.type])) return false
+  try {
+    result.bridge.postMessage({ version: 2, epoch: result.epoch, ...parsed })
+    return true
+  } catch {
+    return false
+  }
 }
 
-function hasRequiredCapability(
-  type: NavigationEvent<string>["type"],
-  capabilities: readonly string[] | undefined,
-): boolean {
-  if (capabilities === undefined) return true
-  const required = EVENT_CAPABILITY[type]
-  return capabilities.includes(required)
+/** Apply validated viewport metrics to a host-owned element's style, without accessing the DOM. */
+export function syncViewportCSS(style: Pick<CSSStyleDeclaration, "setProperty">, event: ViewportEvent): boolean {
+  if (!isDimension(event.width) || !isDimension(event.height) || !isDimension(event.keyboard) ||
+      !isInset(event.top) || !isInset(event.right) || !isInset(event.bottom) || !isInset(event.left)) return false
+  for (const key of ["width", "height", "top", "right", "bottom", "left", "keyboard"] as const) {
+    style.setProperty(`--webshell-${key}`, `${event[key]}px`)
+  }
+  return true
 }
 
 function parseOptionalTokens(value: unknown): { ok: true; tokens?: Record<string, string> } | { ok: false } {
@@ -434,84 +529,87 @@ export function readNavigationEvent<T extends string>(
   acceptsTab: (tab: unknown) => tab is T,
   options?: ReadNavigationEventOptions,
 ): NavigationEvent<T> | null {
-  const event = currentMessage(value, epoch, { version: options?.version })
-  if (!event) return null
-  const parsedSeq = readOptionalSeq(event.seq)
-  if (!parsedSeq.ok) return null
-  const seq = parsedSeq.seq
+  return parseEvent(value, epoch, acceptsTab, options, options?.capabilities, false) as NavigationEvent<T> | null
+}
 
-  if (event.type === "navigate") {
-    if (!hasRequiredCapability("navigate", options?.capabilities)) return null
-    if (!acceptsTab(event.tab)) return null
-    return withOptionalSeq({ type: "navigate" as const, tab: event.tab }, seq)
+function parseEvent<T extends string>(
+  value: unknown,
+  epoch: string,
+  acceptsTab: (tab: unknown) => tab is T,
+  options: ReadNavigationEventOptions | undefined,
+  caps: Set<string> | readonly string[] | undefined,
+  structured: boolean,
+  stats?: BridgeDiagnostics,
+  reusableInset?: Extract<NavigationEvent<T>, { type: "insets" }>,
+): BridgeEvent<T> | null {
+  const event = currentMessage(value, epoch, options)
+  if (!event) {
+    if (stats && isPlainObject(value) && value.epoch !== epoch) stats.droppedStaleEpoch++
+    return null
   }
-
-  if (event.type === "navigated") {
-    if (!hasRequiredCapability("navigated", options?.capabilities)) return null
-    if (!acceptsTab(event.tab)) return null
-    return withOptionalSeq({ type: "navigated" as const, tab: event.tab }, seq)
+  const { seq, type } = event
+  if (seq !== undefined && !isSequence(seq)) return null
+  let required: string
+  let needsExplicitGrant = false
+  if (type === "insets" || type === "action") {
+    required = type
+  } else if (type === "viewport" || type === "haptic" || type === "sheet") {
+    if (!structured || event.version !== 2 || seq === undefined) return null
+    needsExplicitGrant = true
+    required = STRUCTURED_CAPABILITY[type]
+  } else {
+    if (typeof type !== "string") return null
+    required = EVENT_CAPABILITY[type as keyof typeof EVENT_CAPABILITY]
+    if (typeof required !== "string") return null
   }
-
-  if (event.type === "menu") {
-    if (!hasRequiredCapability("menu", options?.capabilities)) return null
-    return withOptionalSeq({ type: "menu" as const }, seq)
-  }
-
-  if (event.type === "action") {
-    if (!hasRequiredCapability("action", options?.capabilities)) return null
-    if (
-      typeof event.revision === "number" &&
-      Number.isSafeInteger(event.revision) &&
-      event.revision >= 0 &&
-      typeof event.id === "string" &&
-      event.id.length > 0 &&
-      event.id.length <= 256
-    ) {
-      return withOptionalSeq(
-        { type: "action" as const, revision: event.revision, id: event.id },
-        seq,
-      )
-    }
+  const permitted = caps instanceof Set ? caps.has(required) : caps?.includes(required) ?? !needsExplicitGrant
+  if (!permitted) {
+    if (stats) stats.droppedMissingCap++
     return null
   }
 
-  if (event.type === "lifecycle") {
-    if (!hasRequiredCapability("lifecycle", options?.capabilities)) return null
-    if (
-      event.state === "active" ||
-      event.state === "inactive" ||
-      event.state === "background"
-    ) {
-      const state: "active" | "inactive" | "background" = event.state
-      return withOptionalSeq({ type: "lifecycle" as const, state }, seq)
+  if (type === "insets" || type === "viewport") {
+    const { top, right, bottom, left } = event
+    if (!isInset(top) || !isInset(right) || !isInset(bottom) || !isInset(left)) return null
+    if (type === "viewport") {
+      const { width, height, keyboard } = event
+      if (!isDimension(width) || !isDimension(height) || !isDimension(keyboard) || seq === undefined) return null
+      return { type, top, right, bottom, left, width, height, keyboard, seq }
     }
-    return null
-  }
-
-  if (event.type === "insets") {
-    if (!hasRequiredCapability("insets", options?.capabilities)) return null
-    const values = [event.top, event.right, event.bottom, event.left]
-    if (
-      values.every(
-        (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1000,
-      )
-    ) {
-      return withOptionalSeq(
-        {
-          type: "insets" as const,
-          top: event.top as number,
-          right: event.right as number,
-          bottom: event.bottom as number,
-          left: event.left as number,
-        },
-        seq,
-      )
+    // Only reuse an unpublished result inside a coalesced run. Reordered samples
+    // must never overwrite it, including when unsequenced samples are allowed.
+    if (reusableInset && seq !== undefined && reusableInset.seq !== undefined && seq > reusableInset.seq) {
+      reusableInset.top = top
+      reusableInset.right = right
+      reusableInset.bottom = bottom
+      reusableInset.left = left
+      reusableInset.seq = seq
+      return reusableInset
     }
-    return null
+    return seq === undefined ? { type, top, right, bottom, left } : { type, top, right, bottom, left, seq }
   }
+  if (type === "action") {
+    const { revision, id } = event
+    if (!isSequence(revision) || typeof id !== "string" || !id || id.length > 256) return null
+    return seq === undefined ? { type, revision, id } : { type, revision, id, seq }
+  }
+  if (type === "navigate" || type === "navigated") {
+    const tab = event.tab
+    if (!acceptsTab(tab)) {
+      if (stats) stats.droppedUnknownTab++
+      return null
+    }
+    return seq === undefined ? { type, tab } : { type, tab, seq }
+  }
+  if (type === "menu") return seq === undefined ? { type } : { type, seq }
+  if (type === "lifecycle") {
+    const state = event.state
+    if (state !== "active" && state !== "inactive" && state !== "background") return null
+    return seq === undefined ? { type, state } : { type, state, seq }
+  }
+  if ((type === "haptic" || type === "sheet") && seq !== undefined) return parseRequest(event, type, seq)
 
-  if (event.type === "theme") {
-    if (!hasRequiredCapability("theme", options?.capabilities)) return null
+  if (type === "theme") {
     if (
       event.colorScheme !== "system" &&
       event.colorScheme !== "light" &&
@@ -540,7 +638,8 @@ export function readNavigationEvent<T extends string>(
     if (event.accentHex !== undefined) themeEvent.accentHex = event.accentHex
     if (event.backgroundHex !== undefined) themeEvent.backgroundHex = event.backgroundHex
     if (parsedTokens.tokens !== undefined) themeEvent.tokens = parsedTokens.tokens
-    return withOptionalSeq(themeEvent, seq)
+    if (seq !== undefined) themeEvent.seq = seq
+    return themeEvent
   }
 
   return null
@@ -553,33 +652,77 @@ export function readNavigationEvent<T extends string>(
 export function createNavigationEventReader<T extends string>(
   epoch: string,
   acceptsTab: (tab: unknown) => tab is T,
+  options: NavigationEventReaderOptions & { structured: boolean },
+): BatchReader<BridgeEvent<T>>
+export function createNavigationEventReader<T extends string>(
+  epoch: string,
+  acceptsTab: (tab: unknown) => tab is T,
   options?: NavigationEventReaderOptions,
-): NavigationEventReader<T> {
-  let activeEpoch = epoch
+): BatchReader<NavigationEvent<T>>
+export function createNavigationEventReader<T extends string>(
+  epoch: string,
+  acceptsTab: (tab: unknown) => tab is T,
+  options?: NavigationEventReaderOptions & { structured?: boolean },
+): BatchReader<BridgeEvent<T>> {
+  const structured = options?.structured === true
   let activeOptions: NavigationEventReaderOptions | undefined = options
+  let caps = options?.capabilities && new Set(options.capabilities)
   let lastSeq: number | null = null
-
-  const read = (value: unknown): NavigationEvent<T> | null => {
-    const parsed = readNavigationEvent(value, activeEpoch, acceptsTab, activeOptions)
+  const stats: BridgeDiagnostics = {
+    accepted: 0, droppedStaleEpoch: 0, droppedStaleSeq: 0,
+    droppedMissingCap: 0, droppedUnknownTab: 0, coalescedInsets: 0,
+  }
+  const consume = (value: unknown, previous?: BridgeEvent<T>): BridgeEvent<T> | null => {
+    const reusable = previous?.type === "insets" && previous.seq === lastSeq ? previous : undefined
+    const parsed = parseEvent(value, epoch, acceptsTab, activeOptions, caps, structured, stats, reusable)
     if (!parsed) return null
-    if (activeOptions?.requireSeq && parsed.seq === undefined) return null
-    if (parsed.seq !== undefined) {
-      if (lastSeq !== null && parsed.seq <= lastSeq) return null
+    if (parsed.seq === undefined) {
+      if (activeOptions?.requireSeq) return null
+    } else {
+      if (lastSeq !== null && parsed.seq <= lastSeq) {
+        stats.droppedStaleSeq++
+        return null
+      }
       lastSeq = parsed.seq
     }
+    stats.accepted++
     return parsed
   }
-
+  const read = (value: unknown) => consume(value)
   const reset = (nextEpoch: string, nextOptions?: NavigationEventReaderOptions): void => {
-    activeEpoch = nextEpoch
-    if (nextOptions !== undefined) activeOptions = nextOptions
+    epoch = nextEpoch
+    if (nextOptions !== undefined) {
+      activeOptions = nextOptions
+      caps = nextOptions.capabilities && new Set(nextOptions.capabilities)
+    }
     lastSeq = null
   }
+  const readBatch = (values: Iterable<unknown>, batch?: BatchOptions): BridgeEvent<T>[] => {
+    const result: BridgeEvent<T>[] = []
+    const coalesce = batch?.coalesceInsets === true
+    for (const value of values) {
+      const previous = coalesce ? result[result.length - 1] : undefined
+      const parsed = consume(value, previous)
+      if (!parsed) continue
+      if (parsed.type === "insets" && previous?.type === "insets") {
+        result[result.length - 1] = parsed
+        stats.coalescedInsets++
+      } else {
+        result.push(parsed)
+      }
+    }
+    return result
+  }
+  return Object.assign(read, {
+    read, reset, readBatch, getEpoch: () => epoch, getLastSeq: () => lastSeq, stats: () => ({ ...stats }),
+  })
+}
 
-  const getEpoch = (): string => activeEpoch
-  const getLastSeq = (): number | null => lastSeq
-
-  return Object.assign(read, { read, reset, getEpoch, getLastSeq })
+/** Reuse the same reader across bursts so stale/duplicate sequences never cross a batch boundary. */
+export function readNavigationBatch<E>(
+  values: Iterable<unknown>, reader: BatchReader<E>, options?: BatchOptions,
+): E[] {
+  return reader.readBatch(values, options)
 }
 
 /**
@@ -713,15 +856,14 @@ export function createHandshakeController(
   const acknowledgeNavigation = (tab: string, seq?: number): boolean => {
     if (disposed || state !== "connected" || result?.mode !== "native") return false
     if (typeof tab !== "string" || tab.length === 0) return false
-    const parsedSeq = readOptionalSeq(seq)
-    if (!parsedSeq.ok) return false
+    if (seq !== undefined && !isSequence(seq)) return false
     const message: Record<string, unknown> = {
       version: result.version,
       epoch: result.epoch,
       type: "navigated",
       tab,
     }
-    if (parsedSeq.seq !== undefined) message.seq = parsedSeq.seq
+    if (seq !== undefined) message.seq = seq
     try {
       result.bridge.postMessage(message)
       return true
@@ -821,4 +963,55 @@ export function waitForBridgeHandshake(
   return promise.finally(() => {
     clearInterval(pollTimer)
   })
+}
+
+export type WarmTabState = { draft: string; scrollX?: number; scrollY?: number }
+export type WarmTabSnapshot = [string, WarmTabState][]
+
+/** In-memory only. The app chooses whether and where to persist a snapshot. */
+export function createWarmTabStateStore({ maxTabs = 5, maxEntryBytes = 65536 } = {}) {
+  if (!Number.isSafeInteger(maxTabs) || maxTabs <= 0 ||
+      !Number.isSafeInteger(maxEntryBytes) || maxEntryBytes <= 0) {
+    throw new RangeError("Warm tab limits must be positive safe integers")
+  }
+  const encoder = new TextEncoder()
+  const entries = new Map<string, WarmTabState>()
+  const set = (tab: string, state: WarmTabState): boolean => {
+    if (typeof tab !== "string" || !tab || tab.length > maxEntryBytes || !isPlainObject(state)) return false
+    const { draft, scrollX, scrollY } = state
+    if (typeof draft !== "string" || draft.length > maxEntryBytes - tab.length ||
+        (scrollX !== undefined && !Number.isFinite(scrollX)) ||
+        (scrollY !== undefined && !Number.isFinite(scrollY))) return false
+    const copy: WarmTabState = { draft }
+    if (scrollX !== undefined) copy.scrollX = scrollX
+    if (scrollY !== undefined) copy.scrollY = scrollY
+    if (encoder.encode(JSON.stringify([tab, copy])).length > maxEntryBytes) return false
+    entries.delete(tab)
+    if (entries.size >= maxTabs) entries.delete(entries.keys().next().value!)
+    entries.set(tab, copy)
+    return true
+  }
+  return {
+    set,
+    get(tab: string): WarmTabState | undefined {
+      const state = entries.get(tab)
+      if (!state) return undefined
+      entries.delete(tab)
+      entries.set(tab, state)
+      return { ...state }
+    },
+    get size() { return entries.size },
+    delete: (tab: string) => entries.delete(tab),
+    clear: () => entries.clear(),
+    snapshot: (): WarmTabSnapshot => Array.from(entries, ([tab, state]) => [tab, { ...state }]),
+    restore(snapshot: unknown): number {
+      if (!Array.isArray(snapshot)) return 0
+      entries.clear()
+      for (let i = Math.max(0, snapshot.length - maxTabs); i < snapshot.length; i++) {
+        const pair = snapshot[i]
+        if (Array.isArray(pair) && pair.length === 2) set(pair[0], pair[1])
+      }
+      return entries.size
+    },
+  }
 }

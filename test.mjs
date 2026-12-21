@@ -7,6 +7,11 @@ import {
   createHandshakeController,
   createNavigationEventReader,
   createTabGuard,
+  createOriginMatcher,
+  createWarmTabStateStore,
+  postNativeRequest,
+  readNavigationBatch,
+  syncViewportCSS,
   currentMessage,
   isValidOrigin,
   negotiateIOSBridge,
@@ -714,4 +719,203 @@ test("handshake termination is deterministic under pre-abort, dispose, and throw
   throwingDisposeCtrl.dispose()
   assert.deepEqual(await disposePromise, { mode: "web", reason: "aborted" })
   assert.equal(fallbackAttempts, 3)
+})
+
+test("origin fast path requires exact authority boundaries and caches loopback policy separately", () => {
+  const origin = "https://example.org"
+  const matches = createOriginMatcher(origin)
+  for (const suffix of ["", "/", "?a=@example.com", "#other", "/p@q", ":443/page"]) {
+    assert.equal(matches(origin + suffix), true)
+    assert.equal(isValidOrigin(origin + suffix, origin), true)
+  }
+  for (const suffix of [".net", ":444", "@example.net", "\t", "/\naa", "/ ", "\n.evil"]) {
+    assert.equal(matches(origin + suffix), false)
+  }
+  assert.equal(createOriginMatcher(origin + "/")(origin), false)
+  assert.equal(isValidOrigin(origin, undefined), false)
+  assert.equal(matches(new URL("https://example.org:443")), true)
+  const loopback = "http://localhost"
+  for (const allowLoopback of [true, false, true, false]) {
+    assert.equal(isValidOrigin(loopback, loopback, { allowLoopback }), allowLoopback)
+  }
+})
+
+const acceptsHome = createTabGuard(["home"])
+const v2 = { version: 2, epoch: "current" }
+const inset = { ...v2, type: "insets", top: 0, right: 0, bottom: 34, left: 0 }
+const viewport = { ...inset, type: "viewport", seq: 1, width: 320, height: 640, keyboard: 100 }
+
+test("batch coalescing validates every event and never crosses an action or advances on a rejection", () => {
+  const capabilities = ["navigation", "insets", "action"]
+  const reader = createNavigationEventReader(v2.epoch, acceptsHome, { version: 2, capabilities })
+  capabilities.splice(0) // immutable policy snapshot until reset
+  const a = { ...inset, seq: 1 }
+  const b = { ...inset, seq: 2, bottom: 100 }
+  const action = { ...v2, type: "action", revision: 1, id: "save", seq: 3 }
+  const result = readNavigationBatch([
+    a, { ...inset, seq: 99, left: NaN }, b, b, action,
+    { ...inset, seq: 4 }, { ...inset, seq: 100, epoch: "old" },
+    { ...v2, seq: 101, type: "navigate", tab: "missing" }, { ...v2, type: "menu", seq: 102 },
+  ], reader, { coalesceInsets: true })
+  assert.deepEqual(result.map(({ type, seq }) => [type, seq]), [["insets", 2], ["action", 3], ["insets", 4]])
+  assert.equal(reader.getLastSeq(), 4)
+  assert.equal(result[0].bottom, 100)
+  assert.deepEqual(reader.stats(), {
+    accepted: 4, droppedStaleEpoch: 1, droppedStaleSeq: 1,
+    droppedMissingCap: 1, droppedUnknownTab: 1, coalescedInsets: 1,
+  })
+  reader.stats().accepted = 999
+  reader.reset(v2.epoch)
+  assert.deepEqual(reader.readBatch([a, b]).map(x => x.seq), [1, 2])
+  assert.equal(reader.stats().accepted, 6)
+  reader.reset(v2.epoch, { version: 2, capabilities: [] })
+  assert.equal(reader(a), null)
+})
+
+test("structured v2 viewport metrics are opt-in and CSS updates use only fixed pixel properties", () => {
+  const options = { capabilities: ["viewport"], version: [1, 2] }
+  assert.equal(createNavigationEventReader(v2.epoch, acceptsHome, options)(viewport), null)
+  const read = createNavigationEventReader(v2.epoch, acceptsHome, { ...options, structured: true })
+  for (const bad of [{ version: 1 }, { seq: undefined }, { keyboard: Infinity }, { width: -1 },
+    { height: 16385 }, { keyboard: "50px" }, { top: 1001 }, { left: -1 }]) {
+    assert.equal(read({ ...viewport, ...bad }), null)
+  }
+  const parsed = read(viewport)
+  const properties = new Map()
+  const style = { setProperty: (key, value) => properties.set(key, value) }
+  assert.equal(syncViewportCSS(style, { ...parsed, width: NaN }), false)
+  assert.equal(properties.size, 0)
+  assert.equal(syncViewportCSS(style, parsed), true)
+  assert.equal(properties.size, 7)
+  assert.equal(properties.get("--webshell-keyboard"), "100px")
+  assert.equal(properties.get("--webshell-bottom"), "34px")
+})
+
+test("structured requests require v2 capabilities, fresh sequences and bounded fields", async () => {
+  const sent = []
+  const controller = createHandshakeController()
+  const result = await controller.start({
+    ...v2, platform: "ios", capabilities: ["navigation", "haptics", "sheet"],
+    postMessage(message) { sent.push(message) },
+  })
+  const read = createNavigationEventReader(v2.epoch, acceptsHome, {
+    version: 2, structured: true, capabilities: result.capabilities,
+  })
+  let seq = 0
+  for (const style of ["light", "medium", "heavy", "selection", "success", "warning", "error"]) {
+    const request = { type: "haptic", style, seq: ++seq }
+    assert.equal(postNativeRequest(result, { ...request, version: 1, epoch: "old", extra: true }), true)
+    assert.deepEqual(sent.at(-1), { ...v2, ...request })
+    assert.deepEqual(read(sent.at(-1)), request)
+    assert.equal(read(sent.at(-1)), null)
+  }
+  const sheet = { type: "sheet", id: "settings", detents: ["medium", "large"], seq: ++seq }
+  for (const bad of [{ seq: true }, { seq: Number.MAX_SAFE_INTEGER + 1 }, { id: "" },
+    { id: "x".repeat(257) }, { detents: [] }, { detents: ["small"] }, { detents: ["large", "large"] },
+    { detents: ["medium", "large", "medium"] }, { type: "haptic", style: "custom" }]) {
+    assert.equal(postNativeRequest(result, { ...sheet, ...bad }), false)
+    assert.equal(read({ ...v2, ...sheet, ...bad }), null)
+  }
+  assert.equal(postNativeRequest({ ...result, version: 1 }, sheet), false)
+  assert.equal(postNativeRequest({ ...result, capabilities: [] }, sheet), false)
+  assert.equal(postNativeRequest(result, sheet), true)
+  const parsed = read(sent.at(-1))
+  assert.deepEqual(parsed, sheet)
+  sheet.detents.pop()
+  assert.equal(parsed.detents.length, 2)
+  read.reset(v2.epoch, { version: 2 })
+  assert.equal(read(sent.at(-1)), null)
+  assert.equal(sent.length, 9)
+  controller.dispose()
+})
+
+test("warm tabs enforce UTF-8 limits, isolate copies, evict least recently used and restore bounded state", () => {
+  for (const value of [0, -1, 1.5, Infinity, NaN]) {
+    assert.throws(() => createWarmTabStateStore({ maxTabs: value }), RangeError)
+    assert.throws(() => createWarmTabStateStore({ maxEntryBytes: value }), RangeError)
+  }
+  const options = { maxTabs: 2, maxEntryBytes: 64 }
+  const store = createWarmTabStateStore(options)
+  const draft = { draft: "🧭", scrollY: 5 }
+  assert.equal(store.set("a", draft), true)
+  draft.draft = "mutated"
+  store.set("b", { draft: "" })
+  store.get("a").scrollY = 20
+  store.set("c", { draft: "new" })
+  assert.equal(store.get("b"), undefined)
+  for (const bad of [null, {}, { draft: "🧭".repeat(16) }, { draft: "", scrollX: NaN }]) {
+    assert.equal(store.set("a", bad), false)
+  }
+  const recovered = createWarmTabStateStore(options)
+  const snapshot = JSON.parse(JSON.stringify(store.snapshot()))
+  assert.equal(recovered.restore(snapshot), 2)
+  snapshot[0][1].draft = "mutated"
+  assert.deepEqual(recovered.get("a"), { draft: "🧭", scrollY: 5 })
+  for (let i = 0; i < 100_000; i++) recovered.set(`destination-${i}`, { draft: "x" })
+  assert.equal(recovered.size, 2)
+  assert.deepEqual(recovered.snapshot().map(([key]) => key), ["destination-99998", "destination-99999"])
+  assert.equal(recovered.restore([["bad", {}], ["clean", { draft: "a" }], null]), 1)
+  recovered.clear()
+  assert.equal(recovered.size, 0)
+})
+
+test("100,000 interleaved messages across 100 destinations retain isolated sequence watermarks", () => {
+  const tabs = Array.from({ length: 100 }, (_, i) => `tab-${i}`)
+  const guard = createTabGuard(tabs)
+  const readers = tabs.map(epoch => createNavigationEventReader(epoch, guard, {
+    version: 2, capabilities: ["navigation", "action", "insets"], requireSeq: true,
+  }))
+  for (let seq = 1; seq <= 1000; seq++) {
+    for (const [i, read] of readers.entries()) {
+      const epoch = tabs[i]
+      const event = seq % 3 === 0 ? { type: "navigate", tab: tabs[(seq + i) % tabs.length] }
+        : seq % 3 === 1 ? { type: "action", id: "tap", revision: seq } : inset
+      assert.equal(read({ ...event, version: 2, epoch, seq }).seq, seq)
+    }
+  }
+  for (const read of readers) {
+    assert.equal(read.stats().accepted, 1000)
+    assert.equal(read.getLastSeq(), 1000)
+  }
+})
+
+test("10,000 tab switches acknowledge exactly once and retired controllers cannot issue late acks", async () => {
+  let acks = 0
+  const tabs = ["home", "guide"]
+  const guard = createTabGuard(tabs)
+  for (let i = 0; i < 100; i++) {
+    const epoch = `d-${i}`
+    const controller = createHandshakeController({ timeoutMs: 5000 })
+    controller.start()
+    assert.equal(controller.acceptBridge({
+      version: 2, epoch, platform: "ios", capabilities: ["navigation"],
+      postMessage(message) { if (message.type === "navigated") acks++ },
+    }), true)
+    const read = createNavigationEventReader(epoch, guard, { version: 2, requireSeq: true })
+    for (let seq = 1; seq <= 100; seq++) {
+      const request = { type: "navigate", tab: tabs[seq % 2], epoch, version: 2, seq }
+      const event = read(request)
+      assert.equal(controller.acknowledgeNavigation(event.tab, event.seq), true)
+      assert.equal(read(request), null)
+    }
+    controller.dispose()
+    assert.equal(controller.acknowledgeNavigation("home", 101), false)
+    const timedOut = createHandshakeController({ timeoutMs: 0 })
+    assert.deepEqual(await timedOut.start(), { mode: "web", reason: "timeout" })
+  }
+  assert.equal(acks, 10_000)
+})
+
+
+test("coalescing never mutates an earlier burst, skips a reordered sample and supports unsequenced inputs", () => {
+  const reader = createNavigationEventReader(v2.epoch, acceptsHome, { version: 2 })
+  const batch = values => reader.readBatch(values, { coalesceInsets: true })
+  const first = batch([{ ...inset, seq: 1 }, { ...inset, seq: 10 }, { ...inset, seq: 2, bottom: 999 }])
+  assert.equal(first[0].seq, 10)
+  const second = batch([{ ...inset, seq: 11 }, inset, { ...inset, seq: 12, bottom: 123 }])
+  assert.equal(second[0].bottom, 123)
+  assert.equal(first[0].bottom, 34)
+  assert.equal(first[0].seq, 10)
+  assert.equal(reader.stats().coalescedInsets, 3)
+  assert.equal(reader.stats().droppedStaleSeq, 1)
 })
