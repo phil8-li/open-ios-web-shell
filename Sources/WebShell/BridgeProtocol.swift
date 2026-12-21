@@ -598,7 +598,8 @@ public struct BridgeSession: Equatable, Sendable {
 
   private mutating func validateRequest(_ body: [String: Any], type: String) -> BridgeDelivery {
     guard !didFallbackToWeb else { return .rejected(.fallbackActive) }
-    guard !epoch.isEmpty, body["epoch"] as? String == epoch else { return .rejected(.staleEpoch) }
+    guard let incomingEpoch = body["epoch"] as? String else { return .rejected(.invalidPayload) }
+    guard !epoch.isEmpty, incomingEpoch == epoch else { return .rejected(.staleEpoch) }
     guard didCompleteHandshake, negotiatedVersion == .v2, Self.strictInt(body["version"]) == 2
     else { return .rejected(.unsupportedVersion) }
     guard capabilitySet.contains(type == "haptic" ? "haptics" : "sheet")

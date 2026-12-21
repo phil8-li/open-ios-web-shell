@@ -28,6 +28,10 @@ final class WebOriginTests: XCTestCase {
     XCTAssertTrue(origin.trusts(URL(string: "HTTPS://EXAMPLE.ORG:443/docs")))
     XCTAssertFalse(origin.trusts(URL(string: "https://example.org:8443/docs")))
     XCTAssertFalse(origin.trusts(URL(string: "https://@example.org/docs")))
+    XCTAssertFalse(origin.trusts(URL(string: "https://:@example.org/")))
+    XCTAssertTrue(origin.trusts(URL(string: "https://example.org/@profile")))
+    XCTAssertTrue(origin.trusts(URL(string: "https://example.org?q=@example.net")))
+    XCTAssertTrue(origin.trusts(URL(string: "https://example.org#@example.net")))
 
     let local = try XCTUnwrap(WebOrigin("http://localhost", debug: true))
     XCTAssertTrue(local.trusts(URL(string: "http://localhost:80/test")))

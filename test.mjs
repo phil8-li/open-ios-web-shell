@@ -749,6 +749,9 @@ test("batch coalescing validates every event and never crosses an action or adva
   const capabilities = ["navigation", "insets", "action"]
   const reader = createNavigationEventReader(v2.epoch, acceptsHome, { version: 2, capabilities, snapshotCapabilities: true })
   capabilities.splice(0) // immutable policy snapshot until reset
+  assert.equal(reader({ ...inset, epoch: undefined }), null)
+  assert.equal(reader({ ...inset, epoch: 123 }), null)
+  assert.equal(reader.stats().droppedStaleEpoch, 0)
   const a = { ...inset, seq: 1 }
   const b = { ...inset, seq: 2, bottom: 100 }
   const action = { ...v2, type: "action", revision: 1, id: "save", seq: 3 }

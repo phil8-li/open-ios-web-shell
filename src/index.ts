@@ -545,7 +545,10 @@ function parseEvent<T extends string>(
 ): BridgeEvent<T> | null {
   const event = currentMessage(value, epoch, options)
   if (!event) {
-    if (stats && isPlainObject(value) && value.epoch !== epoch) stats.droppedStaleEpoch++
+    if (stats && isPlainObject(value)) {
+      const incoming = value.epoch
+      if (typeof incoming === "string" && incoming !== epoch) stats.droppedStaleEpoch++
+    }
     return null
   }
   const { seq, type } = event

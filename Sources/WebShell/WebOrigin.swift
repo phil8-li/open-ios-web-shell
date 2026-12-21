@@ -45,6 +45,16 @@ public struct WebOrigin: Equatable, Sendable {
       target.scheme?.lowercased() == scheme,
       target.host()?.lowercased() == host
     else { return false }
+    // A URL accessor can collapse an empty user to nil. Check the literal authority
+    // too, without rejecting @ in a path, query or fragment.
+    let raw = target.absoluteString
+    if raw.utf8.contains(0x40) {
+      guard let separator = raw.range(of: "://") else { return false }
+      for byte in raw[separator.upperBound...].utf8 {
+        if byte == 0x2F || byte == 0x3F || byte == 0x23 || byte == 0x5C { break }
+        if byte == 0x40 { return false }
+      }
+    }
     return (target.port ?? defaultPort) == port
   }
 }

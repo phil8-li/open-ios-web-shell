@@ -57,6 +57,12 @@ final class StructuredBridgeTests: XCTestCase {
       "version": 2, "epoch": "e", "type": "haptic", "seq": 1, "style": "light",
     ]
     var session = BridgeSession(epoch: "e")
+    var malformed = request
+    malformed["epoch"] = 123
+    XCTAssertEqual(session.receiveDelivery(malformed, config: config), .rejected(.invalidPayload))
+    malformed.removeValue(forKey: "epoch")
+    XCTAssertEqual(session.receiveDelivery(malformed, config: config), .rejected(.invalidPayload))
+    XCTAssertEqual(session.stats().droppedStaleEpoch, 0)
     XCTAssertEqual(session.receiveDelivery(request, config: config), .rejected(.unsupportedVersion))
     _ = session.receive(version: 2, epoch: "e", type: "handshake", config: config)
     XCTAssertEqual(session.receiveDelivery(request, config: config), .rejected(.missingCapability))

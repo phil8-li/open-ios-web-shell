@@ -10,21 +10,20 @@
 
   @MainActor
   public func makeWebShell(_ config: ShellConfig, options: ShellOptions) -> UITabBarController {
-    let shell = ShellController()
+    let storage = WKWebsiteDataStore.nonPersistent()
+    let hostCount = options.sharedWebView ? 1 : config.destinations.count
+    let hosts = (0..<hostCount).map { _ in
+      WebViewHost(config: config, storage: storage, options: options)
+    }
+    let shell = ShellController(hosts: hosts)
     if let theme = options.themeProvider?.currentTheme() {
       shell.overrideUserInterfaceStyle = theme.colorScheme.uiInterfaceStyle
       if let accentHex = theme.accentHex, let accent = UIColor(webshellHex: accentHex) {
         shell.tabBar.tintColor = accent
       }
     }
-    let storage = WKWebsiteDataStore.nonPersistent()
-    let sharedHost: WebViewHost? =
-      options.sharedWebView
-      ? WebViewHost(config: config, storage: storage, options: options)
-      : nil
     shell.viewControllers = config.destinations.enumerated().map { index, tab in
-      let host = sharedHost ?? WebViewHost(config: config, storage: storage, options: options)
-      if sharedHost == nil || index == 0 { shell.hosts.append(host) }
+      let host = hosts[options.sharedWebView ? 0 : index]
       let page = WebPage(
         config: config,
         destination: tab,
@@ -47,7 +46,14 @@
   /// The shell owns the hosts, not individual pages (one host can serve many pages).
   @MainActor
   private final class ShellController: UITabBarController {
-    var hosts: [WebViewHost] = []
+    private nonisolated let hosts: [WebViewHost]
+
+    init(hosts: [WebViewHost]) {
+      self.hosts = hosts
+      super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
 
     deinit {
       // Swift 6 deinitializers are nonisolated. Capture only Sendable, main-actor hosts.
