@@ -1,18 +1,22 @@
 # Open iOS Web Shell
 
-Wrap a web app in a native iPhone tab bar with Swift and WKWebView. Includes per-tab history, same-origin navigation, and retry controls.
+Wrap a web app in a native iPhone tab bar with Swift and WKWebView. Includes per-tab or opt-in shared-WebView navigation, canonical same-origin policy enforcement, typed TypeScript bridge validation, version negotiation (v1/v2), and retry/fallback recovery.
 
 [![Tests](https://github.com/phil8-li/open-ios-web-shell/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-ios-web-shell/actions/workflows/test.yml) · [MIT License](LICENSE)
 
-Requires iOS 16+ and Swift 6. Tabs share an ephemeral website data store. Each keeps its own navigation history.
+Requires iOS 16+ and Swift 6 for the native package, and Node 24+ for the TypeScript package. Tabs share an ephemeral (`WKWebsiteDataStore.nonPersistent()`) website data store.
 
 ## Run the two-tab example
 
-1. Run `swift test` with Swift 6 from this directory to verify the URL policy.
-2. On macOS with Xcode 16+ and XcodeGen installed, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory Example/web`.
-3. In another terminal, run `cd Example && xcodegen generate && open Demo.xcodeproj`. Run Demo on an iPhone simulator. Exercise tab switching, same-origin links, back navigation and the blocked external link. Stop the server, relaunch, then restart the server and tap Retry.
+1. Run `swift test` with Swift 6 from this directory to verify the URL, navigation, and protocol policies.
+2. On macOS with Xcode 16+ and XcodeGen installed, serve `Example/web` locally over loopback HTTP (`python3 -m http.server 8080 --bind 127.0.0.1 --directory Example/web` or any static HTTP server bound to `127.0.0.1:8080`).
+3. In another terminal, run `cd Example && xcodegen generate && open Demo.xcodeproj`. Run Demo on an iPhone simulator. Exercise tab switching, same-origin links, back navigation, and the blocked external link. Stop the server, reload, then restart the server and tap Retry.
 
-## Embed
+`Example/App/Demo.swift` enables loopback HTTP only under `#if DEBUG`; Release builds fall back to a canonical HTTPS origin.
+
+## Swift integration
+
+### Minimal embed (per-tab WebViews)
 
 ```swift
 import WebShell
@@ -27,9 +31,78 @@ let config = try ShellConfig(
 let tabs = makeWebShell(config)
 ```
 
-Add this directory as a Swift package and link WebShell. Pass a ShellConfig to makeWebShell on the main actor, as in [Demo.swift](Example/App/Demo.swift). Use a canonical HTTPS origin without a trailing slash and one to five Destination values. Paths start with one slash. A URL with a different explicit port is rejected.
+### Opt-in `ShellOptions` and providers
 
-Only the simulator demo opts into loopback HTTP. Never ship that opt-in or the example transport settings. This navigation policy does not filter subresource requests or implement authentication. Use a trusted site with its own CSP. There is no native message bridge, persistence, signing identity or privileged action handler included.
+```swift
+let options = ShellOptions(
+    sharedWebView: true,
+    handshakeTimeout: 3.0,
+    bridgeProvider: myBridgeProvider,       // opt-in app-owned script injection & epoch factory
+    themeProvider: myThemeProvider,         // opt-in native theme tokens (never required)
+    navigationProvider: myNavProvider       // opt-in hook run ONLY after origin trust passes
+)
+let tabs = makeWebShell(config, options: options)
+```
+
+- **`ShellConfig` inputs:** a canonical HTTPS origin without trailing slash, credentials, query, fragment, or explicit default port (`:443`), plus 1–5 `Destination` values with unique non-empty IDs, non-empty titles, and single-slash same-origin paths. Pass `allowLoopback: true` only in `#if DEBUG` builds for `http://localhost`, `http://127.0.0.1`, or `http://[::1]`.
+- **`ShellConfig.permits(_:)` & `WebOrigin`:** unified canonical origin checks comparing scheme, host, and effective port (so explicit default ports like `https://example.org:443/path` match `https://example.org`). Access the parsed origin via `config.webOrigin`.
+- **`NavigationPolicy`:** platform-neutral policy for navigation actions (`action(...)`, `redirectChain(...)`), main-frame and subframe responses (`response(...)`, `shouldPresentFailure(...)`), ignorable cancellation errors (`isIgnorableNavigationError(...)`), same-document fragment jumps (`isSameDocumentNavigation(...)`), and retry target selection (`retryURL(...)`).
+- **`BridgeProtocol` & `BridgeSession`:** platform-neutral protocol v1/v2 negotiation, safely JSON-escaped bootstrap script generation, document epoch rotation, monotonic sequence enforcement, `"navigated"` acknowledgement tracking, and handshake timeout fallback.
+
+## TypeScript integration (`@phil8-li/open-ios-web-shell`)
+
+```ts
+import {
+  createHandshakeController,
+  createNavigationEventReader,
+  createTabGuard,
+  isValidOrigin,
+  waitForBridgeHandshake,
+} from "@phil8-li/open-ios-web-shell"
+
+const acceptsTab = createTabGuard(["home", "guide"])
+
+// Advisory origin check matching Swift WebOrigin/ShellConfig (never establishes native trust)
+const sameOrigin = isValidOrigin("https://example.org:443/guide", "https://example.org")
+
+const controller = createHandshakeController({ timeoutMs: 1500 })
+const result = await controller.start((globalThis as Record<string, unknown>).__webShellBridge)
+
+if (result.mode === "native") {
+  const readEvent = createNavigationEventReader(result.epoch, acceptsTab, {
+    version: result.version,
+    capabilities: result.capabilities,
+    requireSeq: result.version >= 2,
+  })
+  const event = readEvent(incomingMessage)
+  if (event?.type === "navigate") {
+    controller.acknowledgeNavigation(event.tab, event.seq)
+  }
+} else {
+  // result.mode === "web" — fall back to plain web navigation (result.reason explains why)
+}
+```
+
+### Public TypeScript exports
+
+- **Bridge & version negotiation:** `readIOSBridge(value, options?)`, `negotiateIOSBridge(value, options?)`, `negotiateProtocolVersion(peer, local?)`, `SUPPORTED_PROTOCOL_VERSIONS`.
+- **Event validation & ordering:** `currentMessage(value, epoch, options?)`, `readNavigationEvent(value, epoch, acceptsTab, options?)`, `createNavigationEventReader(epoch, acceptsTab, options?)`, `createTabGuard(ids)`, `EVENT_CAPABILITY`.
+- **Handshake & acknowledgement:** `createHandshakeController(options?)`, `waitForBridgeHandshake(source, options?)`, and `"navigated"` acknowledgement events.
+- **Origin parity helper:** `isValidOrigin(url, trustedOrigin, options?)`.
+
+## Inputs, outputs, errors, and recovery
+
+| Surface | Inputs | Outputs | Errors / Rejections | Caller recovery |
+| --- | --- | --- | --- | --- |
+| `ShellConfig.init` | Canonical origin string, 1–5 `Destination`s, `allowLoopback` | Validated `ShellConfig` (`origin`, `webOrigin`, `destinations`) | Throws `ShellConfig.Invalid.origin` or `.destinations` (conforms to `LocalizedError`) | Catch error, display fallback UI or fix config; never use `try!` in production. |
+| `NavigationPolicy` | URL / redirect hops / HTTP status / MIME / `isMainFrame` | `.allow` or `.cancel(Reason)` (`missingURL`, `missingTargetFrame`, `untrustedOrigin`, `unsupportedMIME`, `httpStatus(Int)`, `providerDenied`) | Cancelled actions leave current page intact; cancelled main-frame responses trigger Retry UI; subframe cancellations do not hide the main page. | Ignore `NSURLErrorDomain`/`NSURLErrorCancelled` and `WebKitErrorDomain`/`102`; tap Retry to reload `currentURL` -> `lastCommittedURL` -> `startURL`. |
+| `readIOSBridge` / `negotiateIOSBridge` | Unknown bridge object + optional `supportedVersions` / `requiredCapabilities` | Validated bridge (and negotiated version `1 \| 2`) or `null` | Returns `null` on wrong platform, empty epoch, non-string/missing capability, missing `postMessage`, or unsupported version | Fall back to plain web navigation without native chrome assumptions. |
+| `readNavigationEvent` / `createNavigationEventReader` | Unknown message, active `epoch`, `acceptsTab`, optional `{ capabilities, version, requireSeq }` | Typed `NavigationEvent<T>` or `null` | Returns `null` on stale epoch, mismatched version, unknown tab, missing capability, non-finite/out-of-range insets (`[0, 1000]`), invalid `action`/`theme`/`seq`, or stale/duplicate `seq` (without advancing `lastSeq`) | Drop rejected messages safely; call `reader.reset(nextEpoch)` after document reload or process termination. |
+| `createHandshakeController` / `waitForBridgeHandshake` | Bridge value or getter, `timeoutMs`, `supportedVersions`, `signal` | `Promise<HandshakeResult>` (`mode: "native"` or `mode: "web"`) | Falls back with `reason`: `"timeout"`, `"missing-bridge"`, `"unsupported-version"`, or `"aborted"` | Continue in plain web mode when `mode === "web"`; call `dispose()` on unmount. |
+
+## Security boundary
+
+Only debug builds may opt into loopback HTTP; never ship `allowLoopback: true` or permissive ATS settings. The navigation policy does not filter subresource requests or implement authentication. Use a trusted origin with its own CSP. The app owns its trusted origin, message injection, account storage, and routing; JavaScript checks are advisory and never establish native trust.
 
 ## License
 
@@ -37,10 +110,4 @@ Released under the [MIT License](LICENSE).
 
 ## Maintainer handoff
 
-The Swift package supports separate tab histories. The optional TypeScript entry validates a supplied iOS bridge, document epoch, tab IDs, menu actions, lifecycle and insets. The demo does not inject a bridge.
-
-Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md) and [test guide](docs/TESTING.md).
-
-### Swift integration
-
-WebOrigin validates canonical HTTPS origins and compares scheme, host and effective port. Supply trusted configuration only. Enable HTTP loopback solely for debug builds. Apply route restrictions separately.
+Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), [architecture](docs/ARCHITECTURE.md), and [test guide](docs/TESTING.md).
