@@ -40,3 +40,7 @@ Released under the [MIT License](LICENSE).
 The Swift package supports separate tab histories. The optional TypeScript entry validates a supplied iOS bridge, document epoch, tab IDs, menu actions, lifecycle and insets. The demo does not inject a bridge.
 
 Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md) and [test guide](docs/TESTING.md).
+
+### Swift integration
+
+WebOrigin validates canonical HTTPS origins and compares scheme, host and effective port. Supply trusted configuration only. Enable HTTP loopback solely for debug builds. Apply route restrictions separately.
