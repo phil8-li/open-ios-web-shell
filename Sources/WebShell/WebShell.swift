@@ -26,7 +26,7 @@
       let host = sharedHost ?? WebViewHost(config: config, storage: storage, options: options)
       let page = WebPage(
         config: config,
-        tab: tab,
+        destination: tab,
         host: host,
         options: options,
         isSharedWebView: options.sharedWebView
@@ -136,7 +136,7 @@
   @MainActor
   private final class WebPage: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
     let config: ShellConfig
-    let tab: Destination
+    let destination: Destination
     let start: URL
     let host: WebViewHost
     let options: ShellOptions
@@ -148,14 +148,14 @@
 
     init(
       config: ShellConfig,
-      tab: Destination,
+      destination: Destination,
       host: WebViewHost,
       options: ShellOptions,
       isSharedWebView: Bool
     ) {
       self.config = config
-      self.tab = tab
-      self.start = URL(string: tab.path, relativeTo: config.origin)!.absoluteURL
+      self.destination = destination
+      self.start = URL(string: destination.path, relativeTo: config.origin)!.absoluteURL
       self.host = host
       self.options = options
       self.isSharedWebView = isSharedWebView
@@ -213,14 +213,14 @@
       }
       attachWebView()
       let previousTab = host.activeTabID
-      host.activeTabID = tab.id
+      host.activeTabID = destination.id
       if previousTab == nil {
         loadStart()
-      } else if previousTab != tab.id {
+      } else if previousTab != destination.id {
         host.navigationAckTask?.cancel()
         host.navigationAckTask = nil
         if options.bridgeProvider != nil,
-          let request = host.session.beginNavigationRequest(to: tab.id, config: config),
+          let request = host.session.beginNavigationRequest(to: destination.id, config: config),
           let payload = host.session.makeNavigatePayload(for: request)
         {
           retry.isHidden = true
@@ -325,7 +325,7 @@
         guard !Task.isCancelled, let self, self.host.session.epoch == expectedEpoch else { return }
         if !self.host.session.didCompleteHandshake {
           self.host.session.handleHandshakeTimeout()
-          provider.didFallbackToWeb(destinationID: self.tab.id, epoch: expectedEpoch)
+          provider.didFallbackToWeb(destinationID: self.destination.id, epoch: expectedEpoch)
         }
       }
     }
@@ -340,7 +340,7 @@
           try? await Task.sleep(nanoseconds: nanos)
         }
         guard !Task.isCancelled, let self else { return }
-        guard !self.isSharedWebView || self.host.activeTabID == self.tab.id else { return }
+        guard !self.isSharedWebView || self.host.activeTabID == self.destination.id else { return }
         if self.host.session.handleNavigationAckTimeout(for: request) {
           self.loadURL(self.start)
         }
@@ -362,7 +362,7 @@
 
     @objc private func handleKeyboardNotification(_ notification: Notification) {
       guard isViewLoaded, view.window != nil, host.proxy.target === self else { return }
-      if isSharedWebView, host.activeTabID != tab.id { return }
+      if isSharedWebView, host.activeTabID != destination.id { return }
       guard options.bridgeProvider != nil else { return }
       let bottomInset: Double
       if notification.name == UIResponder.keyboardWillHideNotification {
@@ -427,7 +427,7 @@
         url: action.request.url,
         targetFrameIsNil: action.targetFrame == nil,
         isMainFrame: isMainFrame,
-        destinationID: tab.id,
+        destinationID: destination.id,
         config: config,
         provider: options.navigationProvider
       )
@@ -476,7 +476,7 @@
       if let current = webView.url, config.permits(current) {
         host.lastCommittedURL = current
         options.navigationProvider?.didCommitNavigation(
-          NavigationContext(destinationID: tab.id, url: current, isMainFrame: true)
+          NavigationContext(destinationID: destination.id, url: current, isMainFrame: true)
         )
       }
       updateBackButton()
