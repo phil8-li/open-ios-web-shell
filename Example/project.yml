@@ -1,0 +1,24 @@
+name: Demo
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  WebShell:
+    path: ..
+targets:
+  Demo:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: WebShell
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.webshell.demo
+        SWIFT_VERSION: "6.0"
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
