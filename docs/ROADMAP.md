@@ -24,8 +24,8 @@ Target: Add an opt-in shared WebView mode. Require navigation acknowledgement an
   - Opt-in `ShellOptions` (`sharedWebView`, `handshakeTimeout`, optional `bridgeProvider`, `themeProvider`, `navigationProvider`) and `makeWebShell(_:options:)` overload: [Providers.swift](../Sources/WebShell/Providers.swift), [WebShell.swift](../Sources/WebShell/WebShell.swift).
   - Document-epoch rotation, `"navigated"` acknowledgement tracking, and handshake timeout web fallback in Swift & TypeScript: [BridgeProtocol.swift](../Sources/WebShell/BridgeProtocol.swift), [src/index.ts](../src/index.ts).
 - **Tests:**
-  - TypeScript tests for `createHandshakeController`, `waitForBridgeHandshake` (connect, async attach, timeout, abort, missing bridge, unsupported version), and the full acceptance scenario (`draft -> switch tab -> return -> process termination -> retry` without stale messages changing the page): [test.mjs](../test.mjs).
-  - Swift `BridgeSession` tests for epoch rotation, `"navigated"` ack, and timeout fallback: [ProtocolCompatibilityTests.swift](../Tests/WebShellTests/ProtocolCompatibilityTests.swift).
+  - TypeScript tests for `createHandshakeController`, `waitForBridgeHandshake` (connect, async attach, timeout, pre-abort, dispose, throwing `onFallback`, missing bridge, unsupported version), and the full acceptance scenario (`draft -> switch tab -> return -> process termination -> retry` without stale messages changing the page): [test.mjs](../test.mjs).
+  - Swift `BridgeSession` tests for epoch rotation/invalidation on failure, required pending `"navigated"` ack + timeout fallback, monotonic v2 outbound insets/navigate sequences, and handshake timeout fallback: [ProtocolCompatibilityTests.swift](../Tests/WebShellTests/ProtocolCompatibilityTests.swift).
 - **Remaining limitations:**
   - **Unverified on real hardware:** IME composition, soft-keyboard inset delivery on iOS, focus restoration across tab switches, shared-`WKWebView` reparenting behavior, and `WKWebView` WebContent process termination require manual testing on a physical iPhone (and Xcode Simulator for builds).
 

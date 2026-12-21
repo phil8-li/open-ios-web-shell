@@ -599,6 +599,7 @@ export function createHandshakeController(
   const requiredCapabilities = options?.requiredCapabilities ?? ["navigation"]
 
   let state: HandshakeState = "pending"
+  let disposed = false
   let result: HandshakeResult | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let resolvePromise!: (value: HandshakeResult) => void
@@ -628,12 +629,20 @@ export function createHandshakeController(
     cleanupSignal()
     state = "fallback"
     result = { mode: "web", reason }
-    options?.onFallback?.(reason)
     resolvePromise(result)
+    try {
+      options?.onFallback?.(reason)
+    } catch {
+      // Keep fallback termination deterministic even if the caller's callback throws.
+    }
   }
 
   const acceptBridge = (candidate: unknown): boolean => {
-    if (state !== "pending") return false
+    if (disposed || state !== "pending") return false
+    if (options?.signal?.aborted) {
+      fallback("aborted")
+      return false
+    }
     const negotiated = negotiateIOSBridge(candidate, {
       supportedVersions,
       requiredCapabilities,
@@ -664,13 +673,14 @@ export function createHandshakeController(
   }
 
   const start = (initialBridge?: unknown): Promise<HandshakeResult> => {
-    if (state !== "pending") return promise
+    if (disposed || state !== "pending") return promise
     if (options?.signal?.aborted) {
       fallback("aborted")
       return promise
     }
     if (initialBridge !== undefined) {
       if (acceptBridge(initialBridge)) return promise
+      if (state !== "pending") return promise
       if (
         isPlainObject(initialBridge) &&
         initialBridge.platform === "ios" &&
@@ -701,7 +711,7 @@ export function createHandshakeController(
   }
 
   const acknowledgeNavigation = (tab: string, seq?: number): boolean => {
-    if (state !== "connected" || result?.mode !== "native") return false
+    if (disposed || state !== "connected" || result?.mode !== "native") return false
     if (typeof tab !== "string" || tab.length === 0) return false
     const parsedSeq = readOptionalSeq(seq)
     if (!parsedSeq.ok) return false
@@ -721,8 +731,14 @@ export function createHandshakeController(
   }
 
   const dispose = (): void => {
-    clearTimer()
-    cleanupSignal()
+    if (disposed) return
+    disposed = true
+    if (state === "pending") {
+      fallback("aborted")
+    } else {
+      clearTimer()
+      cleanupSignal()
+    }
   }
 
   return {
@@ -746,6 +762,10 @@ export function waitForBridgeHandshake(
   options?: WaitForBridgeHandshakeOptions,
 ): Promise<HandshakeResult> {
   const controller = createHandshakeController(options)
+  if (options?.signal?.aborted) {
+    controller.fallback("aborted")
+    return controller.promise
+  }
   if (typeof source !== "function") {
     const promise = controller.start(source)
     if (controller.getState() === "pending") {
@@ -762,7 +782,20 @@ export function waitForBridgeHandshake(
       ? options.pollIntervalMs
       : 25
 
-  const initial = getter()
+  const readCandidate = (): unknown => {
+    if (options?.signal?.aborted) {
+      controller.fallback("aborted")
+      return undefined
+    }
+    try {
+      return getter()
+    } catch {
+      return undefined
+    }
+  }
+
+  const initial = readCandidate()
+  if (controller.getState() !== "pending") return controller.promise
   if (initial !== undefined && initial !== null) {
     if (controller.acceptBridge(initial)) return controller.promise
   }
@@ -775,7 +808,11 @@ export function waitForBridgeHandshake(
       clearInterval(pollTimer)
       return
     }
-    const candidate = getter()
+    const candidate = readCandidate()
+    if (controller.getState() !== "pending") {
+      clearInterval(pollTimer)
+      return
+    }
     if (candidate !== undefined && candidate !== null && controller.acceptBridge(candidate)) {
       clearInterval(pollTimer)
     }

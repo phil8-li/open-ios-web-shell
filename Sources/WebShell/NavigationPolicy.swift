@@ -106,17 +106,25 @@ public enum NavigationPolicy: Sendable {
     return isIgnorableNavigationError(domain: nsError.domain, code: nsError.code)
   }
 
-  /// Returns `true` when `target` only changes the URL fragment relative to `current`
-  /// (same-document anchor jump, which does not load a new document or run document-start scripts).
-  public static func isSameDocumentNavigation(from current: URL?, to target: URL) -> Bool {
-    guard let current,
+  /// Returns `true` only for a genuine same-document fragment change on an active session.
+  /// Reloads, retries, invalidated sessions, or navigations to the exact same URL+fragment
+  /// return `false` so a fresh document epoch and bootstrap script are installed.
+  public static func isSameDocumentNavigation(
+    from current: URL?,
+    to target: URL,
+    isReload: Bool = false,
+    hasActiveSession: Bool = true
+  ) -> Bool {
+    guard !isReload, hasActiveSession, let current,
       var currentParts = URLComponents(url: current, resolvingAgainstBaseURL: true),
       var targetParts = URLComponents(url: target, resolvingAgainstBaseURL: true)
     else { return false }
-    guard targetParts.fragment != nil else { return false }
+    guard let targetFragment = targetParts.fragment else { return false }
+    let currentFragment = currentParts.fragment
     currentParts.fragment = nil
     targetParts.fragment = nil
-    return currentParts.url == targetParts.url
+    guard currentParts.url == targetParts.url else { return false }
+    return currentFragment != targetFragment
   }
 
   /// Selects the URL Retry should reload: current permitted URL, then last committed permitted URL,

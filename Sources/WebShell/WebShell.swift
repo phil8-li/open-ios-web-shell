@@ -66,8 +66,9 @@
     var session: BridgeSession
     var lastCommittedURL: URL?
     var handshakeTask: Task<Void, Never>?
-    var outboundSeq: Int = 0
+    var navigationAckTask: Task<Void, Never>?
     var activeTabID: String?
+    var preparedNavigationURL: URL?
 
     init(config: ShellConfig, storage: WKWebsiteDataStore, options: ShellOptions) {
       let settings = WKWebViewConfiguration()
@@ -87,10 +88,27 @@
       _ = config
     }
 
-    func prepareForMainFrameNavigation(provider: (any BridgeProvider)?) {
+    func cancelTimers() {
       handshakeTask?.cancel()
       handshakeTask = nil
-      guard let provider else { return }
+      navigationAckTask?.cancel()
+      navigationAckTask = nil
+    }
+
+    func invalidateSession() {
+      cancelTimers()
+      preparedNavigationURL = nil
+      session.invalidate()
+      web.configuration.userContentController.removeAllUserScripts()
+    }
+
+    func prepareForMainFrameNavigation(provider: (any BridgeProvider)?, targetURL: URL? = nil) {
+      cancelTimers()
+      preparedNavigationURL = targetURL
+      guard let provider else {
+        session.invalidate()
+        return
+      }
       let epoch = provider.makeEpoch()
       session.beginDocumentLoad(epoch: epoch)
       let scriptSource = BridgeProtocol.makeBootstrapScript(
@@ -108,9 +126,10 @@
       )
     }
 
-    func nextOutboundSequence() -> Int {
-      outboundSeq += 1
-      return outboundSeq
+    func consumePreparedNavigation(for url: URL) -> Bool {
+      guard let prepared = preparedNavigationURL else { return false }
+      preparedNavigationURL = nil
+      return prepared == url
     }
   }
 
@@ -198,24 +217,18 @@
       if previousTab == nil {
         loadStart()
       } else if previousTab != tab.id {
+        host.navigationAckTask?.cancel()
+        host.navigationAckTask = nil
         if options.bridgeProvider != nil,
-          host.session.didCompleteHandshake,
-          !host.session.didFallbackToWeb
+          let request = host.session.beginNavigationRequest(to: tab.id, config: config),
+          let payload = host.session.makeNavigatePayload(for: request)
         {
           retry.isHidden = true
           web.isHidden = false
-          let version = (host.session.negotiatedVersion ?? .v1).rawValue
-          var payload: [String: Any] = [
-            "version": version,
-            "epoch": host.session.epoch,
-            "type": "navigate",
-            "tab": tab.id,
-          ]
-          if version >= BridgeProtocolVersion.v2.rawValue {
-            payload["seq"] = host.nextOutboundSequence()
-          }
           dispatchNativeEventToWeb(payload)
+          scheduleNavigationAckTimeout(for: request)
         } else {
+          host.session.cancelPendingNavigation()
           loadURL(start)
         }
       }
@@ -269,6 +282,7 @@
     private func loadURL(_ url: URL) {
       retry.isHidden = true
       web.isHidden = false
+      host.prepareForMainFrameNavigation(provider: options.bridgeProvider, targetURL: url)
       web.load(URLRequest(url: url))
     }
 
@@ -281,6 +295,7 @@
         startURL: start,
         config: config
       )
+      host.prepareForMainFrameNavigation(provider: options.bridgeProvider, targetURL: target)
       if hasLoadedInitially, let current = web.url, current == target, web.reload() != nil {
         return
       }
@@ -289,8 +304,7 @@
     }
 
     private func failed() {
-      host.handshakeTask?.cancel()
-      host.handshakeTask = nil
+      host.invalidateSession()
       web.isHidden = true
       retry.isHidden = false
       updateBackButton()
@@ -316,6 +330,23 @@
       }
     }
 
+    private func scheduleNavigationAckTimeout(for request: PendingNavigationRequest) {
+      host.navigationAckTask?.cancel()
+      host.navigationAckTask = nil
+      let timeoutSeconds = options.handshakeTimeout
+      let nanos = UInt64(min(max(0, timeoutSeconds), 3600) * 1_000_000_000)
+      host.navigationAckTask = Task { @MainActor [weak self] in
+        if nanos > 0 {
+          try? await Task.sleep(nanoseconds: nanos)
+        }
+        guard !Task.isCancelled, let self else { return }
+        guard !self.isSharedWebView || self.host.activeTabID == self.tab.id else { return }
+        if self.host.session.handleNavigationAckTimeout(for: request) {
+          self.loadURL(self.start)
+        }
+      }
+    }
+
     private func dispatchNativeEventToWeb(_ payload: [String: Any]) {
       guard JSONSerialization.isValidJSONObject(payload),
         let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
@@ -330,11 +361,9 @@
     }
 
     @objc private func handleKeyboardNotification(_ notification: Notification) {
-      guard let provider = options.bridgeProvider,
-        host.session.didCompleteHandshake,
-        !host.session.didFallbackToWeb,
-        provider.capabilities.contains("insets")
-      else { return }
+      guard isViewLoaded, view.window != nil, host.proxy.target === self else { return }
+      if isSharedWebView, host.activeTabID != tab.id { return }
+      guard options.bridgeProvider != nil else { return }
       let bottomInset: Double
       if notification.name == UIResponder.keyboardWillHideNotification {
         bottomInset = 0
@@ -347,16 +376,12 @@
       } else {
         return
       }
-      let version = (host.session.negotiatedVersion ?? .v1).rawValue
-      let payload: [String: Any] = [
-        "version": version,
-        "epoch": host.session.epoch,
-        "type": "insets",
-        "top": 0,
-        "right": 0,
-        "bottom": bottomInset,
-        "left": 0,
-      ]
+      guard let payload = host.session.makeInsetsPayload(
+        top: 0,
+        right: 0,
+        bottom: bottomInset,
+        left: 0
+      ) else { return }
       dispatchNativeEventToWeb(payload)
     }
 
@@ -383,6 +408,8 @@
           tabBarController?.selectedIndex = index
         }
       case .navigated(let ackTab, _):
+        host.navigationAckTask?.cancel()
+        host.navigationAckTask = nil
         options.navigationProvider?.didAcknowledgeNavigation(
           destinationID: ackTab,
           epoch: host.session.epoch
@@ -405,11 +432,18 @@
         provider: options.navigationProvider
       )
       guard decision.isAllowed else { return .cancel }
-      if isMainFrame, options.bridgeProvider != nil,
-        let targetURL = action.request.url,
-        !NavigationPolicy.isSameDocumentNavigation(from: webView.url, to: targetURL)
-      {
-        host.prepareForMainFrameNavigation(provider: options.bridgeProvider)
+      if isMainFrame, options.bridgeProvider != nil, let targetURL = action.request.url {
+        if !host.consumePreparedNavigation(for: targetURL) {
+          let isSameDoc = NavigationPolicy.isSameDocumentNavigation(
+            from: webView.url,
+            to: targetURL,
+            isReload: action.navigationType == .reload,
+            hasActiveSession: host.session.isActive
+          )
+          if !isSameDoc {
+            host.prepareForMainFrameNavigation(provider: options.bridgeProvider)
+          }
+        }
       }
       return .allow
     }
@@ -438,6 +472,7 @@
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+      host.preparedNavigationURL = nil
       if let current = webView.url, config.permits(current) {
         host.lastCommittedURL = current
         options.navigationProvider?.didCommitNavigation(

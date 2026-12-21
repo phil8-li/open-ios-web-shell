@@ -271,6 +271,34 @@ final class PolicyTests: XCTestCase {
         to: URL(string: "https://example.org/guide#section-2")!
       )
     )
+    XCTAssertTrue(
+      NavigationPolicy.isSameDocumentNavigation(
+        from: URL(string: "https://example.org/guide#section-1")!,
+        to: URL(string: "https://example.org/guide#section-2")!
+      )
+    )
+    // Reloading or re-navigating to the exact same URL+fragment must rotate epoch/bootstrap
+    XCTAssertFalse(
+      NavigationPolicy.isSameDocumentNavigation(
+        from: URL(string: "https://example.org/guide#section-2")!,
+        to: URL(string: "https://example.org/guide#section-2")!
+      )
+    )
+    XCTAssertFalse(
+      NavigationPolicy.isSameDocumentNavigation(
+        from: URL(string: "https://example.org/guide")!,
+        to: URL(string: "https://example.org/guide#section-2")!,
+        isReload: true
+      )
+    )
+    XCTAssertFalse(
+      NavigationPolicy.isSameDocumentNavigation(
+        from: URL(string: "https://example.org/guide")!,
+        to: URL(string: "https://example.org/guide#section-2")!,
+        isReload: false,
+        hasActiveSession: false
+      )
+    )
     XCTAssertFalse(
       NavigationPolicy.isSameDocumentNavigation(
         from: URL(string: "https://example.org/guide")!,
@@ -282,6 +310,13 @@ final class PolicyTests: XCTestCase {
         from: URL(string: "https://example.org/guide")!,
         to: URL(string: "https://example.org/guide")!
       )
+    )
+
+    let fragmentURL = URL(string: "https://example.org/guide#section-2")!
+    XCTAssertEqual(
+      NavigationPolicy.retryURL(
+        currentURL: fragmentURL, lastCommittedURL: draft, startURL: start, config: config),
+      fragmentURL
     )
   }
 

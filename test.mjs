@@ -623,3 +623,95 @@ test("four-way protocol version matrix: old/new web (v1/v2) x old/new native (v1
   assert.equal(negotiateProtocolVersion({ version: 1, supportedVersions: [] }, [1, 2]), null)
   assert.equal(negotiateProtocolVersion({ version: 1, supportedVersions: ["2"] }, [1, 2]), null)
 })
+
+test("handshake termination is deterministic under pre-abort, dispose, and throwing onFallback", async () => {
+  // 1. Pre-aborted signal with getter never invokes getter or posts handshake
+  const preAborted = new AbortController()
+  preAborted.abort()
+  let getterCalls = 0
+  let postCalls = 0
+  const validBridge = {
+    platform: "ios",
+    version: 1,
+    supportedVersions: [1, 2],
+    epoch: "e-abort",
+    capabilities: ["navigation"],
+    postMessage() {
+      postCalls += 1
+    },
+  }
+  const preAbortGetterResult = await waitForBridgeHandshake(
+    () => {
+      getterCalls += 1
+      return validBridge
+    },
+    { signal: preAborted.signal, timeoutMs: 200 },
+  )
+  assert.deepEqual(preAbortGetterResult, { mode: "web", reason: "aborted" })
+  assert.equal(getterCalls, 0)
+  assert.equal(postCalls, 0)
+
+  // 2. Pre-aborted signal on acceptBridge does not post handshake
+  const preAbortCtrl = createHandshakeController({ signal: preAborted.signal, timeoutMs: 200 })
+  assert.equal(preAbortCtrl.acceptBridge(validBridge), false)
+  assert.equal(postCalls, 0)
+  assert.deepEqual(await preAbortCtrl.promise, { mode: "web", reason: "aborted" })
+
+  // 3. dispose() while pending resolves promise deterministically and blocks subsequent accepts
+  const pendingCtrl = createHandshakeController({ timeoutMs: 5000 })
+  const pendingPromise = pendingCtrl.start()
+  pendingCtrl.dispose()
+  assert.deepEqual(await pendingPromise, { mode: "web", reason: "aborted" })
+  assert.equal(pendingCtrl.getState(), "fallback")
+  assert.equal(pendingCtrl.acceptBridge(validBridge), false)
+  assert.equal(postCalls, 0)
+  assert.equal(pendingCtrl.acknowledgeNavigation("home", 1), false)
+
+  // 4. dispose() after connection blocks subsequent navigation acknowledgements
+  const posted = []
+  const connectedCtrl = createHandshakeController({ timeoutMs: 200 })
+  const connectedRes = await connectedCtrl.start({
+    ...validBridge,
+    postMessage(msg) {
+      posted.push(msg)
+    },
+  })
+  assert.equal(connectedRes.mode, "native")
+  assert.equal(connectedCtrl.acknowledgeNavigation("guide", 1), true)
+  connectedCtrl.dispose()
+  assert.equal(connectedCtrl.acknowledgeNavigation("home", 2), false)
+  assert.equal(posted.filter((m) => m.type === "navigated").length, 1)
+
+  // 5. Throwing onFallback does not strand the promise (timeout, abort, missing-bridge, dispose)
+  let fallbackAttempts = 0
+  const throwingTimeout = await waitForBridgeHandshake(() => null, {
+    timeoutMs: 15,
+    pollIntervalMs: 5,
+    onFallback() {
+      fallbackAttempts += 1
+      throw new Error("callback boom")
+    },
+  })
+  assert.deepEqual(throwingTimeout, { mode: "web", reason: "timeout" })
+
+  const throwingMissing = await waitForBridgeHandshake(undefined, {
+    timeoutMs: 100,
+    onFallback() {
+      fallbackAttempts += 1
+      throw new Error("missing boom")
+    },
+  })
+  assert.deepEqual(throwingMissing, { mode: "web", reason: "missing-bridge" })
+
+  const throwingDisposeCtrl = createHandshakeController({
+    timeoutMs: 5000,
+    onFallback() {
+      fallbackAttempts += 1
+      throw new Error("dispose boom")
+    },
+  })
+  const disposePromise = throwingDisposeCtrl.start()
+  throwingDisposeCtrl.dispose()
+  assert.deepEqual(await disposePromise, { mode: "web", reason: "aborted" })
+  assert.equal(fallbackAttempts, 3)
+})
