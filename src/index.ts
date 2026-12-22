@@ -323,7 +323,8 @@ function validAuthority(raw: string): boolean {
   for (; end < raw.length; end++) {
     const c = raw.charCodeAt(end)
     if (c === 47 || c === 63 || c === 35) break
-    if (c === 64) return false
+    // Reject userinfo and encoded host characters before URL() decodes them.
+    if (c === 64 || c === 37) return false
   }
   return end > start && raw.charCodeAt(end - 1) !== 58
 }

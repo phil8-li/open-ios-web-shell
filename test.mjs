@@ -1005,8 +1005,12 @@ test("URL trust rejects lossy raw spellings on both authority paths; @ outside a
       const c = String.fromCharCode(code)
       for (const suffix of ["/a" + c + "z", "?x=" + c, "#" + c]) assert.equal(isValidOrigin(prefix + suffix, origin), false)
     }
-    for (const suffix of ["/p@q", "?a=@example.com", "#@x", "/path:/foo"]) assert.equal(isValidOrigin(prefix + suffix, origin), true)
+    for (const suffix of ["/p@q", "?a=@example.com", "#@x", "/path:/foo", "/a%20b?q=%25#%40"]) {
+      assert.equal(isValidOrigin(prefix + suffix, origin), true)
+    }
   }
+  assert.equal(isValidOrigin("https://%65xample.org/guide", origin), false)
+  assert.equal(isValidOrigin("https://example%2eorg/guide", origin), false)
   assert.equal(isValidOrigin("https:example.org/path://other", origin), false)
   for (const suffix of [":", ":/", ":?", ":#", "\\@evil.org", ":4430/", ":443@evil.org"]) {
     assert.equal(isValidOrigin(origin + suffix, origin), false)
