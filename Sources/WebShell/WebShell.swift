@@ -268,14 +268,15 @@
         let gesture = coordinator.beginBackGesture(canGoBack: host.web.canGoBack),
         coordinator.commitBackGesture(id: gesture.id)
       else { return }
-      host.web.goBack()
+      host.goBack(gestureID: gesture.id)
     }
+
+    /// WebKit did not start a load for this gesture, so allow the next one.
+    func settleBack(_ gestureID: UInt64) { coordinator.settleBack(id: gestureID) }
 
     func openPopup(_ request: URLRequest, from host: WebViewHost) {
       let id = host.destinationID
-      guard !coordinator.isTornDown, id == coordinator.activeDestinationID,
-        coordinator.lifecycleState != .background
-      else { return }
+      guard coordinator.canCauseVisibleEffects(id) else { return }
       let decision = NavigationPolicy.popup(
         url: request.url, config: config,
         allowSameOriginInPlace: options.allowSameOriginPopupsInPlace)
@@ -505,6 +506,7 @@
         }
       case .navigated(let tab, _):
         host.cancelAck()
+        updateChrome(on: host)
         options.navigationProvider?.didAcknowledgeNavigation(
           destinationID: tab, epoch: coordinator.session(for: tab)?.epoch ?? "")
       case .menu, .action:
@@ -688,6 +690,8 @@
     private struct TrackedLoad {
       let navigation: WKNavigation
       let transition: ShellTransition
+      /// WebKit has asked for permission to load it, so any other start is newer than this.
+      var hasReachedPage = false
     }
 
     let web: WKWebView
@@ -704,12 +708,17 @@
     /// Load WebKit has started and not committed.
     private var started: TrackedLoad?
     private var committedNavigation: WKNavigation?
+    /// Loads the shell stopped or replaced. WebKit can still report that they started.
+    private let retired = NSHashTable<WKNavigation>.weakObjects()
     private var nextKind = ShellTransitionKind.link
 
     private var handshakeGeneration = TimeoutGeneration()
     private var ackGeneration = TimeoutGeneration()
     private var handshakeTask: Task<Void, Never>?
     private var ackTask: Task<Void, Never>?
+    private var backTask: Task<Void, Never>?
+    private var backGestureID: UInt64?
+    private var backNavigation: WKNavigation?
     private weak var dialogGate: DialogGate?
     private weak var dialog: UIAlertController?
 
@@ -810,11 +819,15 @@
       }
       navigation = navigation ?? web.load(URLRequest(url: transition.url))
       guard let navigation else { return false }
+      if let requested { retired.add(requested.navigation) }
       requested = TrackedLoad(navigation: navigation, transition: transition)
       return true
     }
 
     func stopLoading() {
+      for load in [requested, started].compactMap({ $0 }) { retired.add(load.navigation) }
+      requested = nil
+      started = nil
       web.stopLoading()
       restoreCommittedHandshake()
     }
@@ -847,6 +860,33 @@
     func cancelTimers() {
       cancelHandshake()
       cancelAck()
+      settleBack()
+    }
+
+    /// Goes back one page. The coordinator refuses another gesture until a load begins. Going
+    /// back within a document begins none and has no callback, so allow one after half a second.
+    func goBack(gestureID: UInt64) {
+      settleBack()
+      backGestureID = gestureID
+      backNavigation = web.goBack()
+      guard backNavigation != nil else {
+        settleBack()
+        return
+      }
+      backTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        guard !Task.isCancelled else { return }
+        self?.settleBack()
+      }
+    }
+
+    private func settleBack() {
+      backTask?.cancel()
+      backTask = nil
+      backNavigation = nil
+      guard let gestureID = backGestureID else { return }
+      backGestureID = nil
+      runtime?.settleBack(gestureID)
     }
 
     func scheduleHandshakeTimeout(epoch: String, nanoseconds: UInt64) {
@@ -891,6 +931,7 @@
       )
       guard decision.isAllowed else {
         // WebKit reports nothing for a request cancelled before it starts.
+        if targetFrame.isMainFrame, action.navigationType == .backForward { settleBack() }
         if targetFrame.isMainFrame, let requested, requested.transition.url == action.request.url {
           self.requested = nil
           runtime.cancel(requested.transition, on: self)
@@ -898,6 +939,7 @@
         return .cancel
       }
       if targetFrame.isMainFrame {
+        if requested?.transition.url == action.request.url { requested?.hasReachedPage = true }
         switch action.navigationType {
         case .backForward: nextKind = .back
         case .reload: nextKind = .reload
@@ -924,7 +966,8 @@
         if let started { runtime.markReady(started.transition) }
         return .allow
       }
-      if let started { runtime.fail(started.transition, on: self) }
+      // Keeps the current page and anything typed into it. A tab without one shows Retry.
+      if let started { runtime.cancel(started.transition, on: self) }
       return .cancel
     }
 
@@ -935,19 +978,25 @@
     ) {
       let kind = nextKind
       nextKind = .link
-      guard let runtime, let navigation else { return }
-      if let requested, requested.navigation === navigation, runtime.isCurrent(requested.transition)
-      {
-        started = requested
-      } else {
-        started = runtime.beginPageLoad(webView.url, kind: kind, on: self).map {
-          TrackedLoad(navigation: navigation, transition: $0)
+      guard let runtime, let navigation, !retired.contains(navigation) else { return }
+      if let load = requested {
+        if load.navigation === navigation {
+          requested = nil
+          started = runtime.isCurrent(load.transition) ? load : nil
+          return
         }
+        // The page started this just before it received the shell's newer request. Ignore it
+        // and keep waiting for that request.
+        guard load.hasReachedPage else { return }
+        requested = nil
       }
-      requested = nil
+      started = runtime.beginPageLoad(webView.url, kind: kind, on: self).map {
+        TrackedLoad(navigation: navigation, transition: $0)
+      }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+      if let navigation, navigation === committedNavigation { return }
       let transition = takeLoad(navigation)
       committedNavigation = navigation
       cancelDialog()
@@ -989,6 +1038,7 @@
     }
 
     private func loadFailed(_ navigation: WKNavigation?, error: Error) {
+      if let navigation, navigation === backNavigation { settleBack() }
       let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
       if let transition = takeLoad(navigation) {
         if isIgnorable {
@@ -1031,7 +1081,7 @@
     /// Shows one dialog for the visible, trusted page. Anything else is answered at once.
     private func ask(_ message: String, frame: WKFrameInfo, offersCancel: Bool) async -> Bool {
       guard let runtime, let page, frame.isMainFrame, let url = frame.request.url,
-        runtime.config.permits(url), destinationID == runtime.coordinator.activeDestinationID,
+        runtime.config.permits(url), runtime.coordinator.canCauseVisibleEffects(destinationID),
         page.viewIfLoaded?.window != nil, page.presentedViewController == nil, dialogGate == nil
       else { return false }
       let alert = UIAlertController(

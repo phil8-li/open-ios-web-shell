@@ -176,9 +176,10 @@ public enum NavigationPolicy: Sendable {
   }
 
   /// Picks the destination whose path is the longest whole-segment prefix of a trusted URL.
-  /// A `/` destination matches every path. Returns `nil` for an untrusted or unmatched URL.
+  /// A `/` destination matches every path. Returns `nil` for an untrusted or unmatched URL,
+  /// and for a path that servers and browsers may read differently, such as `/a/../b`.
   public static func deepLinkDestination(for url: URL, config: ShellConfig) -> Destination? {
-    guard config.permits(url) else { return nil }
+    guard config.permits(url), hasUnambiguousPath(url) else { return nil }
     let path = documentPath(url)
     var best: (destination: Destination, length: Int)?
     for destination in config.destinations {
@@ -189,6 +190,18 @@ public enum NavigationPolicy: Sendable {
       if length > (best?.length ?? -1) { best = (destination, length) }
     }
     return best?.destination
+  }
+
+  private static func hasUnambiguousPath(_ url: URL) -> Bool {
+    guard let path = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath,
+      let decoded = path.removingPercentEncoding
+    else { return false }
+    let lowercased = path.lowercased()
+    if path.contains("//") || lowercased.contains("%2f") || lowercased.contains("%5c") {
+      return false
+    }
+    return decoded.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
+      && !decoded.split(separator: "/").contains { $0 == "." || $0 == ".." }
   }
 
   static func documentPath(_ url: URL) -> String {

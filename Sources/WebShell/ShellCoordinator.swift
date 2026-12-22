@@ -63,7 +63,7 @@ public struct ShellBackGesture: Equatable, Sendable {
 }
 
 public enum ShellMessageResult: Equatable, Sendable {
-  /// A hidden tab or background app asked for a visible effect. No session state changed.
+  /// A page that `canCauseVisibleEffects` excludes asked for one. No session state changed.
   case ignored
   case rejected(BridgeRejectionReason)
   case accepted(BridgeDelivery, selection: ShellSelection?)
@@ -218,6 +218,8 @@ public struct ShellCoordinator: Equatable, Sendable {
   public private(set) var activeObserverCount = 0
   public private(set) var drafts: ShellDraftStore
   public private(set) var backGesture: ShellBackGesture?
+  /// Gesture the caller has acted on, until the page starts loading or `settleBack` is called.
+  public private(set) var pendingBackID: UInt64?
   public private(set) var metrics = ShellMetrics()
   public private(set) var clockNanoseconds: UInt64 = 0
 
@@ -286,6 +288,14 @@ public struct ShellCoordinator: Equatable, Sendable {
     return slot.hasDocument && !slot.needsRecovery && slot.documentDestinationID == destinationID
   }
 
+  /// Whether this destination's page may change what the user sees: it is the active tab, the
+  /// app is active, and the committed document really belongs to it. While a shared web view
+  /// moves to another tab, the page still in it belongs to neither.
+  public func canCauseVisibleEffects(_ destinationID: String) -> Bool {
+    !isTornDown && destinationID == activeDestinationID && lifecycleState == .active
+      && isDocumentCurrent(for: destinationID)
+  }
+
   public var activeViewCount: Int { slots.values.filter(\.isLive).count }
 
   /// The page may hide its own navigation controls only while this is `true`.
@@ -342,7 +352,10 @@ public struct ShellCoordinator: Equatable, Sendable {
     let activates = kind.activatesDestination && destinationID != activeDestinationID
     if mode == .sharedWebView, destinationID != activeDestinationID, !activates { return nil }
     if activates { _ = interruptLoads(selecting: destinationID) }
-    if kind != .back { backGesture = nil }
+    if activates || destinationID == activeDestinationID {
+      if kind != .back { backGesture = nil }
+      pendingBackID = nil
+    }
 
     lastTransitionID += 1
     let transition = ShellTransition(
@@ -490,7 +503,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     slot.needsRecovery = true
     slot.resetDocumentState()
     slots[key] = slot
-    if key == slotKey(for: activeDestinationID) { backGesture = nil }
+    if key == slotKey(for: activeDestinationID) { clearBack() }
   }
 
   private func destination(startingAt url: URL) -> Destination? {
@@ -510,7 +523,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     guard !isTornDown, config.acceptsDestination(destinationID) else { return nil }
     let wasActive = destinationID == activeDestinationID
     let interrupted = interruptLoads(selecting: destinationID)
-    if !wasActive { backGesture = nil }
+    if !wasActive { clearBack() }
     activeDestinationID = destinationID
     touch(destinationID)
     let action = selectionAction(for: destinationID, source: source, wasActive: wasActive)
@@ -583,7 +596,7 @@ public struct ShellCoordinator: Equatable, Sendable {
       && provisionalTransition(for: id) == nil
       && NavigationPolicy.isSameDocumentNavigation(from: current, to: url)
     let interrupted = interruptLoads(selecting: id)
-    backGesture = nil
+    clearBack()
     activeDestinationID = id
     touch(id)
     slots[slotKey(for: id)]?.session.cancelPendingNavigation()
@@ -634,10 +647,16 @@ public struct ShellCoordinator: Equatable, Sendable {
 
   // MARK: Back
 
+  private mutating func clearBack() {
+    backGesture = nil
+    pendingBackID = nil
+  }
+
   /// Starts one back gesture for the active tab. Returns `nil` while another gesture or back
-  /// load is running. Pass WebKit's `canGoBack`; replays default to the counted history.
+  /// navigation is running. Pass WebKit's `canGoBack`; replays default to the counted
+  /// history.
   public mutating func beginBackGesture(canGoBack: Bool? = nil) -> ShellBackGesture? {
-    guard !isTornDown, backGesture == nil, let slot = slots[slotKey(for: activeDestinationID)],
+    guard !isTornDown, backGesture == nil, pendingBackID == nil, let slot = slots[slotKey(for: activeDestinationID)],
       slot.provisional?.transition.kind != .back, canGoBack ?? (slot.historyDepth > 0)
     else { return nil }
     lastGestureID += 1
@@ -655,7 +674,14 @@ public struct ShellCoordinator: Equatable, Sendable {
       session(for: gesture.destinationID)?.epoch == gesture.epoch
     else { return false }
     metrics.backPops += 1
+    pendingBackID = id
     return true
+  }
+
+  /// Allows the next gesture after a back navigation that never began a load, because it
+  /// stayed in the same document or was refused.
+  public mutating func settleBack(id: UInt64) {
+    if pendingBackID == id { pendingBackID = nil }
   }
 
   /// Ends a gesture without navigating.
@@ -676,19 +702,13 @@ public struct ShellCoordinator: Equatable, Sendable {
     guard !isTornDown, config.acceptsDestination(destinationID), var slot = slots[key]
     else { return .ignored }
 
-    if frame.isTrusted(by: config), let type = body["type"] as? String {
-      let isVisible = destinationID == activeDestinationID && lifecycleState != .background
-      if !isVisible, ["navigate", "menu", "haptic", "sheet"].contains(type) {
-        metrics.ignoredInactiveMessages += 1
-        return .ignored
-      }
-      // The user's tab tap is still on its way to the page, so an older page request loses.
-      if type == "navigate", let pending = slot.session.pendingNavigation,
-        body["epoch"] as? String == slot.session.epoch, body["tab"] as? String != pending.tab
-      {
-        metrics.ignoredInactiveMessages += 1
-        return .ignored
-      }
+    // Without a document the session has no epoch, so it rejects and counts the message itself.
+    if frame.isTrusted(by: config), slot.hasDocument, !canCauseVisibleEffects(destinationID),
+      let type = body["type"] as? String,
+      ["navigate", "menu", "haptic", "sheet"].contains(type)
+    {
+      metrics.ignoredInactiveMessages += 1
+      return .ignored
     }
 
     let delivery = slot.session.receiveDelivery(body, frame: frame, config: config)
@@ -728,12 +748,13 @@ public struct ShellCoordinator: Equatable, Sendable {
     return payload
   }
 
-  /// Keyboard inset for pages that use `"insets"`. A new page assumes zero, and repeated
-  /// values are dropped.
+  /// Keyboard inset for pages that cannot receive `"viewport"`, which carries the same value.
+  /// A new page assumes zero, and repeated values are dropped.
   public mutating func insetsPayload(for destinationID: String, bottom: Double) -> [String: Any]? {
     let key = slotKey(for: destinationID)
     guard !isTornDown, destinationID == activeDestinationID, lifecycleState != .background,
-      bottom.isFinite
+      bottom.isFinite, let session = slots[key]?.session,
+      session.negotiatedVersion != .v2 || !session.capabilities.contains("viewport")
     else { return nil }
     let inset = min(1000, max(0, bottom))
     guard (slots[key]?.insetBottom ?? 0) != inset,
@@ -751,9 +772,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     guard !isTornDown, let session = slots[key]?.session,
       session.chromeTakeoverConfirmed != (status == .confirmed)
     else { return nil }
-    if status == .confirmed {
-      guard destinationID == activeDestinationID, lifecycleState != .background else { return nil }
-    }
+    if status == .confirmed, !canCauseVisibleEffects(destinationID) { return nil }
     return slots[key]?.session.makeChromeConfirmationPayload(status: status)
   }
 
@@ -770,7 +789,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     guard !isTornDown else { return [] }
     lifecycleState = state
     guard state == .background else { return [] }
-    backGesture = nil
+    clearBack()
     var interrupted: [String] = []
     for key in slots.keys.sorted() {
       guard let transition = slots[key]?.provisional?.transition, transition.kind == .recovery
@@ -855,7 +874,7 @@ public struct ShellCoordinator: Equatable, Sendable {
       loseDocument(key)
       slots[key]?.isLive = false
     }
-    backGesture = nil
+    clearBack()
     drafts.removeAll()
     lastCommittedURLs.removeAll()
     failedURLs.removeAll()
@@ -922,6 +941,7 @@ public enum ShellReplayEvent: Equatable, Sendable {
   case beginBackGesture
   case commitBackGesture(id: UInt64)
   case cancelBackGesture(id: UInt64)
+  case settleBack(id: UInt64)
   case message(
     ShellReplayMessage, from: String, epoch: String, seq: Int?, frame: BridgeFrameInfo)
   case chrome(BridgeChromeStatus, destinationID: String)
@@ -1082,6 +1102,8 @@ extension ShellCoordinator {
       _ = commitBackGesture(id: id)
     case .cancelBackGesture(let id):
       _ = cancelBackGesture(id: id)
+    case .settleBack(let id):
+      settleBack(id: id)
     case .message(let message, let sender, let epoch, let seq, let frame):
       let version = session(for: sender)?.negotiatedVersion ?? .v1
       let body = message.body(version: version.rawValue, epoch: epoch, seq: seq)

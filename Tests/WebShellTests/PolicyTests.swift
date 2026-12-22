@@ -364,7 +364,8 @@ final class PolicyTests: XCTestCase {
     let config = try ShellConfig(
       origin: "https://example.org", destinations: [tab],
       allowedOrigins: ["https://login.example.org", "https://login.example.org", "https://example.org"])
-    XCTAssertEqual(config.allowedOrigins, [WebOrigin("https://login.example.org", debug: false)])
+    let login = try XCTUnwrap(WebOrigin("https://login.example.org", debug: false))
+    XCTAssertEqual(config.allowedOrigins, [login])
     XCTAssertTrue(config.permits(URL(string: "https://example.org/")!))
     XCTAssertTrue(config.permits(URL(string: "https://login.example.org/start")!))
     for raw in [
@@ -444,14 +445,20 @@ final class PolicyTests: XCTestCase {
       ("https://example.org/guide/advanced", "nested"),
       ("https://example.org/guide/advanced/1", "nested"),
       ("https://example.org/guide/advancedx", "guide"),
-      ("https://example.org/guide/../settings", "home"),
+      ("https://example.org/guide/caf%C3%A9?next=/a/../b//c", "guide"),
     ] {
       let match = NavigationPolicy.deepLinkDestination(for: URL(string: raw)!, config: config)
       XCTAssertEqual(match?.id, id, raw)
     }
-    XCTAssertNil(
-      NavigationPolicy.deepLinkDestination(
-        for: URL(string: "https://evil.example/guide")!, config: config))
+    for raw in [
+      "https://evil.example/guide", "https://example.org/guide/../settings",
+      "https://example.org/guide/%2e%2e/settings", "https://example.org/./guide",
+      "https://example.org//guide", "https://example.org/guide%2Fx",
+      "https://example.org/guide%5Cx", "https://example.org/guide/%00",
+    ] {
+      XCTAssertNil(
+        NavigationPolicy.deepLinkDestination(for: URL(string: raw)!, config: config), raw)
+    }
     let withoutRoot = try ShellConfig(origin: "https://example.org", destinations: [guide])
     XCTAssertNil(
       NavigationPolicy.deepLinkDestination(

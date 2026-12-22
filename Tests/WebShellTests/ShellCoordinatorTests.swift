@@ -523,6 +523,7 @@ final class ShellCoordinatorTests: XCTestCase {
       XCTAssertTrue(shell.commitBackGesture(id: gesture.id))
       XCTAssertFalse(shell.commitBackGesture(id: gesture.id))
       XCTAssertEqual(shell.metrics.backPops, 1)
+      XCTAssertNil(shell.beginBackGesture(), "WebKit has not started going back yet")
       let back = try XCTUnwrap(
         shell.begin(destinationID: "home", url: url("/one"), kind: .back, epoch: "back"))
       XCTAssertNil(shell.beginBackGesture(), "The page is still going back")
@@ -531,6 +532,26 @@ final class ShellCoordinatorTests: XCTestCase {
       XCTAssertEqual(shell.historyDepth(for: "home"), 1)
       XCTAssertEqual(shell.metrics.backPops, 1)
     }
+  }
+
+  func testGoingBackWithinAPageAllowsTheNextGestureOnceSettled() throws {
+    var shell = try connectedShell(.perTab)
+    let first = try XCTUnwrap(shell.beginBackGesture(canGoBack: true))
+    let committed = shell.session(for: "home")
+    XCTAssertTrue(shell.commitBackGesture(id: first.id))
+    shell.settleBack(id: first.id + 1)
+    XCTAssertNil(shell.beginBackGesture(canGoBack: true))
+    shell.settleBack(id: first.id)
+    XCTAssertEqual(shell.session(for: "home"), committed)
+    let second = try XCTUnwrap(shell.beginBackGesture(canGoBack: true))
+    XCTAssertTrue(shell.commitBackGesture(id: second.id))
+    XCTAssertEqual(shell.metrics.backPops, 2)
+    // A load in a hidden tab does not affect it. Leaving the tab ends the wait.
+    XCTAssertNotNil(
+      shell.begin(destinationID: "notes", url: url("/notes"), kind: .link, epoch: "hidden"))
+    XCTAssertEqual(shell.pendingBackID, second.id)
+    _ = shell.selectDestination("guide")
+    XCTAssertNil(shell.pendingBackID)
   }
 
   func testAGestureEndsWhenItsPageIsReplaced() throws {
@@ -655,6 +676,75 @@ final class ShellCoordinatorTests: XCTestCase {
       .accepted(.message(.menu(seq: 1)), selection: nil))
   }
 
+  func testAnInactiveAppIgnoresVisibleEffectsWithoutUsingTheirSequence() throws {
+    for mode in modes {
+      var shell = try connectedShell(mode)
+      let committed = shell.session(for: "home")
+      XCTAssertEqual(shell.setLifecycle(.inactive), [])
+      XCTAssertFalse(shell.canCauseVisibleEffects("home"))
+      let requests: [(String, [String: Any])] = [
+        ("navigate", ["tab": "guide"]), ("menu", [:]), ("haptic", ["style": "light"]),
+        ("sheet", ["id": "settings", "detents": ["medium"]]),
+      ]
+      for (type, extra) in requests {
+        XCTAssertEqual(
+          shell.receive(
+            message(type, shell, from: "home", seq: 1, extra), frame: mainFrame, from: "home"),
+          .ignored, type)
+      }
+      XCTAssertNil(shell.chromePayload(for: "home", status: .confirmed))
+      XCTAssertEqual(shell.session(for: "home"), committed)
+      XCTAssertEqual(shell.activeDestinationID, "home")
+
+      _ = shell.setLifecycle(.active)
+      XCTAssertNotNil(shell.chromePayload(for: "home", status: .confirmed))
+      XCTAssertEqual(
+        shell.receive(message("menu", shell, from: "home", seq: 1), frame: mainFrame, from: "home"),
+        .accepted(.message(.menu(seq: 1)), selection: nil))
+    }
+  }
+
+  func testTheOldSharedPageCannotActForTheNewTab() throws {
+    let requests: [(String, [String: Any])] = [
+      ("navigate", ["tab": "notes"]), ("menu", [:]), ("haptic", ["style": "light"]),
+      ("sheet", ["id": "settings", "detents": ["medium"]]),
+    ]
+
+    // A deep link is loading, so the committed page still belongs to Home.
+    var loading = try connectedShell(.sharedWebView)
+    let link = try XCTUnwrap(loading.openDeepLink(url("/guide/5"), epoch: "deep"))
+    let old = loading.session(for: "guide")
+    for (type, extra) in requests {
+      XCTAssertEqual(
+        loading.receive(
+          message(type, loading, from: "guide", seq: 1, extra), frame: mainFrame, from: "guide"),
+        .ignored, type)
+    }
+    XCTAssertNil(loading.chromePayload(for: "guide", status: .confirmed))
+    XCTAssertEqual(loading.session(for: "guide"), old)
+    XCTAssertEqual(loading.activeDestinationID, "guide")
+    commit(try XCTUnwrap(link.transition), in: &loading)
+    connect("guide", in: &loading)
+    XCTAssertTrue(loading.canCauseVisibleEffects("guide"))
+
+    // A message is on its way to the page. Its reply still works and restores ownership.
+    var pending = try connectedShell(.sharedWebView)
+    let selection = pending.selectDestination("guide")
+    for (type, extra) in requests {
+      XCTAssertEqual(
+        pending.receive(
+          message(type, pending, from: "guide", seq: 1, extra), frame: mainFrame, from: "guide"),
+        .ignored, type)
+    }
+    XCTAssertNil(pending.session(for: "guide")?.lastSequence)
+    try follow(selection, epoch: "unused", in: &pending)
+    XCTAssertTrue(pending.canCauseVisibleEffects("guide"))
+    XCTAssertEqual(
+      pending.receive(
+        message("menu", pending, from: "guide", seq: 1), frame: mainFrame, from: "guide"),
+      .accepted(.message(.menu(seq: 1)), selection: nil))
+  }
+
   func testAHiddenLoadCannotTakeOverTheSelection() throws {
     var shell = try connectedShell(.perTab)
     let guide = try XCTUnwrap(
@@ -751,15 +841,35 @@ final class ShellCoordinatorTests: XCTestCase {
     XCTAssertEqual(
       shell.viewportPayload(for: "home", viewport: viewport(393, 253))?["keyboard"] as? Double, 253)
     XCTAssertNotNil(shell.viewportPayload(for: "home", viewport: viewport(852, 253)), "Rotated")
-    XCTAssertNil(shell.insetsPayload(for: "home", bottom: 0))
-    XCTAssertEqual(shell.insetsPayload(for: "home", bottom: 5_000)?["bottom"] as? Double, 1_000)
-    XCTAssertNil(shell.insetsPayload(for: "home", bottom: 1_000))
-    XCTAssertNil(shell.insetsPayload(for: "home", bottom: .nan))
-    XCTAssertEqual(shell.insetsPayload(for: "home", bottom: 0)?["bottom"] as? Double, 0)
+    XCTAssertNil(shell.insetsPayload(for: "home", bottom: 253), "Viewport already carries it")
     // A new document has not heard any of this.
     try load("home", url("/next"), .link, epoch: "next", in: &shell)
     XCTAssertNotNil(shell.viewportPayload(for: "home", viewport: viewport(852, 253)))
-    XCTAssertNotNil(shell.insetsPayload(for: "home", bottom: 1_000))
+  }
+
+  func testPagesWithoutViewportGetInsetsInstead() throws {
+    let limited = ShellCoordinator(
+      config: try configuration(), capabilities: ["navigation", "insets"])
+    let cases: [(ShellCoordinator, [Int])] = [
+      (limited, [1, 2]), (try coordinator(.perTab), [1]),
+    ]
+    for (start, versions) in cases {
+      var shell = start
+      let first = try XCTUnwrap(
+        shell.begin(destinationID: "home", url: url("/"), kind: .initial, epoch: "a"))
+      commit(first, in: &shell)
+      connect("home", in: &shell, versions: versions)
+      XCTAssertNil(shell.insetsPayload(for: "home", bottom: 0))
+      XCTAssertEqual(shell.insetsPayload(for: "home", bottom: 5_000)?["bottom"] as? Double, 1_000)
+      XCTAssertNil(shell.insetsPayload(for: "home", bottom: 1_000))
+      XCTAssertNil(shell.insetsPayload(for: "home", bottom: .nan))
+      XCTAssertEqual(shell.insetsPayload(for: "home", bottom: 0)?["bottom"] as? Double, 0)
+      let safeArea = BridgeInsets(top: 0, right: 0, bottom: 34, left: 0)
+      XCTAssertNil(
+        shell.viewportPayload(
+          for: "home",
+          viewport: ShellViewport(width: 393, height: 852, safeArea: safeArea, keyboard: 0)))
+    }
   }
 
   func testDraftStoreIsBounded() throws {
