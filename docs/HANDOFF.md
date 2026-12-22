@@ -14,21 +14,26 @@ A user writes a draft, switches across tabs, cancels a swipe-back gesture, backg
 
 ## Verification record
 
-Environment: Linux x86_64, Node v24.23.0. Recorded before final branch merge:
-- TypeScript branch (`feat/ts-bridge-lifecycle`, commit `18f5d20ac7f87cde169794137f4a25ef04a60662`): `npm run typecheck && npm test` passed — **40/40 Node tests** (including all 20 unmodified baseline tests). `git diff --exit-code -- dist` clean after rebuild. Artifacts: `dist/index.js` 61,229 B (was 29,921 B at `c1b394f`, 22,131 B at `bb5aa80`), `dist/index.d.ts` 21,754 B (was 10,678 B at `c1b394f`, 7,559 B at `bb5aa80`).
-- Swift branch (`feat/swift-state-machine`, commit `a1affd1f09c908ec5f161ab4f2492bc3ba858e6e`): **65 XCTest methods** (23 original + 42 new: `ShellCoordinatorTests` 30, `StructuredBridgeTests` 13, `PolicyTests` 11, `ProtocolCompatibilityTests` 7, `WebOriginTests` 4). **Not compiled or executed on Linux.**
+Merged feature branches (`feat/swift-state-machine`, `feat/ts-bridge-lifecycle`, `feat/example-stress-bench`) into `main` at `e53594800860517f22816ed71de2988795c0948d` (atop baseline `c1b394f512e11e956de3d35b12b994674be2b897` / reference `451118a9457f5c19cbebb26d0a2bc79da07e5929`):
 
-### Standalone stress suite (`stress.mjs`, seed `20261222`, against `18f5d20`)
+- **Linux x86_64 (Node `v24.23.0`, npm `11.21.3`):**
+  - `npm run typecheck && npm test`: **40/40 Node tests passed** (including all 20 unmodified baseline tests). `git diff --exit-code -- dist` clean after rebuild.
+  - Packaging: `npm pack --dry-run` + isolated clean-directory tarball install of `@phil8-li/open-ios-web-shell` (`29.2 kB` `.tgz`, `108.7 kB` unpacked, 25 runtime exports, v1 minimal consumer + v2 chrome takeover + error handling verified). Artifacts: `dist/index.js` 61,229 B (was 29,921 B at `c1b394f`, 22,131 B at `bb5aa80`), `dist/index.d.ts` 21,754 B (was 10,678 B at `c1b394f`, 7,559 B at `bb5aa80`).
+  - Site & AEO: `node site/aeo-gen.mjs --check`, `node site/aeo-audit.mjs`, `node site/check.mjs`, and `node site/stage.mjs` all passed against merged `40`/`65` counts (418,422 / 600,000 B site budget).
+- **GitHub Actions `macos-15` (Xcode 16.4, iPhoneSimulator 18.5 SDK, Swift 6.0, run `51093780703` on `e535948`):**
+  - `swift test`: **65/65 XCTest methods passed** in `1.810 s` with 0 failures and 0 Swift compiler warnings (`ShellCoordinatorTests` 30, `StructuredBridgeTests` 13, `PolicyTests` 11, `ProtocolCompatibilityTests` 7, `WebOriginTests` 4).
+  - `cd Example && xcodegen generate && xcodebuild -project Demo.xcodeproj -scheme Demo -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`: **BUILD SUCCEEDED** (arm64 + x86_64, `-swift-version 6`, 0 Swift compiler warnings).
 
-- `shared` mode: 500 switches (5 destinations × 100) + draft edits (checked before each overwrite and after every recovery) + viewport rotations + 33 cancelled back gestures + background + termination + recovery — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,699 ms, native 1,247 ms; 29.2 ms wall with `--expose-gc`).
-- `per-tab` mode: 500 switches + 33 cancelled back gestures — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,754 ms, native 1,301 ms; 11.7 ms wall with `--expose-gc`).
-- Deterministic replays: 1,000 replay runs (42,750 events, asserting exact 6 transitions/run, `rejectedStaleEpoch >= 1`, and expected final selection) — **0 duplicate commits, 0 stale-epoch hijacks** (virtual page 24,532 ms, native 11,341 ms).
-- WebContent recoveries: 50 recoveries (38 interrupted mid-recovery by tab switch, deep link with verified reconnect/selection, or background + second termination) — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts**.
+### Standalone stress suite (`stress.mjs`, seed `20261222`, merged `main` `e535948`)
+
+- `shared` mode: 500 switches (5 destinations × 100) + draft edits (checked before each overwrite and after every recovery) + viewport rotations + 33 cancelled back gestures + background + termination + recovery — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,699 ms, native 1,247 ms).
+- `per-tab` mode: 500 switches + 33 cancelled back gestures — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,754 ms, native 1,301 ms).
+- Deterministic replays: 1,000 replay runs (42,750 events, asserting exact 6 transitions/run, `rejectedStaleEpoch >= 1`, and expected final selection) — **0 duplicate commits, 0 stale-epoch hijacks** (virtual page 24,532 ms, native 11,341 ms; 61.1 ms wall).
+- WebContent recoveries: 50 recoveries (38 interrupted mid-recovery by tab switch, deep link with verified reconnect/selection, or background + second termination) — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (1.5 ms wall).
 - 5 post-warmup batches (3 warmup batches, 200 shared + 200 per-tab transitions per batch, `--expose-gc`):
-  - RSS 75,244 → 75,244 KiB (**0.00%** growth, limit ≤ 10%), `heapUsed` 5,402 → 5,344 KiB (**-1.06%**), post-teardown `activeViewCount === 0`, `activeObserverCount === 0`.
-  - Default GC (no `--expose-gc`): RSS 76,620 → 76,620 KiB (**0.00%** growth), `heapUsed` 7,420 → 7,110 KiB (**-4.17%**).
+  - RSS 78,632 → 78,632 KiB (**0.00%** growth, limit ≤ 10%), `heapUsed` 5,427 → 5,339 KiB (**-1.62%**), post-teardown `activeViewCount === 0`, `activeObserverCount === 0`.
 
-### Benchmark (`bench.mjs`, seed `20261222`, warmup 4, 11 alternating pairs, against `18f5d20`)
+### Benchmark (`bench.mjs`, seed `20261222`, warmup 4, 11 alternating pairs, merged `main` `e535948`)
 
 Measured Node medians and P95 on one Linux machine, not universal guarantees or iOS runtime measurements.
 
@@ -36,42 +41,40 @@ Compared against pinned `bb5aa80`:
 
 | Workload | Inputs | Median (before → after) | Speedup | P95 (after) | After, inputs/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `originChecks` | 100,000 | 169.171 → 12.378 ms | 13.67× | 15.301 ms | 8,078,968 |
-| `dispatch` | 100,000 | 7.893 → 4.532 ms | 1.74× | 5.175 ms | 22,067,407 |
-| `coalesce` (insets) | 100,000 | 6.579 → 4.860 ms | 1.35× | 5.138 ms | 20,574,523 |
+| `originChecks` | 100,000 | 168.627 → 12.627 ms | 13.35× | 14.322 ms | 7,919,506 |
+| `dispatch` | 100,000 | 7.404 → 4.430 ms | 1.67× | 4.868 ms | 22,574,077 |
+| `coalesce` (insets) | 100,000 | 6.430 → 4.999 ms | 1.29× | 5.167 ms | 20,004,081 |
 
 Compared against previous `main` (`c1b394f`):
 
 | Workload | Inputs | Median (before → after) | Speedup | P95 (after) | After, inputs/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `originChecks` | 100,000 | 10.970 → 10.939 ms | 1.00× | 13.967 ms | 9,141,854 |
-| `dispatch` | 100,000 | 5.090 → 4.489 ms | 1.13× | 11.056 ms | 22,277,525 |
-| `coalesce` (insets) | 100,000 | 5.362 → 4.889 ms | 1.10× | 5.048 ms | 20,452,742 |
-| `warmStoreSet` | 50,000 | 83.129 → 5.227 ms | 15.90× | 5.634 ms | 9,566,192 |
-| `coalesceViewport`* | 100,000 | 5.451 → 6.666 ms | 0.82× | 7.082 ms | 15,002,400 |
-| `deepLinkResolve` | 10,000 | candidate-only: 86.066 ms | — | 93.830 ms | 116,190 |
-| `lifecycleTrans` | 5,000 | candidate-only: 6.749 ms | — | 8.130 ms | 740,880 tx/s |
+| `originChecks` (single) | 100,000 | 12.986 → 12.827 ms | 1.01× | 15.801 ms | 7,796,098 |
+| `dispatch` | 100,000 | 4.698 → 4.517 ms | 1.04× | 6.074 ms | 22,139,622 |
+| `coalesce` (insets) | 100,000 | 5.198 → 5.008 ms | 1.04× | 6.531 ms | 19,967,652 |
+| `warmStoreSet` | 50,000 | 90.971 → 5.303 ms | 17.15× | 7.105 ms | 9,428,305 |
+| `coalesceViewport`* | 100,000 | 5.373 → 6.717 ms | 0.80× | 7.199 ms | 14,888,332 |
+| `deepLinkResolve` | 10,000 | candidate-only: 85.065 ms | — | 87.422 ms | 117,557 |
+| `lifecycleTrans` | 5,000 | candidate-only: 6.868 ms | — | 7.882 ms | 727,996 tx/s |
 
-\*`c1b394f` ignored `coalesceViewport` and returned 100-item arrays; `18f5d20` validates all 100 items and coalesces each burst to 1 event.
+\*`c1b394f` ignored `coalesceViewport` and returned 100-item arrays; candidate validates all 100 items and coalesces each burst to 1 event.
 Virtual lifecycle split for `lifecycleTrans` (5,000 transitions): `pageContent(begin -> ready)` = 52,674 ms (10.53 ms/tx), `nativeTransition(ready -> commit)` = 17,467 ms (3.49 ms/tx).
 
-### Unverified on Linux (required before release)
+### Unverified on hardware (required before release)
 
-- **macOS 15 + Swift 6 / Xcode 16 CI:** `swift test` (65 XCTest methods) and `cd Example && xcodegen generate && xcodebuild -project Demo.xcodeproj -scheme Demo -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build` (Swift 6 strict concurrency for `Sources/WebShell/*` and `Example/App/Demo.swift`).
-- **Post-merge `site/aeo-audit.mjs`:** After merging all three branches together, re-run `node site/aeo-gen.mjs --check && node site/aeo-audit.mjs && node site/check.mjs` so the audit verifies `40 Node tests` and `65 XCTest methods` directly against the merged `test.mjs` and `Tests/WebShellTests/`.
-- **WebKit simulator & physical iPhone checks (hardware-only):**
+- **Physical iPhone & live WebKit checks (hardware-only):**
   - Confirm provisional bootstrap scripts added in `didStartProvisionalNavigation` reach the page before commit.
   - Note: pages restored from WebKit's back/forward cache retain their prior epoch and fall back to web mode; verify desired UX.
-  - Keyboard/IME composition, `--webshell-keyboard` overlap, and shared-view reparenting without dropping first responder or cancelled swipe-back gestures.
+  - Verify the 0.5 s fallback settlement for same-document back steps and ensure cancelled swipe-back gestures never drop focus or IME composition.
+  - Keyboard/IME composition, `--webshell-keyboard` overlap, and shared-view reparenting without dropping first responder.
   - VoiceOver focus and navigation announcements (including hidden web tab bar when `chrome` is confirmed vs. visible on v1/fallback).
   - Real `webViewWebContentProcessDidTerminate` recovery and memory-warning eviction.
   - Instruments Leaks/Allocations RSS profiling, plus physical iPhone latency targets (hot-tab switch P95 ≤ 150 ms, offline cold-start P95 ≤ 1.5 s, real WebContent RSS).
 
 ## Next change
 
-1. Merge the three feature branches (`feat/swift-state-machine`, `feat/ts-bridge-lifecycle`, `feat/example-stress-bench`) and run the full post-merge checks (`npm run typecheck && npm test`, `npm run bench`, `npm run stress`, `node site/aeo-gen.mjs --check && node site/aeo-audit.mjs && node site/check.mjs`).
-2. Run `swift test` and the `Example/` `xcodebuild` check on macOS 15 + Xcode 16.
-3. Execute the [physical iPhone verification protocol](TESTING.md#physical-iphone-verification-protocol-hardware-only) and record device model, iOS version, commit SHA, and measured values here.
+1. Execute the [physical iPhone verification protocol](TESTING.md#physical-iphone-verification-protocol-hardware-only) on a real device and record device model, iOS version, commit SHA, and measured latency/memory values here.
+2. Validate WebKit back/forward cache (bfcache) and `didStartProvisionalNavigation` bootstrap script delivery order on iOS Simulator / physical iPhone.
 
 ## Browser simulator and Pages
 
