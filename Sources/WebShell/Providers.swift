@@ -48,12 +48,15 @@ public protocol NavigationProvider: Sendable {
   func shouldAllowNavigation(_ context: NavigationContext) -> Bool
   func didCommitNavigation(_ context: NavigationContext)
   func didAcknowledgeNavigation(destinationID: String, epoch: String)
+  /// A page asked to open an untrusted HTTPS URL in a new window. The shell never loads it.
+  func didRequestExternalURL(_ url: URL, destinationID: String)
 }
 
 public extension NavigationProvider {
   func shouldAllowNavigation(_ context: NavigationContext) -> Bool { true }
   func didCommitNavigation(_ context: NavigationContext) {}
   func didAcknowledgeNavigation(destinationID: String, epoch: String) {}
+  func didRequestExternalURL(_ url: URL, destinationID: String) {}
 }
 
 /// Opt-in app-owned bridge provider for script injection, document epochs, and message handling.
@@ -102,6 +105,25 @@ public struct ShellOptions: Sendable {
   public var navigationProvider: (any NavigationProvider)?
   public var hapticProvider: (any HapticProvider)?
   public var sheetProvider: (any SheetProvider)?
+  /// Seconds to wait for a `"navigated"` reply. `nil` uses `handshakeTimeout`.
+  public var navigationAckTimeout: TimeInterval?
+  /// Soft limit on per-tab web views. Tabs that may hold a draft are never evicted for it.
+  /// `nil` keeps one web view for each destination the user has opened.
+  public var maxActiveWebViews: Int?
+  /// Load same-origin `target="_blank"` and `window.open` requests in the current tab.
+  public var allowSameOriginPopupsInPlace: Bool
+
+  var ackTimeoutNanoseconds: UInt64 {
+    Self.nanoseconds(navigationAckTimeout ?? handshakeTimeout)
+  }
+
+  var handshakeTimeoutNanoseconds: UInt64 { Self.nanoseconds(handshakeTimeout) }
+
+  /// These properties are mutable, so repeat the range check where the value is used.
+  static func nanoseconds(_ seconds: TimeInterval) -> UInt64 {
+    guard seconds.isFinite, seconds > 0 else { return 0 }
+    return UInt64(min(seconds, 3600) * 1_000_000_000)
+  }
 
   var enabledCapabilities: [String] {
     guard let bridgeProvider else { return [] }
@@ -119,7 +141,12 @@ public struct ShellOptions: Sendable {
     handshakeTimeout: TimeInterval = 3.0,
     bridgeProvider: (any BridgeProvider)? = nil,
     themeProvider: (any ThemeProvider)? = nil,
-    navigationProvider: (any NavigationProvider)? = nil
+    navigationProvider: (any NavigationProvider)? = nil,
+    hapticProvider: (any HapticProvider)? = nil,
+    sheetProvider: (any SheetProvider)? = nil,
+    navigationAckTimeout: TimeInterval? = nil,
+    maxActiveWebViews: Int? = nil,
+    allowSameOriginPopupsInPlace: Bool = false
   ) {
     self.sharedWebView = sharedWebView
     self.handshakeTimeout =
@@ -127,5 +154,10 @@ public struct ShellOptions: Sendable {
     self.bridgeProvider = bridgeProvider
     self.themeProvider = themeProvider
     self.navigationProvider = navigationProvider
+    self.hapticProvider = hapticProvider
+    self.sheetProvider = sheetProvider
+    self.navigationAckTimeout = navigationAckTimeout
+    self.maxActiveWebViews = maxActiveWebViews
+    self.allowSameOriginPopupsInPlace = allowSameOriginPopupsInPlace
   }
 }

@@ -23,6 +23,14 @@ public struct WebOrigin: Equatable, Sendable {
     guard (scheme == "https" && !loopback) || (debug && scheme == "http" && loopback) else {
       return nil
     }
+    if !loopback {
+      // Same rule as the TypeScript helper: a dotted DNS name whose last label starts
+      // with a letter. Bare intranet names and IP literals are never trusted.
+      let labels = host.split(separator: ".")
+      guard host.range(of: "^[a-z0-9.-]+$", options: .regularExpression) != nil,
+        labels.count >= 2, let first = labels.last?.utf8.first, (0x61...0x7A).contains(first)
+      else { return nil }
+    }
     let defaultPort = scheme == "https" ? 443 : 80
     let effectivePort = components.port ?? defaultPort
     guard (1...65535).contains(effectivePort) else { return nil }
@@ -37,6 +45,18 @@ public struct WebOrigin: Equatable, Sendable {
     self.defaultPort = defaultPort
   }
 
+  /// Builds an origin from already separated parts, such as those of `WKSecurityOrigin`.
+  /// A `port` of `0` means the default port. Loopback HTTP parses here, but it is only
+  /// trusted when the shell configuration lists the same origin.
+  public init?(scheme: String, host: String, port: Int) {
+    let scheme = scheme.lowercased()
+    let host = host.lowercased()
+    guard scheme == "https" || scheme == "http", (0...65535).contains(port) else { return nil }
+    let authorityHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+    let isDefault = port == 0 || port == (scheme == "https" ? 443 : 80)
+    self.init("\(scheme)://\(authorityHost)" + (isDefault ? "" : ":\(port)"), debug: true)
+  }
+
   public func trusts(_ url: URL?) -> Bool {
     // Use URL's parsed fields directly; avoid rebuilding URLComponents and a second URL
     // on every navigation action, response and inbound script message.
@@ -45,16 +65,25 @@ public struct WebOrigin: Equatable, Sendable {
       target.scheme?.lowercased() == scheme,
       target.host()?.lowercased() == host
     else { return false }
-    // A URL accessor can collapse an empty user to nil. Check the literal authority
-    // too, without rejecting @ in a path, query or fragment.
-    let raw = target.absoluteString
-    if raw.utf8.contains(0x40) {
-      guard let separator = raw.range(of: "://") else { return false }
-      for byte in raw[separator.upperBound...].utf8 {
-        if byte == 0x2F || byte == 0x3F || byte == 0x23 || byte == 0x5C { break }
-        if byte == 0x40 { return false }
+    return Self.hasPlainAuthority(target.absoluteString) && (target.port ?? defaultPort) == port
+  }
+
+  /// URL accessors can collapse an empty user or port to nil, and parsers disagree about `\`.
+  /// Check the literal authority, without rejecting @ in a path, query or fragment.
+  private static func hasPlainAuthority(_ raw: String) -> Bool {
+    let bytes = raw.utf8
+    guard let colon = bytes.firstIndex(of: 0x3A) else { return false }
+    let rest = bytes[bytes.index(after: colon)...]
+    guard rest.starts(with: [0x2F, 0x2F]) else { return false }
+    var last: UInt8 = 0
+    for byte in rest.dropFirst(2) {
+      if byte == 0x2F || byte == 0x3F || byte == 0x23 { break }
+      // "@", "\\", "%", spaces and control characters never appear in a trusted authority.
+      if byte == 0x40 || byte == 0x5C || byte == 0x25 || byte <= 0x20 || byte == 0x7F {
+        return false
       }
+      last = byte
     }
-    return (target.port ?? defaultPort) == port
+    return last != 0 && last != 0x3A
   }
 }

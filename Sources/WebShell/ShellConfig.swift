@@ -32,18 +32,26 @@ public struct ShellConfig: Equatable, Sendable {
   public let origin: URL
   public let webOrigin: WebOrigin
   public let destinations: [Destination]
+  /// Extra origins the web view may visit, for example a separate sign-in host.
+  /// Destinations always live on `webOrigin`. Pages on these origins can also use the bridge,
+  /// so list only origins you control.
+  public let allowedOrigins: [WebOrigin]
 
-  public init(origin: String, destinations: [Destination], allowLoopback: Bool = false) throws {
+  public init(
+    origin: String,
+    destinations: [Destination],
+    allowLoopback: Bool = false,
+    allowedOrigins: [String] = []
+  ) throws {
     guard let parsedOrigin = WebOrigin(origin, debug: allowLoopback) else {
       throw Invalid.origin
     }
-    let isLoopback = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(parsedOrigin.host)
-    if !isLoopback {
-      guard parsedOrigin.host.range(of: #"^[a-z0-9.-]+$"#, options: .regularExpression) != nil,
-        parsedOrigin.host.contains("."),
-        parsedOrigin.host.split(separator: ".").last?.first?.isLetter == true
-      else { throw Invalid.origin }
+    var extras: [WebOrigin] = []
+    for raw in allowedOrigins {
+      guard let extra = WebOrigin(raw, debug: allowLoopback) else { throw Invalid.origin }
+      if extra != parsedOrigin, !extras.contains(extra) { extras.append(extra) }
     }
+    self.allowedOrigins = extras
     self.webOrigin = parsedOrigin
     self.origin = parsedOrigin.url
     self.destinations = destinations
@@ -60,7 +68,16 @@ public struct ShellConfig: Equatable, Sendable {
   }
 
   public func permits(_ url: URL) -> Bool {
-    webOrigin.trusts(url)
+    webOrigin.trusts(url) || allowedOrigins.contains { $0.trusts(url) }
+  }
+
+  public func permits(_ origin: WebOrigin) -> Bool {
+    origin == webOrigin || allowedOrigins.contains(origin)
+  }
+
+  /// The absolute URL a destination opens at.
+  public func startURL(for destination: Destination) -> URL {
+    URL(string: destination.path, relativeTo: origin)?.absoluteURL ?? origin
   }
 
   public func acceptsDestination(_ id: String) -> Bool {

@@ -359,4 +359,102 @@ final class PolicyTests: XCTestCase {
       .allow
     )
   }
+
+  func testAllowedOriginsExtendTheAllowlistExactly() throws {
+    let config = try ShellConfig(
+      origin: "https://example.org", destinations: [tab],
+      allowedOrigins: ["https://login.example.org", "https://login.example.org", "https://example.org"])
+    XCTAssertEqual(config.allowedOrigins, [WebOrigin("https://login.example.org", debug: false)])
+    XCTAssertTrue(config.permits(URL(string: "https://example.org/")!))
+    XCTAssertTrue(config.permits(URL(string: "https://login.example.org/start")!))
+    for raw in [
+      "https://other.example.org/", "https://login.example.org:8443/",
+      "https://user@login.example.org/", "http://login.example.org/",
+    ] {
+      XCTAssertFalse(config.permits(URL(string: raw)!), raw)
+    }
+    XCTAssertThrowsError(
+      try ShellConfig(
+        origin: "https://example.org", destinations: [tab], allowedOrigins: ["https://*.example.org"])
+    ) { XCTAssertEqual($0 as? ShellConfig.Invalid, .origin) }
+    XCTAssertEqual(
+      try ShellConfig(origin: "https://example.org", destinations: [tab]).allowedOrigins, [])
+  }
+
+  func testSameDocumentHistoryAndNormalizedURLs() {
+    let base = URL(string: "https://example.org/guide")!
+    let section = URL(string: "https://example.org/guide#s2")!
+    XCTAssertTrue(
+      NavigationPolicy.isSameDocumentNavigation(from: section, to: base, isBackForward: true))
+    XCTAssertFalse(NavigationPolicy.isSameDocumentNavigation(from: section, to: base))
+    XCTAssertFalse(
+      NavigationPolicy.isSameDocumentNavigation(from: base, to: base, isBackForward: true))
+    XCTAssertFalse(
+      NavigationPolicy.isSameDocumentNavigation(
+        from: section, to: base, hasActiveSession: false, isBackForward: true))
+    XCTAssertTrue(
+      NavigationPolicy.isSameDocumentNavigation(
+        from: URL(string: "HTTPS://EXAMPLE.ORG:443/guide")!, to: section))
+    for raw in [
+      "https://example.org:8443/guide", "https://example.org/Guide", "https://example.org/guide?q=1",
+      "http://example.org/guide",
+    ] {
+      XCTAssertFalse(
+        NavigationPolicy.isSameDocumentNavigation(from: URL(string: raw)!, to: section), raw)
+    }
+  }
+
+  func testPopupsNeverCreateAWindow() throws {
+    let config = try ShellConfig(origin: "https://example.org", destinations: [tab])
+    let trusted = URL(string: "https://example.org/terms")!
+    let external = URL(string: "https://other.example/page")!
+    XCTAssertEqual(
+      NavigationPolicy.popup(url: trusted, config: config, allowSameOriginInPlace: true),
+      .loadInPlace(trusted))
+    XCTAssertEqual(
+      NavigationPolicy.popup(url: trusted, config: config, allowSameOriginInPlace: false),
+      .cancel(.missingTargetFrame))
+    for allow in [true, false] {
+      XCTAssertEqual(
+        NavigationPolicy.popup(url: external, config: config, allowSameOriginInPlace: allow),
+        .externalToHost(external))
+      XCTAssertEqual(
+        NavigationPolicy.popup(url: nil, config: config, allowSameOriginInPlace: allow),
+        .cancel(.missingURL))
+      for raw in [
+        "about:blank", "javascript:alert(1)", "data:text/html,x", "http://other.example/",
+        "https://user:pass@other.example/", "https://192.168.1.1/", "file:///etc/hosts",
+      ] {
+        XCTAssertEqual(
+          NavigationPolicy.popup(
+            url: URL(string: raw), config: config, allowSameOriginInPlace: allow),
+          .cancel(.untrustedOrigin), raw)
+      }
+    }
+  }
+
+  func testDeepLinksMatchWholePathSegments() throws {
+    let nested = Destination(id: "nested", title: "Nested", path: "/guide/advanced/")
+    let config = try ShellConfig(
+      origin: "https://example.org", destinations: [tab, guide, nested])
+    for (raw, id) in [
+      ("https://example.org", "home"), ("https://example.org/", "home"),
+      ("https://example.org/guide", "guide"), ("https://example.org/guide/", "guide"),
+      ("https://example.org/guide/x?y=1#z", "guide"), ("https://example.org/guides", "home"),
+      ("https://example.org/guide/advanced", "nested"),
+      ("https://example.org/guide/advanced/1", "nested"),
+      ("https://example.org/guide/advancedx", "guide"),
+      ("https://example.org/guide/../settings", "home"),
+    ] {
+      let match = NavigationPolicy.deepLinkDestination(for: URL(string: raw)!, config: config)
+      XCTAssertEqual(match?.id, id, raw)
+    }
+    XCTAssertNil(
+      NavigationPolicy.deepLinkDestination(
+        for: URL(string: "https://evil.example/guide")!, config: config))
+    let withoutRoot = try ShellConfig(origin: "https://example.org", destinations: [guide])
+    XCTAssertNil(
+      NavigationPolicy.deepLinkDestination(
+        for: URL(string: "https://example.org/other")!, config: withoutRoot))
+  }
 }
