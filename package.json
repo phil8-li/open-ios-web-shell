@@ -20,7 +20,9 @@
     "build": "tsc",
     "test": "npm run build && node --test test.mjs",
     "prepack": "npm run build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bench": "node bench.mjs",
+    "stress": "node stress.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3"

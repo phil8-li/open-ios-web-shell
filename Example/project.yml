@@ -22,3 +22,7 @@ targets:
         UILaunchScreen: {}
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: org.example.webshell.demo
+            CFBundleURLSchemes:
+              - webshell-demo

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Notes — Field Workspace</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-tab="notes">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <span class="brand">Field Workspace · Notes</span>
+    <div class="badges" aria-live="polite">
+      <span class="badge" data-badge-mode>Bridge: web (no script)</span>
+      <span class="badge" data-badge-chrome>Chrome: web controls visible</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <p class="card muted" data-shared-banner hidden role="status"></p>
+
+    <section class="card" id="latest">
+      <h1>Draft editor</h1>
+      <p class="muted">Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs).</p>
+      <label for="notes-draft">Draft (notes — in page memory)</label>
+      <textarea id="notes-draft" data-draft data-draft-tab="notes" rows="7" placeholder="Capture offline field notes…">Sample log:
+- North creek gauge: 1.4 m
+- Canopy visibility: high</textarea>
+      <p class="muted" data-draft-status role="status"></p>
+      <div class="row">
+        <button type="button" data-action="open-sheet" data-sheet-id="note-info">Note info sheet</button>
+        <button type="button" data-action="clear-drafts">Clear in-memory drafts</button>
+      </div>
+    </section>
+
+    <section class="card" id="templates">
+      <h2>Deep-link anchor: Templates</h2>
+      <ul class="links">
+        <li><a href="./notes.html#latest">Jump to #latest</a></li>
+        <li><a href="./tasks.html#checklist">Open Tasks checklist</a></li>
+        <li><a href="./index.html#draft-section">Back to Home draft</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
+    <a href="./index.html" data-dest="home">Home</a>
+    <a href="./guide.html" data-dest="guide">Guide</a>
+    <a href="./notes.html" data-dest="notes" aria-current="page">Notes</a>
+    <a href="./tasks.html" data-dest="tasks">Tasks</a>
+    <a href="./settings.html" data-dest="settings">Settings</a>
+  </nav>
+  <script src="./shell-demo.js" defer></script>
+</body>
+</html>

@@ -1,7 +1,81 @@
-<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1" /><title>
-  Home
-</title>
-<h1>Field notes</h1>
-<p>Type a note, switch tabs, then come back.</p>
-<textarea aria-label="Note" rows="6"></textarea>
-<p><a href="/guide.html">Open guide in this tab</a></p>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Home — Field Workspace</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-tab="home">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <span class="brand">Field Workspace · Home</span>
+    <div class="badges" aria-live="polite">
+      <span class="badge" data-badge-mode>Bridge: web (no script)</span>
+      <span class="badge" data-badge-chrome>Chrome: web controls visible</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <p class="card muted" data-shared-banner hidden role="status"></p>
+
+    <section class="card" id="draft-section">
+      <h1>Field notes</h1>
+      <p class="muted">Offline, zero-account, zero-network demo. Type a note, switch tabs, then return.</p>
+      <label for="home-draft">Draft (home — in page memory)</label>
+      <textarea id="home-draft" data-draft data-draft-tab="home" rows="6" placeholder="Write an observation while offline…">Ridge trail check: clear sky, pack spare battery.</textarea>
+      <p class="muted" data-draft-status role="status">Stored only in page memory (never saved to disk or accounts).</p>
+      <div class="row">
+        <button type="button" class="primary" data-action="open-sheet" data-sheet-id="quick-actions">Open native sheet</button>
+        <button type="button" data-action="haptic" data-haptic-style="selection">Selection haptic</button>
+        <a class="btn-link" href="#links-section">Jump to #links-section</a>
+      </div>
+    </section>
+
+    <section class="card" id="links-section">
+      <h2>Navigation &amp; deep-link checks</h2>
+      <ul class="links">
+        <li><a href="./guide.html">Open Guide in this tab</a> (same-origin)</li>
+        <li><a href="./guide.html#back-check">Open Guide #back-check</a> (same-origin fragment)</li>
+        <li><a href="./notes.html?from=deeplink#templates">Deep-link preview: Notes #templates</a></li>
+        <li><a href="./tasks.html?filter=open">Deep-link preview: Open tasks</a></li>
+        <li><a href="./guide.html#popup-target" target="_blank" rel="noopener noreferrer">Same-origin popup (<code>target="_blank"</code>)</a></li>
+        <li><a href="https://foreign.example">Blocked external link (<code>https://foreign.example</code>)</a></li>
+        <li><a href="https://foreign.example/popup" target="_blank" rel="noopener noreferrer">Blocked external popup (<code>target="_blank"</code>)</a></li>
+      </ul>
+      <p class="muted">To test native deep-link routing on iOS Simulator, open a trusted same-origin URL or <code>webshell-demo://open/notes</code> via <code>openDeepLink(_:)</code>.</p>
+    </section>
+
+    <section class="card" id="viewport-section">
+      <h2>Viewport &amp; keyboard safe area</h2>
+      <p class="muted">Body padding reacts to <code>--webshell-keyboard</code> and <code>--webshell-{top,right,bottom,left}</code>.</p>
+      <dl class="kv">
+        <div><dt>Active tab</dt><dd data-field="activeTab">home</dd></div>
+        <div><dt>Epoch</dt><dd data-field="epoch">none</dd></div>
+        <div><dt>Keyboard</dt><dd data-field="keyboard">0px</dd></div>
+        <div><dt>Safe area (T/R/B/L)</dt><dd data-field="insets">0/0/0/0px</dd></div>
+      </dl>
+      <div class="row">
+        <button type="button" data-action="sim-keyboard" data-kb="291">Simulate keyboard 291px</button>
+        <button type="button" data-action="sim-keyboard" data-kb="0">Clear keyboard</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Recent bridge log</h2>
+      <ol class="log" data-log aria-live="polite">
+        <li>Ready (plain web controls stay visible until native v2 confirms chrome takeover).</li>
+      </ol>
+    </section>
+  </main>
+
+  <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
+    <a href="./index.html" data-dest="home" aria-current="page">Home</a>
+    <a href="./guide.html" data-dest="guide">Guide</a>
+    <a href="./notes.html" data-dest="notes">Notes</a>
+    <a href="./tasks.html" data-dest="tasks">Tasks</a>
+    <a href="./settings.html" data-dest="settings">Settings</a>
+  </nav>
+  <script src="./shell-demo.js" defer></script>
+</body>
+</html>
