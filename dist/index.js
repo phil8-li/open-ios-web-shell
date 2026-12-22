@@ -8,7 +8,9 @@ export const EVENT_CAPABILITY = {
     insets: "insets",
     theme: "theme",
 };
-export const STRUCTURED_CAPABILITY = { haptic: "haptics", sheet: "sheet", viewport: "viewport" };
+export const STRUCTURED_CAPABILITY = {
+    haptic: "haptics", sheet: "sheet", viewport: "viewport", chrome: "chrome",
+};
 const KNOWN_VERSIONS = new Set(SUPPORTED_PROTOCOL_VERSIONS);
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
@@ -67,44 +69,34 @@ export function negotiateProtocolVersion(peer, local = SUPPORTED_PROTOCOL_VERSIO
     return best;
 }
 export function readIOSBridge(value, options) {
-    if (!isPlainObject(value))
+    return inspectBridge(value, options?.supportedVersions, options?.requiredCapabilities)?.bridge ?? null;
+}
+// Read the document identity once, including when the host exposes it through a getter.
+function inspectBridge(value, versions, required = ["navigation"]) {
+    if (!isPlainObject(value) || value.platform !== "ios")
         return null;
-    const bridge = value;
-    if (bridge.platform !== "ios")
+    const { epoch, capabilities, version, postMessage } = value;
+    if (typeof epoch !== "string" || !epoch || !Array.isArray(capabilities) ||
+        !capabilities.every(key => typeof key === "string" && key.length > 0) ||
+        !required.every(cap => capabilities.includes(cap)) || typeof postMessage !== "function" ||
+        typeof version !== "number" || !Number.isInteger(version))
         return null;
-    if (typeof bridge.epoch !== "string" || bridge.epoch.length === 0)
+    const selected = versions ? negotiateProtocolVersion({ version, supportedVersions: value.supportedVersions }, versions)
+        : version === 1 ? 1 : null;
+    if (!selected)
         return null;
-    if (!Array.isArray(bridge.capabilities) ||
-        !bridge.capabilities.every((key) => typeof key === "string" && key.length > 0)) {
-        return null;
-    }
-    const required = options?.requiredCapabilities ?? ["navigation"];
-    if (!required.every((cap) => bridge.capabilities.includes(cap)))
-        return null;
-    if (typeof bridge.postMessage !== "function")
-        return null;
-    if (!options?.supportedVersions) {
-        return bridge.version === 1 ? bridge : null;
-    }
-    if (typeof bridge.version !== "number" || !Number.isInteger(bridge.version))
-        return null;
-    const negotiated = negotiateProtocolVersion({ version: bridge.version, supportedVersions: bridge.supportedVersions }, options.supportedVersions);
-    return negotiated !== null ? bridge : null;
+    return {
+        bridge: value, epoch, version: selected,
+        capabilities: [...capabilities], postMessage,
+    };
 }
 /** Validates an injected bridge and negotiates the highest common protocol version (v1/v2). */
 export function negotiateIOSBridge(value, options) {
-    const supportedVersions = options?.supportedVersions ?? SUPPORTED_PROTOCOL_VERSIONS;
-    const bridge = readIOSBridge(value, { ...options, supportedVersions });
-    if (!bridge)
+    const result = inspectBridge(value, options?.supportedVersions ?? SUPPORTED_PROTOCOL_VERSIONS, options?.requiredCapabilities);
+    if (!result)
         return null;
-    const version = negotiateProtocolVersion({ version: bridge.version, supportedVersions: bridge.supportedVersions }, supportedVersions);
-    if (version === null)
-        return null;
-    return {
-        bridge,
-        version,
-        capabilities: [...bridge.capabilities],
-    };
+    const { bridge, version, capabilities } = result;
+    return { bridge, version, capabilities };
 }
 export function currentMessage(value, epoch, options) {
     if (!epoch || !isPlainObject(value))
@@ -127,23 +119,34 @@ export function createTabGuard(ids) {
     }
     return (tab) => typeof tab === "string" && allowed.has(tab);
 }
-function hasRawAuthorityCredentials(raw) {
-    const schemeSep = raw.indexOf("://");
-    if (schemeSep === -1)
-        return false;
-    const rest = raw.slice(schemeSep + 3);
-    let end = rest.length;
-    for (const sep of ["/", "?", "#", "\\"]) {
-        const idx = rest.indexOf(sep);
-        if (idx !== -1 && idx < end)
-            end = idx;
+// Do not let WHATWG normalization erase unsafe bytes or an empty user/port.
+function cleanURL(raw, start = 0) {
+    for (let i = start; i < raw.length; i++) {
+        const c = raw.charCodeAt(i);
+        if (c <= 32 || c === 127 || c === 92)
+            return false;
     }
-    return rest.slice(0, end).includes("@");
+    return true;
+}
+function validAuthority(raw) {
+    const separator = raw.indexOf("://");
+    if (separator < 1 || raw.indexOf(":") !== separator)
+        return false;
+    const start = separator + 3;
+    let end = start;
+    for (; end < raw.length; end++) {
+        const c = raw.charCodeAt(end);
+        if (c === 47 || c === 63 || c === 35)
+            break;
+        if (c === 64)
+            return false;
+    }
+    return end > start && raw.charCodeAt(end - 1) !== 58;
 }
 function parseCanonicalTrustedOrigin(raw, options) {
     if (typeof raw !== "string" || raw.length === 0)
         return null;
-    if (hasRawAuthorityCredentials(raw))
+    if (!cleanURL(raw) || !validAuthority(raw))
         return null;
     let parsed;
     try {
@@ -198,19 +201,48 @@ function parseCanonicalTrustedOrigin(raw, options) {
  * Note: JavaScript checks are advisory only and never establish native trust.
  */
 export function isValidOrigin(url, trustedOrigin, options) {
-    // One bounded cache entry; never retain arbitrary candidate URLs or invalid origins.
-    const loopback = options?.allowLoopback === true;
-    if (lastOrigin && lastOrigin.raw === trustedOrigin && lastOrigin.loopback === loopback) {
-        return matchesOrigin(url, trustedOrigin, lastOrigin.parsed);
-    }
-    const parsed = parseCanonicalTrustedOrigin(trustedOrigin, { allowLoopback: loopback });
-    if (!parsed)
+    if (typeof trustedOrigin !== "string")
         return false;
-    lastOrigin = { raw: trustedOrigin, parsed, loopback };
-    return matchesOrigin(url, trustedOrigin, parsed);
+    const loopback = options?.allowLoopback === true;
+    if (recent?.raw === trustedOrigin && recent.loopback === loopback) {
+        return matchesOrigin(url, trustedOrigin, recent.parsed);
+    }
+    // Two independent shells often alternate. Avoid allocating even a lookup key on that path.
+    if (previousOrigin?.raw === trustedOrigin && previousOrigin.loopback === loopback) {
+        const hit = previousOrigin;
+        previousOrigin = recent;
+        recent = hit;
+        hit.used = ++access;
+        return matchesOrigin(url, trustedOrigin, hit.parsed);
+    }
+    const key = `${loopback ? "1" : "0"}\0${trustedOrigin}`;
+    let entry = origins.get(key);
+    if (!entry) {
+        const parsed = parseCanonicalTrustedOrigin(trustedOrigin, { allowLoopback: loopback });
+        if (!parsed)
+            return false;
+        entry = { raw: trustedOrigin, parsed, loopback, used: 0 };
+        // A tiny LRU: pay for eviction only on misses, never churn Map slots on reads.
+        if (origins.size === 16) {
+            let oldest = Infinity, victim = "";
+            for (const [name, item] of origins) {
+                if (item.used < oldest) {
+                    oldest = item.used;
+                    victim = name;
+                }
+            }
+            origins.delete(victim);
+        }
+        origins.set(key, entry);
+    }
+    entry.used = ++access;
+    previousOrigin = recent;
+    recent = entry;
+    return matchesOrigin(url, trustedOrigin, entry.parsed);
 }
-let lastOrigin;
-const INVALID_URL_SPACE = /[\r\n\t]/;
+const origins = new Map();
+let recent, previousOrigin;
+let access = 0;
 /** Compile a trusted origin once. Invalid configuration fails closed. */
 export function createOriginMatcher(trustedOrigin, options) {
     const parsed = parseCanonicalTrustedOrigin(trustedOrigin, options);
@@ -222,14 +254,20 @@ function matchesOrigin(url, raw, trusted) {
     if (typeof url === "string") {
         if (url === raw)
             return true;
-        if (!url || url !== url.trim() || INVALID_URL_SPACE.test(url))
-            return false;
-        // Only bypass WHATWG parsing at an exact authority boundary. Other spellings,
-        // default ports, mixed case and credentials take the full validation path.
-        const boundary = url.charCodeAt(raw.length);
-        if ((boundary === 47 || boundary === 63 || boundary === 35) && url.startsWith(raw))
-            return true;
-        if (hasRawAuthorityCredentials(url))
+        // An exact match already proves the prefix is clean; scan the rest just once.
+        if (url.indexOf(raw) === 0) {
+            let end = raw.length;
+            if (url.charCodeAt(end) === 58) {
+                if (trusted.scheme === "https" && trusted.port === 443 && url.startsWith(":443", end))
+                    end += 4;
+                else if (trusted.scheme === "http" && trusted.port === 80 && url.startsWith(":80", end))
+                    end += 3;
+            }
+            const boundary = url.charCodeAt(end);
+            if (end === url.length || boundary === 47 || boundary === 63 || boundary === 35)
+                return cleanURL(url, end);
+        }
+        if (!cleanURL(url) || !validAuthority(url))
             return false;
     }
     let parsed;
@@ -295,7 +333,8 @@ export function postNativeRequest(result, request) {
     if (!isSequence(seq))
         return false;
     const parsed = parseRequest(request, request.type, seq);
-    if (!parsed || !result.capabilities.includes(STRUCTURED_CAPABILITY[parsed.type]))
+    if (!parsed || !Object.hasOwn(STRUCTURED_CAPABILITY, parsed.type) ||
+        !result.capabilities.includes(STRUCTURED_CAPABILITY[parsed.type]))
         return false;
     try {
         result.bridge.postMessage({ version: 2, epoch: result.epoch, ...parsed });
@@ -315,6 +354,7 @@ export function syncViewportCSS(style, event) {
     }
     return true;
 }
+const UNSAFE_CSS = /[\x00-\x1f\x7f;{}\\]|(?:url|expression)\s*\(|\/\*/i;
 function parseOptionalTokens(value) {
     if (value === undefined)
         return { ok: true };
@@ -331,7 +371,7 @@ function parseOptionalTokens(value) {
             key === "constructor" ||
             key === "prototype" ||
             typeof val !== "string" ||
-            val.length > 256) {
+            val.length > 256 || UNSAFE_CSS.test(key) || UNSAFE_CSS.test(val)) {
             return { ok: false };
         }
         result[key] = val;
@@ -339,18 +379,26 @@ function parseOptionalTokens(value) {
     return { ok: true, tokens: result };
 }
 export function readNavigationEvent(value, epoch, acceptsTab, options) {
-    return parseEvent(value, epoch, acceptsTab, options, options?.capabilities, false);
+    return parseEvent(value, epoch, acceptsTab, versionMask(options?.version), options?.capabilities, false);
 }
-function parseEvent(value, epoch, acceptsTab, options, caps, structured, stats) {
-    const event = currentMessage(value, epoch, options);
-    if (!event) {
-        if (stats && isPlainObject(value)) {
-            const incoming = value.epoch;
-            if (typeof incoming === "string" && incoming !== epoch)
-                stats.droppedStaleEpoch++;
-        }
+function versionMask(version = 1) {
+    if (typeof version === "number")
+        return version === 1 || version === 2 ? version : 0;
+    return (version.includes(1) ? 1 : 0) | (version.includes(2) ? 2 : 0);
+}
+function parseEvent(value, epoch, acceptsTab, versions, caps, structured, stats) {
+    if (!isPlainObject(value))
+        return null;
+    const event = value;
+    const incoming = event.epoch;
+    if (!epoch || incoming !== epoch) {
+        if (stats && typeof incoming === "string" && incoming !== epoch)
+            stats.droppedStaleEpoch++;
         return null;
     }
+    const version = event.version;
+    if ((version !== 1 && version !== 2) || !(versions & version))
+        return null;
     const { seq, type } = event;
     if (seq !== undefined && !isSequence(seq))
         return null;
@@ -359,14 +407,20 @@ function parseEvent(value, epoch, acceptsTab, options, caps, structured, stats) 
     if (type === "insets" || type === "action") {
         required = type;
     }
-    else if (type === "viewport" || type === "haptic" || type === "sheet") {
-        if (!structured || event.version !== 2 || seq === undefined)
+    else if (type === "navigate" || type === "navigated") {
+        required = "navigation";
+    }
+    else if (typeof type !== "string") {
+        return null;
+    }
+    else if (Object.hasOwn(STRUCTURED_CAPABILITY, type)) {
+        if (!structured || version !== 2 || seq === undefined)
             return null;
         needsExplicitGrant = true;
         required = STRUCTURED_CAPABILITY[type];
     }
     else {
-        if (typeof type !== "string")
+        if (!Object.hasOwn(EVENT_CAPABILITY, type))
             return null;
         required = EVENT_CAPABILITY[type];
         if (typeof required !== "string")
@@ -377,6 +431,10 @@ function parseEvent(value, epoch, acceptsTab, options, caps, structured, stats) 
         if (stats)
             stats.droppedMissingCap++;
         return null;
+    }
+    if (type === "chrome" && seq !== undefined) {
+        const status = event.status;
+        return status === "confirmed" || status === "released" ? { type, status, seq } : null;
     }
     if (type === "insets" || type === "viewport") {
         const { top, right, bottom, left } = event;
@@ -453,6 +511,7 @@ export function createNavigationEventReader(epoch, acceptsTab, options) {
     let activeOptions = options;
     const snapshot = (policy) => policy?.snapshotCapabilities && policy.capabilities ? new Set(policy.capabilities) : undefined;
     let caps = snapshot(options);
+    let versions = versionMask(options?.version);
     let generation = 0;
     let lastSeq = null;
     const stats = {
@@ -461,7 +520,7 @@ export function createNavigationEventReader(epoch, acceptsTab, options) {
     };
     const read = (value) => {
         const started = generation;
-        const parsed = parseEvent(value, epoch, acceptsTab, activeOptions, caps ?? activeOptions?.capabilities, structured, stats);
+        const parsed = parseEvent(value, epoch, acceptsTab, versions, caps ?? activeOptions?.capabilities, structured, stats);
         if (!parsed)
             return null;
         const requireSeq = activeOptions?.requireSeq;
@@ -492,20 +551,25 @@ export function createNavigationEventReader(epoch, acceptsTab, options) {
             activeOptions = nextOptions;
             caps = snapshot(nextOptions);
         }
+        versions = versionMask(activeOptions?.version);
         lastSeq = null;
     };
     const readBatch = (values, batch) => {
         const result = [];
         const started = generation;
         const coalesce = batch?.coalesceInsets === true;
+        const viewports = batch?.coalesceViewport === true;
         for (const value of values) {
             if (generation !== started)
                 break;
             const parsed = read(value);
-            const previous = coalesce ? result[result.length - 1] : undefined;
             if (!parsed)
                 continue;
-            if (parsed.type === "insets" && previous?.type === "insets") {
+            const previous = result[result.length - 1];
+            if (viewports && parsed.type === "viewport" && previous?.type === "viewport") {
+                result[result.length - 1] = parsed;
+            }
+            else if (coalesce && parsed.type === "insets" && previous?.type === "insets") {
                 result[result.length - 1] = parsed;
                 stats.coalescedInsets++;
             }
@@ -536,6 +600,7 @@ export function createHandshakeController(options) {
     const supportedVersions = options?.supportedVersions ?? SUPPORTED_PROTOCOL_VERSIONS;
     const requiredCapabilities = options?.requiredCapabilities ?? ["navigation"];
     let state = "pending";
+    let posting = false;
     let disposed = false;
     let result = null;
     let timer = null;
@@ -571,27 +636,34 @@ export function createHandshakeController(options) {
         }
     };
     const acceptBridge = (candidate) => {
-        if (disposed || state !== "pending")
+        if (disposed || posting || state !== "pending")
             return false;
         if (options?.signal?.aborted) {
             fallback("aborted");
             return false;
         }
-        const negotiated = negotiateIOSBridge(candidate, {
-            supportedVersions,
-            requiredCapabilities,
-        });
-        if (!negotiated)
+        const negotiated = inspectBridge(candidate, supportedVersions, requiredCapabilities);
+        if (!negotiated || disposed || state !== "pending")
             return false;
         try {
-            negotiated.bridge.postMessage({
+            posting = true;
+            negotiated.postMessage.call(negotiated.bridge, {
                 version: negotiated.version,
-                epoch: negotiated.bridge.epoch,
+                epoch: negotiated.epoch,
                 type: "handshake",
                 supportedVersions: [...supportedVersions],
             });
         }
         catch {
+            return false;
+        }
+        finally {
+            posting = false;
+        }
+        if (disposed || state !== "pending")
+            return false;
+        if (options?.signal?.aborted) {
+            fallback("aborted");
             return false;
         }
         clearTimer();
@@ -601,7 +673,7 @@ export function createHandshakeController(options) {
             mode: "native",
             bridge: negotiated.bridge,
             version: negotiated.version,
-            epoch: negotiated.bridge.epoch,
+            epoch: negotiated.epoch,
             capabilities: negotiated.capabilities,
         };
         resolvePromise(result);
@@ -723,14 +795,7 @@ export function waitForBridgeHandshake(source, options) {
             return undefined;
         }
     };
-    const initial = readCandidate();
-    if (controller.getState() !== "pending")
-        return controller.promise;
-    if (initial !== undefined && initial !== null) {
-        if (controller.acceptBridge(initial))
-            return controller.promise;
-    }
-    const promise = controller.start();
+    const promise = controller.start(readCandidate());
     if (controller.getState() !== "pending")
         return promise;
     const pollTimer = setInterval(() => {
@@ -743,13 +808,38 @@ export function waitForBridgeHandshake(source, options) {
             clearInterval(pollTimer);
             return;
         }
-        if (candidate !== undefined && candidate !== null && controller.acceptBridge(candidate)) {
+        if (candidate != null)
+            controller.start(candidate);
+        if (controller.getState() !== "pending")
             clearInterval(pollTimer);
-        }
     }, pollIntervalMs);
     return promise.finally(() => {
         clearInterval(pollTimer);
     });
+}
+// UTF-8 bytes between JSON quotes. Unpaired UTF-16 surrogates become six-byte escapes.
+function jsonStringBytes(text) {
+    let bytes = text.length;
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        if (c < 128) {
+            if (c === 34 || c === 92)
+                bytes++;
+            else if (c < 32)
+                bytes += (c >= 8 && c <= 13 && c !== 11) ? 1 : 5;
+        }
+        else if (c < 0x800)
+            bytes++;
+        else if (c < 0xd800 || c > 0xdfff)
+            bytes += 2;
+        else if (c < 0xdc00 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+            bytes += 2;
+            i++;
+        }
+        else
+            bytes += 5;
+    }
+    return bytes;
 }
 /** In-memory only. The app chooses whether and where to persist a snapshot. */
 export function createWarmTabStateStore({ maxTabs = 5, maxEntryBytes = 65536 } = {}) {
@@ -757,22 +847,37 @@ export function createWarmTabStateStore({ maxTabs = 5, maxEntryBytes = 65536 } =
         !Number.isSafeInteger(maxEntryBytes) || maxEntryBytes <= 0) {
         throw new RangeError("Warm tab limits must be positive safe integers");
     }
-    const encoder = new TextEncoder();
     const entries = new Map();
-    const set = (tab, state) => {
+    const validate = (tab, state) => {
         if (typeof tab !== "string" || !tab || tab.length > maxEntryBytes || !isPlainObject(state))
-            return false;
+            return null;
         const { draft, scrollX, scrollY } = state;
         if (typeof draft !== "string" || draft.length > maxEntryBytes - tab.length ||
             (scrollX !== undefined && !Number.isFinite(scrollX)) ||
             (scrollY !== undefined && !Number.isFinite(scrollY)))
-            return false;
+            return null;
+        // Six bytes per code unit and 25 characters per finite number are upper bounds.
+        // For entries near the limit, count the exact same bytes as JSON serialization.
+        const fixed = '["",{"draft":""}]'.length;
+        if (fixed + 6 * (tab.length + draft.length) + 2 * (11 + 25) > maxEntryBytes) {
+            let bytes = fixed + jsonStringBytes(tab) + jsonStringBytes(draft);
+            if (scrollX !== undefined)
+                bytes += ',"scrollX":'.length + String(scrollX).length;
+            if (scrollY !== undefined)
+                bytes += ',"scrollY":'.length + String(scrollY).length;
+            if (bytes > maxEntryBytes)
+                return null;
+        }
         const copy = { draft };
         if (scrollX !== undefined)
             copy.scrollX = scrollX;
         if (scrollY !== undefined)
             copy.scrollY = scrollY;
-        if (encoder.encode(JSON.stringify([tab, copy])).length > maxEntryBytes)
+        return copy;
+    };
+    const set = (tab, state) => {
+        const copy = validate(tab, state);
+        if (!copy)
             return false;
         entries.delete(tab);
         if (entries.size >= maxTabs)
@@ -797,13 +902,671 @@ export function createWarmTabStateStore({ maxTabs = 5, maxEntryBytes = 65536 } =
         restore(snapshot) {
             if (!Array.isArray(snapshot))
                 return 0;
-            entries.clear();
-            for (let i = Math.max(0, snapshot.length - maxTabs); i < snapshot.length; i++) {
+            const valid = [];
+            for (let i = snapshot.length - 1; i >= 0 && valid.length < maxTabs; i--) {
                 const pair = snapshot[i];
-                if (Array.isArray(pair) && pair.length === 2)
-                    set(pair[0], pair[1]);
+                if (!Array.isArray(pair) || pair.length !== 2)
+                    continue;
+                const [tab, state] = pair;
+                const copy = validate(tab, state);
+                if (copy)
+                    valid.push([tab, copy]);
+            }
+            if (snapshot.length && !valid.length)
+                return 0;
+            entries.clear();
+            for (const [tab, copy] of valid.reverse()) {
+                entries.delete(tab);
+                entries.set(tab, copy);
             }
             return entries.size;
         },
+    };
+}
+function originPolicy(origin, options) {
+    const primary = createOriginMatcher(origin, options);
+    const valid = primary(origin);
+    const extra = options?.allowedOrigins?.map(raw => createOriginMatcher(raw, options)) ?? [];
+    return (url) => valid && (primary(url) || extra.some(matches => matches(url)));
+}
+function absoluteURL(raw) {
+    if (typeof raw !== "string" || !cleanURL(raw) || !validAuthority(raw))
+        return null;
+    try {
+        const url = new URL(raw);
+        return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url : null;
+    }
+    catch {
+        return null;
+    }
+}
+// Check the spelling before URL() can normalize a dot segment or lose a separator.
+function safePath(raw) {
+    const path = raw.split(/[?#]/, 1)[0];
+    if (!path.startsWith("/") || path.includes("//") || !cleanURL(raw) || /%2f|%5c/i.test(path))
+        return false;
+    try {
+        const decoded = decodeURIComponent(path);
+        return !/[\x00-\x1f\x7f]/.test(decoded) && !decoded.split("/").some(part => part === ".." || part === ".");
+    }
+    catch {
+        return false;
+    }
+}
+/** Pick the most specific route on a segment boundary; a configured root is the fallback. */
+export function resolveDeepLink(url, trustedOrigin, destinations, options) {
+    if (typeof url !== "string" || !originPolicy(trustedOrigin, options)(url))
+        return null;
+    const authority = url.slice(url.indexOf("://") + 3).split(/[?#]/, 1)[0];
+    const slash = authority.indexOf("/");
+    if (slash >= 0 && !safePath(authority.slice(slash)))
+        return null;
+    const parsed = absoluteURL(url);
+    if (!parsed)
+        return null;
+    let best = null;
+    let length = -1;
+    for (const { id, path } of destinations) {
+        if (!id || !safePath(path))
+            continue;
+        const route = new URL(path, trustedOrigin).pathname.replace(/\/$/, "");
+        if (route.length > length && (parsed.pathname === route || parsed.pathname.startsWith(route + "/"))) {
+            best = id;
+            length = route.length;
+        }
+    }
+    return best === null ? null : {
+        destinationId: best, path: parsed.pathname, search: parsed.search, hash: parsed.hash, url: parsed.href,
+    };
+}
+export function isSameDocumentNavigation(from, to, options) {
+    if (options?.isReload || options?.hasActiveSession === false)
+        return false;
+    const current = absoluteURL(from), target = absoluteURL(to);
+    if (!current || !target)
+        return false;
+    // Preserve the distinction between no fragment and a trailing empty '#'.
+    const base = (url) => url.href.split("#", 1)[0];
+    return current.href !== target.href && base(current) === base(target) &&
+        (target.href.includes("#") || options?.isBackForward === true);
+}
+export function classifyPopupIntent(url, trustedOrigin, options) {
+    const parsed = absoluteURL(url);
+    if (!parsed)
+        return { action: "blocked", reason: "invalid-url" };
+    return originPolicy(trustedOrigin, options)(url) ? { action: "same-origin", url: parsed.href }
+        : { action: "blocked", reason: "untrusted-origin" };
+}
+/** Fail closed even if a caller supplies an untrusted start URL. */
+export function resolveRetryUrl(currentUrl, lastCommittedUrl, startUrl, trustedOrigin, options) {
+    const trusted = originPolicy(trustedOrigin, options);
+    for (const url of [currentUrl, lastCommittedUrl, startUrl])
+        if (url && trusted(url))
+            return url;
+    return null;
+}
+const historyLimit = 64;
+/**
+ * Host-side model, not an authority for WebKit frame identity. Only hand it trusted
+ * frame metadata. Attach a fresh bridge with acceptBridge() after each document commit.
+ * Times are cumulative: begin → ready is page content; ready → commit is native promotion.
+ */
+export function createShellLifecycleController(config) {
+    const { origin, mode, timeoutMs = 1500, epoch: initialEpoch = "document-0" } = config;
+    const destinations = config.destinations.map(({ id, path }) => ({ id, path }));
+    const policy = { allowLoopback: config.allowLoopback, allowedOrigins: [...(config.allowedOrigins ?? [])] };
+    const trusted = originPolicy(origin, policy);
+    const versions = [...(config.supportedVersions ?? SUPPORTED_PROTOCOL_VERSIONS)];
+    if ((mode !== "shared" && mode !== "per-tab") || !trusted(origin) ||
+        policy.allowedOrigins.some(raw => !createOriginMatcher(raw, policy)(raw)) ||
+        destinations.length < 1 || destinations.length > 5 ||
+        new Set(destinations.map(d => d.id)).size !== destinations.length ||
+        destinations.some(d => typeof d.id !== "string" || !d.id || !safePath(d.path)) ||
+        !initialEpoch || !Number.isFinite(timeoutMs) || timeoutMs < 0)
+        throw new RangeError("Invalid shell configuration");
+    const acceptsTab = createTabGuard(destinations.map(d => d.id));
+    const start = new Map(destinations.map(d => [d.id, new URL(d.path, origin).href]));
+    const last = new Map();
+    const drafts = createWarmTabStateStore();
+    const clock = config.clock ?? {
+        now: () => performance.now(),
+        setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+        clearTimeout: (id) => globalThis.clearTimeout(id),
+    };
+    let activeTab = destinations[0].id, epoch = initialEpoch, url = start.get(activeTab);
+    last.set(activeTab, url);
+    let lifecycle = "active";
+    let terminated = false, disposed = false, chrome = false;
+    let focus = null, selection = null;
+    let viewport = { width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, keyboard: 0 };
+    let sheet = null;
+    let pending = null;
+    let issued = 0, committed = 0;
+    const journal = [];
+    let cursor = 0;
+    const stacks = new Map();
+    const stackKey = (tab) => mode === "shared" ? "" : tab;
+    const stack = (tab = activeTab) => {
+        const key = stackKey(tab);
+        if (!stacks.has(key))
+            stacks.set(key, []);
+        return stacks.get(key);
+    };
+    const views = new Set([activeTab]);
+    const listeners = new Set();
+    const metrics = {
+        duplicateCommits: 0, staleEpochAccepts: 0, rejectedNonMainFrame: 0, rejectedUnknownTab: 0,
+        rejectedOrigin: 0, rejectedStaleEpoch: 0, rejectedCommits: 0, restoredDrafts: 0,
+        nativeTransitionMs: 0, pageContentMs: 0, transitionsProcessed: 0,
+    };
+    const reader = createNavigationEventReader(epoch, acceptsTab, { structured: true, capabilities: [] });
+    let handshake;
+    let timer;
+    let version = null;
+    const shouldHideWebControls = () => !disposed && !terminated && version === 2 && chrome;
+    const descriptor = ({ transitionId, epoch, tab, url, kind }) => ({ transitionId, epoch, tab, url, kind });
+    const getState = () => {
+        const { top, right, bottom, left, keyboard } = viewport;
+        const effectiveBottom = Math.max(bottom, keyboard);
+        return {
+            activeTab, epoch, url, pending: pending && descriptor(pending), lifecycle, terminated, disposed,
+            handshake: version ? "connected" : disposed || terminated ? "fallback" : handshake.getState(),
+            version, chromeTakeoverConfirmed: shouldHideWebControls(), viewport: { ...viewport }, effectiveBottom,
+            insets: { top, right, left, bottom: Math.min(effectiveBottom, 1000) },
+            sheet: sheet && { id: sheet.id, detents: [...sheet.detents] }, focus,
+            selection: selection && [...selection], backDepth: stacks.get(stackKey(activeTab))?.length ?? 0,
+        };
+    };
+    function notify() {
+        for (const listener of [...listeners]) {
+            if (listeners.has(listener))
+                listener(getState());
+        }
+    }
+    function clearDeadline() {
+        if (timer !== undefined)
+            clock.clearTimeout(timer);
+        timer = undefined;
+    }
+    function invalidate() {
+        clearDeadline();
+        handshake.dispose();
+        chrome = false;
+        version = null;
+        reader.reset(epoch, { capabilities: [] });
+    }
+    function fallback() {
+        if (disposed || terminated)
+            return;
+        invalidate();
+        handshake = createHandshakeController();
+        handshake.fallback("timeout");
+        notify();
+    }
+    function beginSession() {
+        const session = createHandshakeController({ supportedVersions: versions });
+        handshake = session;
+        // Own the deadline here rather than starting a second, non-injectable host timer.
+        timer = clock.setTimeout(() => {
+            if (session === handshake && session.getState() === "pending")
+                fallback();
+        }, timeoutMs);
+    }
+    beginSession();
+    function acceptBridge(candidate) {
+        const session = handshake;
+        if (terminated || disposed || session.getState() !== "pending" || !isPlainObject(candidate))
+            return false;
+        const identity = candidate.epoch;
+        if (identity !== epoch || session !== handshake)
+            return false;
+        const post = candidate.postMessage;
+        if (typeof post !== "function")
+            return false;
+        const accepted = session.acceptBridge({
+            platform: candidate.platform, version: candidate.version, supportedVersions: candidate.supportedVersions,
+            capabilities: candidate.capabilities, epoch: identity,
+            postMessage: (message) => post.call(candidate, message),
+        });
+        const result = session.getResult();
+        if (!accepted || session !== handshake || result?.mode !== "native" || result.epoch !== epoch)
+            return false;
+        clearDeadline();
+        version = result.version;
+        reader.reset(epoch, { version, capabilities: result.capabilities, snapshotCapabilities: true, requireSeq: version === 2 });
+        notify();
+        return true;
+    }
+    function record(item, outcome) {
+        journal[cursor] = { ...descriptor(item), outcome };
+        cursor = (cursor + 1) % historyLimit;
+        metrics.transitionsProcessed++;
+    }
+    function discard() {
+        if (pending)
+            record(pending, "cancelled");
+        pending = null;
+    }
+    function begin(tab, target, kind) {
+        if (disposed || lifecycle !== "active")
+            return null;
+        if (!acceptsTab(tab)) {
+            metrics.rejectedUnknownTab++;
+            return null;
+        }
+        const next = target ?? last.get(tab) ?? start.get(tab);
+        if (!trusted(next)) {
+            metrics.rejectedOrigin++;
+            return null;
+        }
+        discard();
+        const transitionId = ++issued;
+        pending = { transitionId, epoch: `${initialEpoch}:${transitionId}`, tab, url: new URL(next).href,
+            kind, started: clock.now(), ready: null };
+        const result = descriptor(pending);
+        notify();
+        return result;
+    }
+    const beginTransition = (tab, target) => begin(tab, target, "navigate");
+    function markReady(id, document) {
+        if (!pending || pending.transitionId !== id || pending.epoch !== document || pending.ready !== null)
+            return false;
+        pending.ready = clock.now();
+        return true;
+    }
+    function cancelTransition(id, document) {
+        if (!pending || pending.transitionId !== id || pending.epoch !== document)
+            return false;
+        discard();
+        notify();
+        return true;
+    }
+    function pushLocation(next) {
+        // A deep link into a warm tab extends that tab's own stack, not the tab we left.
+        const tab = mode === "shared" ? activeTab : next.tab;
+        const previous = last.get(tab);
+        if (!previous || (tab === next.tab && previous === next.url))
+            return;
+        const back = stack(tab);
+        if (back.length === historyLimit)
+            back.shift();
+        back.push({ tab, url: previous });
+    }
+    function commitTransition(id, document) {
+        const item = pending;
+        if (!item || item.transitionId !== id || item.epoch !== document || item.ready === null) {
+            metrics.rejectedCommits++;
+            return false;
+        }
+        pending = null;
+        if (id <= committed)
+            metrics.duplicateCommits++;
+        committed = id;
+        metrics.pageContentMs += Math.max(0, item.ready - item.started);
+        metrics.nativeTransitionMs += Math.max(0, clock.now() - item.ready);
+        if (item.kind === "back")
+            stack().pop();
+        else if (item.kind === "navigate")
+            pushLocation(item);
+        const sameDocument = activeTab === item.tab && item.kind !== "recovery" && isSameDocumentNavigation(url, item.url, { hasActiveSession: !terminated, isBackForward: item.kind === "back" });
+        if (!sameDocument) {
+            invalidate();
+            epoch = item.epoch;
+            if (item.kind !== "recovery") {
+                focus = null;
+                selection = null;
+            }
+            sheet = null;
+            beginSession();
+        }
+        if (mode === "shared")
+            views.clear();
+        activeTab = item.tab;
+        views.add(activeTab);
+        url = item.url;
+        last.set(activeTab, url);
+        terminated = false;
+        if (item.kind === "recovery" && drafts.get(activeTab))
+            metrics.restoredDrafts++;
+        record(item, "committed");
+        notify();
+        return true;
+    }
+    const finish = (item) => !!item && markReady(item.transitionId, item.epoch) &&
+        commitTransition(item.transitionId, item.epoch);
+    function switchTab(tab) {
+        if (disposed || lifecycle !== "active")
+            return false;
+        if (tab === activeTab && !terminated) {
+            if (pending)
+                cancelTransition(pending.transitionId, pending.epoch);
+            return true;
+        }
+        return finish(beginTransition(tab));
+    }
+    function beginBackGesture() {
+        const back = stack().at(-1);
+        return !pending && !terminated && back ? begin(back.tab, back.url, "back") : null;
+    }
+    function commitBackGesture(id, document) {
+        if (pending?.kind !== "back")
+            return false;
+        markReady(id, document);
+        return commitTransition(id, document);
+    }
+    function cancelBackGesture(id, document) {
+        return pending?.kind === "back" && cancelTransition(id, document);
+    }
+    function handleWebContentTermination() {
+        if (disposed)
+            return;
+        discard();
+        invalidate();
+        terminated = true;
+        sheet = null;
+        views.delete(activeTab);
+        notify();
+    }
+    function beginRecovery() {
+        if (!terminated)
+            return null;
+        const target = resolveRetryUrl(url, last.get(activeTab), start.get(activeTab), origin, policy);
+        return target ? begin(activeTab, target, "recovery") : null;
+    }
+    function setAppLifecycle(state) {
+        if (disposed || (state !== "active" && state !== "inactive" && state !== "background"))
+            return false;
+        lifecycle = state;
+        if (state !== "active")
+            discard();
+        notify();
+        return true;
+    }
+    function setViewport({ width, height, top, right, bottom, left, keyboard }) {
+        if (disposed || !isDimension(width) || !isDimension(height) || !isDimension(keyboard) ||
+            !isInset(top) || !isInset(right) || !isInset(bottom) || !isInset(left))
+            return false;
+        viewport = { width, height, top, right, bottom, left, keyboard };
+        notify();
+        return true;
+    }
+    const setKeyboardInset = (keyboard) => setViewport({ ...viewport, keyboard });
+    function setFocus(id, start = 0, end = start) {
+        if (disposed || terminated || !isSequence(start) || !isSequence(end) || start > end)
+            return false;
+        focus = id;
+        selection = id === null ? null : [start, end];
+        notify();
+        return true;
+    }
+    function openSheet(id, detents) {
+        if (disposed || terminated || lifecycle !== "active" || sheet)
+            return false;
+        const request = parseRequest({ id, detents }, "sheet", 0);
+        if (request?.type !== "sheet")
+            return false;
+        sheet = { id: request.id, detents: request.detents };
+        notify();
+        return true;
+    }
+    function dismissSheet() {
+        if (disposed || !sheet)
+            return false;
+        sheet = null;
+        notify();
+        return true;
+    }
+    function routeDeepLink(target) {
+        const route = resolveDeepLink(target, origin, destinations, policy);
+        return !!route && finish(beginTransition(route.destinationId, route.url));
+    }
+    function handlePopup(target) {
+        const intent = classifyPopupIntent(target, origin, policy);
+        return intent.action === "same-origin" && finish(beginTransition(activeTab, intent.url));
+    }
+    function handleIncomingMessage(message, frame) {
+        if (disposed || terminated || !version)
+            return false;
+        if (frame?.isMainFrame !== true) {
+            metrics.rejectedNonMainFrame++;
+            return false;
+        }
+        const source = frame.sourceOrigin;
+        if (typeof source !== "string" || !trusted(source) || new URL(source).origin !== new URL(url).origin) {
+            metrics.rejectedOrigin++;
+            return false;
+        }
+        if (!isPlainObject(message))
+            return false;
+        const current = epoch;
+        if (message.epoch !== current) {
+            metrics.rejectedStaleEpoch++;
+            return false;
+        }
+        if (lifecycle !== "active" && message.type !== "lifecycle" &&
+            !(message.type === "chrome" && message.status === "released"))
+            return false;
+        const event = reader(message);
+        if (!event || current !== epoch || disposed || terminated || !version)
+            return false;
+        if (reader.getEpoch() !== current)
+            metrics.staleEpochAccepts++;
+        switch (event.type) {
+            case "navigate": return switchTab(event.tab);
+            case "chrome":
+                chrome = event.status === "confirmed";
+                notify();
+                return true;
+            case "lifecycle": return setAppLifecycle(event.state);
+            case "viewport": return setViewport(event);
+            case "insets": return setViewport({ ...viewport, ...event, keyboard: 0 });
+            case "sheet": return openSheet(event.id, event.detents);
+            default: return true;
+        }
+    }
+    function dispose() {
+        if (disposed)
+            return;
+        disposed = true;
+        discard();
+        invalidate();
+        listeners.clear();
+        views.clear();
+        stacks.clear();
+        sheet = null;
+        focus = selection = null;
+        drafts.clear();
+    }
+    return {
+        getState, getMetrics: () => ({ ...metrics, rejectedUnknownTab: metrics.rejectedUnknownTab + reader.stats().droppedUnknownTab }),
+        getHistory: () => [...journal.slice(cursor), ...journal.slice(0, cursor)].map(entry => ({ ...entry })),
+        subscribe(listener) {
+            if (!disposed)
+                listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        getActiveObserverCount: () => listeners.size, getActiveViewCount: () => views.size,
+        acceptBridge, shouldHideWebControls, fallback, invalidate: fallback, handleIncomingMessage,
+        beginTransition, markReady, commitTransition, cancelTransition, switchTab,
+        beginBackGesture, commitBackGesture, cancelBackGesture, handleWebContentTermination, beginRecovery,
+        setAppLifecycle, setViewport, setKeyboardInset, setFocus, routeDeepLink, handlePopup, openSheet, dismissSheet,
+        saveDraft: (tab, draft, meta) => !disposed && acceptsTab(tab) && drafts.set(tab, { ...meta, draft }),
+        getDraft: (tab) => drafts.get(tab),
+        dispose,
+    };
+}
+function virtualClock() {
+    let now = 0, serial = 0;
+    const timers = new Map();
+    return {
+        now: () => now,
+        setTimeout(callback, ms) {
+            timers.set(++serial, { due: now + ms, callback });
+            return serial;
+        },
+        clearTimeout(id) { timers.delete(id); },
+        advance(ms) {
+            if (!Number.isFinite(ms) || ms < 0)
+                throw new RangeError("Expected nonnegative finite milliseconds");
+            const until = now + ms;
+            // Run in deadline and then insertion order, including timers installed by a callback.
+            for (;;) {
+                let next, due = Infinity;
+                for (const [id, event] of timers) {
+                    if (event.due <= until && event.due < due) {
+                        next = id;
+                        due = event.due;
+                    }
+                }
+                if (next === undefined)
+                    break;
+                const event = timers.get(next);
+                timers.delete(next);
+                now = due;
+                event.callback();
+            }
+            now = until;
+        },
+        pendingCount: () => timers.size,
+    };
+}
+/** A synthetic peer, never a source of trust. Explicit epoch, version and seq override the defaults. */
+export function createLifecycleTestHarness(options) {
+    const clock = virtualClock();
+    const controller = createShellLifecycleController({ ...options, clock });
+    const peer = options.peer ?? "v2";
+    const capabilities = options.capabilities ?? [
+        ...new Set(Object.values(EVENT_CAPABILITY)), ...Object.values(STRUCTURED_CAPABILITY),
+    ];
+    let isMainFrame = options.isMainFrame ?? true, seq = 0;
+    function connect() {
+        if (peer === "none")
+            return false;
+        const accepted = controller.acceptBridge({
+            platform: "ios", version: 1, epoch: controller.getState().epoch,
+            supportedVersions: peer === "v1" ? [1] : [1, 2], capabilities, postMessage() { },
+        });
+        if (accepted)
+            seq = 0;
+        return accepted;
+    }
+    connect();
+    function send(message, frameInfo) {
+        const { version, epoch, url } = controller.getState();
+        const sample = { version, epoch, seq: seq + 1, ...message };
+        const accepted = controller.handleIncomingMessage(sample, frameInfo ?? { isMainFrame, sourceOrigin: new URL(url).origin });
+        if (accepted && isSequence(sample.seq))
+            seq = Math.max(seq, sample.seq);
+        return accepted;
+    }
+    function recover() {
+        const item = controller.beginRecovery();
+        if (!item || !controller.markReady(item.transitionId, item.epoch) ||
+            !controller.commitTransition(item.transitionId, item.epoch))
+            return false;
+        connect();
+        return true;
+    }
+    function interruptRecovery(tab) {
+        const item = controller.beginRecovery();
+        if (!item || !controller.switchTab(tab))
+            return false;
+        connect();
+        return !controller.markReady(item.transitionId, item.epoch) && !controller.commitTransition(item.transitionId, item.epoch);
+    }
+    return {
+        controller, clock, connect, send, setMainFrame(main) { isMainFrame = main; },
+        terminate: controller.handleWebContentTermination, recover, interruptRecovery, focus: controller.setFocus,
+    };
+}
+/** Deterministic replay. `recover` begins a provisional recovery; `ready` and `commit` promote it. */
+export function replayShellEvents(config, events) {
+    const harness = createLifecycleTestHarness(config);
+    const c = harness.controller;
+    for (const event of events) {
+        switch (event.type) {
+            case "begin":
+                c.beginTransition(event.tab, event.url);
+                break;
+            case "switch":
+                c.switchTab(event.tab);
+                break;
+            case "back":
+                c.beginBackGesture();
+                break;
+            case "ready":
+            case "commit":
+            case "cancel":
+            case "commitBack":
+            case "cancelBack": {
+                const pending = c.getState().pending;
+                const id = event.transitionId ?? pending?.transitionId ?? -1;
+                const epoch = event.epoch ?? pending?.epoch ?? "";
+                if (event.type === "ready")
+                    c.markReady(id, epoch);
+                else if (event.type === "commit")
+                    c.commitTransition(id, epoch);
+                else if (event.type === "cancel")
+                    c.cancelTransition(id, epoch);
+                else if (event.type === "commitBack")
+                    c.commitBackGesture(id, epoch);
+                else
+                    c.cancelBackGesture(id, epoch);
+                break;
+            }
+            case "draft":
+                c.saveDraft(event.tab, event.draft, event.meta);
+                break;
+            case "terminate":
+                harness.terminate();
+                break;
+            case "recover":
+                c.beginRecovery();
+                break;
+            case "connect":
+                harness.connect();
+                break;
+            case "fallback":
+                c.fallback();
+                break;
+            case "message":
+                harness.send(event.message, event.frameInfo);
+                break;
+            case "advance":
+                harness.clock.advance(event.ms);
+                break;
+            case "lifecycle":
+                c.setAppLifecycle(event.state);
+                break;
+            case "viewport":
+                c.setViewport(event.viewport);
+                break;
+            case "keyboard":
+                c.setKeyboardInset(event.inset);
+                break;
+            case "focus":
+                c.setFocus(event.id, event.start, event.end);
+                break;
+            case "deepLink":
+                c.routeDeepLink(event.url);
+                break;
+            case "popup":
+                c.handlePopup(event.url);
+                break;
+            case "sheet":
+                c.openSheet(event.id, event.detents);
+                break;
+            case "dismissSheet":
+                c.dismissSheet();
+                break;
+            case "dispose":
+                c.dispose();
+                break;
+        }
+    }
+    const finalState = c.getState();
+    return {
+        finalState, ...c.getMetrics(), activeObserverCount: c.getActiveObserverCount(), activeViewCount: c.getActiveViewCount(),
+        chromeTakeoverConfirmed: finalState.chromeTakeoverConfirmed,
     };
 }

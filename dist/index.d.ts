@@ -95,11 +95,17 @@ export type ViewportEvent = {
     keyboard: number;
     seq: number;
 };
-export type BridgeEvent<T extends string> = NavigationEvent<T> | NativeRequest | ViewportEvent;
+export type ChromeEvent = {
+    type: "chrome";
+    status: "confirmed" | "released";
+    seq: number;
+};
+export type BridgeEvent<T extends string> = NavigationEvent<T> | NativeRequest | ViewportEvent | ChromeEvent;
 export declare const STRUCTURED_CAPABILITY: {
     readonly haptic: "haptics";
     readonly sheet: "sheet";
     readonly viewport: "viewport";
+    readonly chrome: "chrome";
 };
 export type BridgeDiagnostics = {
     accepted: number;
@@ -111,6 +117,7 @@ export type BridgeDiagnostics = {
 };
 export type BatchOptions = {
     coalesceInsets?: boolean;
+    coalesceViewport?: boolean;
 };
 export type ReadNavigationEventOptions = {
     /** When supplied, rejects any event whose required capability is absent. */
@@ -239,5 +246,290 @@ export declare function createWarmTabStateStore({ maxTabs, maxEntryBytes }?: {
     clear: () => void;
     snapshot: () => WarmTabSnapshot;
     restore(snapshot: unknown): number;
+};
+export type ShellDestination = {
+    id: string;
+    path: string;
+    title?: string;
+};
+export type ShellOriginOptions = OriginValidationOptions & {
+    allowedOrigins?: readonly string[];
+};
+/** Pick the most specific route on a segment boundary; a configured root is the fallback. */
+export declare function resolveDeepLink(url: string, trustedOrigin: string, destinations: readonly ShellDestination[], options?: ShellOriginOptions): {
+    destinationId: string;
+    path: string;
+    search: string;
+    hash: string;
+    url: string;
+} | null;
+export declare function isSameDocumentNavigation(from: string | null | undefined, to: string, options?: {
+    isReload?: boolean;
+    hasActiveSession?: boolean;
+    isBackForward?: boolean;
+}): boolean;
+export type PopupIntent = {
+    action: "same-origin";
+    url: string;
+} | {
+    action: "blocked";
+    reason: "invalid-url" | "untrusted-origin";
+};
+export declare function classifyPopupIntent(url: string, trustedOrigin: string, options?: ShellOriginOptions): PopupIntent;
+/** Fail closed even if a caller supplies an untrusted start URL. */
+export declare function resolveRetryUrl(currentUrl: string | null | undefined, lastCommittedUrl: string | null | undefined, startUrl: string, trustedOrigin: string, options?: ShellOriginOptions): string | null;
+export type LifecycleClock = {
+    now(): number;
+    setTimeout(callback: () => void, ms: number): number;
+    clearTimeout(id: number): void;
+};
+export type ShellConfig = ShellOriginOptions & {
+    origin: string;
+    mode: "shared" | "per-tab";
+    destinations: readonly ShellDestination[];
+    /** Pass the trusted host's initial document identifier; never read it from an incoming message. */
+    epoch?: string;
+    clock?: LifecycleClock;
+    supportedVersions?: readonly BridgeProtocolVersion[];
+    timeoutMs?: number;
+};
+export type ShellFrameInfo = {
+    isMainFrame: boolean;
+    sourceOrigin: string;
+};
+export type ShellViewport = Omit<ViewportEvent, "type" | "seq">;
+export type ShellLifecycle = "active" | "inactive" | "background";
+export type ShellTransition = {
+    transitionId: number;
+    epoch: string;
+    tab: string;
+    url: string;
+    kind: "navigate" | "back" | "recovery";
+};
+export type ShellState = {
+    activeTab: string;
+    epoch: string;
+    url: string;
+    pending: ShellTransition | null;
+    lifecycle: ShellLifecycle;
+    terminated: boolean;
+    disposed: boolean;
+    handshake: HandshakeState;
+    version: BridgeProtocolVersion | null;
+    chromeTakeoverConfirmed: boolean;
+    viewport: ShellViewport;
+    effectiveBottom: number;
+    insets: {
+        top: number;
+        right: number;
+        bottom: number;
+        left: number;
+    };
+    sheet: {
+        id: string;
+        detents: readonly SheetDetent[];
+    } | null;
+    focus: string | null;
+    selection: [number, number] | null;
+    backDepth: number;
+};
+/**
+ * Host-side model, not an authority for WebKit frame identity. Only hand it trusted
+ * frame metadata. Attach a fresh bridge with acceptBridge() after each document commit.
+ * Times are cumulative: begin → ready is page content; ready → commit is native promotion.
+ */
+export declare function createShellLifecycleController(config: ShellConfig): {
+    getState: () => ShellState;
+    getMetrics: () => {
+        rejectedUnknownTab: number;
+        duplicateCommits: number;
+        staleEpochAccepts: number;
+        rejectedNonMainFrame: number;
+        rejectedOrigin: number;
+        rejectedStaleEpoch: number;
+        rejectedCommits: number;
+        restoredDrafts: number;
+        nativeTransitionMs: number;
+        pageContentMs: number;
+        transitionsProcessed: number;
+    };
+    getHistory: () => {
+        transitionId: number;
+        epoch: string;
+        tab: string;
+        url: string;
+        kind: "navigate" | "back" | "recovery";
+        outcome: "committed" | "cancelled";
+    }[];
+    subscribe(listener: (state: ShellState) => void): () => void;
+    getActiveObserverCount: () => number;
+    getActiveViewCount: () => number;
+    acceptBridge: (candidate: unknown) => boolean;
+    shouldHideWebControls: () => boolean;
+    fallback: () => void;
+    invalidate: () => void;
+    handleIncomingMessage: (message: unknown, frame?: ShellFrameInfo) => boolean;
+    beginTransition: (tab: string, target?: string) => ShellTransition | null;
+    markReady: (id: number, document: string) => boolean;
+    commitTransition: (id: number, document: string) => boolean;
+    cancelTransition: (id: number, document: string) => boolean;
+    switchTab: (tab: string) => boolean;
+    beginBackGesture: () => ShellTransition | null;
+    commitBackGesture: (id: number, document: string) => boolean;
+    cancelBackGesture: (id: number, document: string) => boolean;
+    handleWebContentTermination: () => void;
+    beginRecovery: () => ShellTransition | null;
+    setAppLifecycle: (state: ShellLifecycle) => boolean;
+    setViewport: ({ width, height, top, right, bottom, left, keyboard }: ShellViewport) => boolean;
+    setKeyboardInset: (keyboard: number) => boolean;
+    setFocus: (id: string | null, start?: number, end?: number) => boolean;
+    routeDeepLink: (target: string) => boolean;
+    handlePopup: (target: string) => boolean;
+    openSheet: (id: string, detents: readonly SheetDetent[]) => boolean;
+    dismissSheet: () => boolean;
+    saveDraft: (tab: string, draft: string, meta?: Omit<WarmTabState, "draft">) => boolean;
+    getDraft: (tab: string) => WarmTabState | undefined;
+    dispose: () => void;
+};
+export type ShellLifecycleController = ReturnType<typeof createShellLifecycleController>;
+export type LifecycleTestOptions = Omit<ShellConfig, "clock"> & {
+    peer?: "v2" | "v1" | "none";
+    capabilities?: readonly string[];
+    isMainFrame?: boolean;
+};
+/** A synthetic peer, never a source of trust. Explicit epoch, version and seq override the defaults. */
+export declare function createLifecycleTestHarness(options: LifecycleTestOptions): {
+    controller: {
+        getState: () => ShellState;
+        getMetrics: () => {
+            rejectedUnknownTab: number;
+            duplicateCommits: number;
+            staleEpochAccepts: number;
+            rejectedNonMainFrame: number;
+            rejectedOrigin: number;
+            rejectedStaleEpoch: number;
+            rejectedCommits: number;
+            restoredDrafts: number;
+            nativeTransitionMs: number;
+            pageContentMs: number;
+            transitionsProcessed: number;
+        };
+        getHistory: () => {
+            transitionId: number;
+            epoch: string;
+            tab: string;
+            url: string;
+            kind: "navigate" | "back" | "recovery";
+            outcome: "committed" | "cancelled";
+        }[];
+        subscribe(listener: (state: ShellState) => void): () => void;
+        getActiveObserverCount: () => number;
+        getActiveViewCount: () => number;
+        acceptBridge: (candidate: unknown) => boolean;
+        shouldHideWebControls: () => boolean;
+        fallback: () => void;
+        invalidate: () => void;
+        handleIncomingMessage: (message: unknown, frame?: ShellFrameInfo) => boolean;
+        beginTransition: (tab: string, target?: string) => ShellTransition | null;
+        markReady: (id: number, document: string) => boolean;
+        commitTransition: (id: number, document: string) => boolean;
+        cancelTransition: (id: number, document: string) => boolean;
+        switchTab: (tab: string) => boolean;
+        beginBackGesture: () => ShellTransition | null;
+        commitBackGesture: (id: number, document: string) => boolean;
+        cancelBackGesture: (id: number, document: string) => boolean;
+        handleWebContentTermination: () => void;
+        beginRecovery: () => ShellTransition | null;
+        setAppLifecycle: (state: ShellLifecycle) => boolean;
+        setViewport: ({ width, height, top, right, bottom, left, keyboard }: ShellViewport) => boolean;
+        setKeyboardInset: (keyboard: number) => boolean;
+        setFocus: (id: string | null, start?: number, end?: number) => boolean;
+        routeDeepLink: (target: string) => boolean;
+        handlePopup: (target: string) => boolean;
+        openSheet: (id: string, detents: readonly SheetDetent[]) => boolean;
+        dismissSheet: () => boolean;
+        saveDraft: (tab: string, draft: string, meta?: Omit<WarmTabState, "draft">) => boolean;
+        getDraft: (tab: string) => WarmTabState | undefined;
+        dispose: () => void;
+    };
+    clock: {
+        now: () => number;
+        setTimeout(callback: () => void, ms: number): number;
+        clearTimeout(id: number): void;
+        advance(ms: number): void;
+        pendingCount: () => number;
+    };
+    connect: () => boolean;
+    send: (message: Record<string, unknown>, frameInfo?: ShellFrameInfo) => boolean;
+    setMainFrame(main: boolean): void;
+    terminate: () => void;
+    recover: () => boolean;
+    interruptRecovery: (tab: string) => boolean;
+    focus: (id: string | null, start?: number, end?: number) => boolean;
+};
+export type ShellReplayEvent = {
+    type: "switch";
+    tab: string;
+} | {
+    type: "begin";
+    tab: string;
+    url?: string;
+} | {
+    type: "ready" | "commit" | "cancel" | "commitBack" | "cancelBack";
+    transitionId?: number;
+    epoch?: string;
+} | {
+    type: "draft";
+    tab: string;
+    draft: string;
+    meta?: Omit<WarmTabState, "draft">;
+} | {
+    type: "terminate" | "recover" | "connect" | "fallback" | "back" | "dispose" | "dismissSheet";
+} | {
+    type: "message";
+    message: Record<string, unknown>;
+    frameInfo?: ShellFrameInfo;
+} | {
+    type: "advance";
+    ms: number;
+} | {
+    type: "lifecycle";
+    state: ShellLifecycle;
+} | {
+    type: "viewport";
+    viewport: ShellViewport;
+} | {
+    type: "keyboard";
+    inset: number;
+} | {
+    type: "focus";
+    id: string | null;
+    start?: number;
+    end?: number;
+} | {
+    type: "deepLink" | "popup";
+    url: string;
+} | {
+    type: "sheet";
+    id: string;
+    detents: readonly SheetDetent[];
+};
+/** Deterministic replay. `recover` begins a provisional recovery; `ready` and `commit` promote it. */
+export declare function replayShellEvents(config: LifecycleTestOptions, events: readonly ShellReplayEvent[]): {
+    activeObserverCount: number;
+    activeViewCount: number;
+    chromeTakeoverConfirmed: boolean;
+    rejectedUnknownTab: number;
+    duplicateCommits: number;
+    staleEpochAccepts: number;
+    rejectedNonMainFrame: number;
+    rejectedOrigin: number;
+    rejectedStaleEpoch: number;
+    rejectedCommits: number;
+    restoredDrafts: number;
+    nativeTransitionMs: number;
+    pageContentMs: number;
+    transitionsProcessed: number;
+    finalState: ShellState;
 };
 export {};
