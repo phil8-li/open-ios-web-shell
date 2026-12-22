@@ -37,4 +37,44 @@ final class WebOriginTests: XCTestCase {
     XCTAssertTrue(local.trusts(URL(string: "http://localhost:80/test")))
     XCTAssertFalse(local.trusts(URL(string: "http://localhost:8080/test")))
   }
+
+  func testOriginRequiresADomainNameAndAPlainAuthority() throws {
+    for raw in [
+      "https://intranet", "https://192.168.1.1", "https://example.1org", "https://[2001:db8::1]",
+      "https://localhost",
+    ] {
+      XCTAssertNil(WebOrigin(raw, debug: true), raw)
+    }
+
+    let origin = try XCTUnwrap(WebOrigin("https://example.org", debug: false))
+    for raw in [
+      "https://example.org\\@evil.example/", "https://example.org\\.evil.example/",
+      "https://evil.example\\@example.org/", "https://example.org:/", "https://example.org:",
+      "https://example.org:0/", "//example.org/", "example.org",
+    ] {
+      // A parser may refuse some of these. Refusing and distrusting are both safe.
+      XCTAssertFalse(origin.trusts(URL(string: raw)), raw)
+    }
+    XCTAssertFalse(origin.trusts(nil))
+    XCTAssertTrue(origin.trusts(URL(string: "https://example.org/a:b@c")))
+  }
+
+  func testOriginFromSeparateParts() throws {
+    XCTAssertEqual(
+      WebOrigin(scheme: "HTTPS", host: "Example.org", port: 0),
+      WebOrigin("https://example.org", debug: false))
+    XCTAssertEqual(
+      WebOrigin(scheme: "https", host: "example.org", port: 443),
+      WebOrigin("https://example.org", debug: false))
+    XCTAssertEqual(
+      WebOrigin(scheme: "http", host: "::1", port: 8080),
+      WebOrigin("http://[::1]:8080", debug: true))
+    for (scheme, host, port) in [
+      ("", "", 0), ("about", "blank", 0), ("http", "example.org", 80),
+      ("https", "example.org", -1), ("https", "example.org", 70_000),
+      ("https", "example.org/path", 0), ("https", "user@example.org", 0),
+    ] {
+      XCTAssertNil(WebOrigin(scheme: scheme, host: host, port: port), "\(scheme) \(host) \(port)")
+    }
+  }
 }

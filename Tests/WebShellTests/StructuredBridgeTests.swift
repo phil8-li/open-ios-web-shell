@@ -174,4 +174,158 @@ final class StructuredBridgeTests: XCTestCase {
     XCTAssertEqual(first, session.beginNavigationRequest(to: "home", config: config))
     XCTAssertNotEqual(token, timer.value)
   }
+
+  func testOnlyTheTrustedMainFrameIsHeard() throws {
+    let config = try configuration()
+    let page = URL(string: "https://example.org/guide")
+    let origin = WebOrigin("https://example.org", debug: false)
+    let evil = WebOrigin("https://evil.example", debug: false)
+    var session = BridgeSession(epoch: "e")
+    let handshake: [String: Any] = [
+      "version": 2, "epoch": "e", "type": "handshake", "supportedVersions": [1, 2],
+    ]
+    let untrusted = [
+      BridgeFrameInfo(isMainFrame: false, requestURL: page, securityOrigin: origin),
+      BridgeFrameInfo(isMainFrame: true, requestURL: nil, securityOrigin: origin),
+      BridgeFrameInfo(isMainFrame: true, requestURL: page, securityOrigin: nil),
+      BridgeFrameInfo(isMainFrame: true, requestURL: page, securityOrigin: evil),
+      BridgeFrameInfo(
+        isMainFrame: true, requestURL: URL(string: "https://evil.example/"), securityOrigin: origin),
+      BridgeFrameInfo(
+        isMainFrame: true, requestURL: URL(string: "https://evil.example/"), securityOrigin: evil),
+    ]
+    let data = try JSONSerialization.data(withJSONObject: handshake)
+    for frame in untrusted {
+      XCTAssertEqual(
+        session.receiveDelivery(handshake, frame: frame, config: config), .rejected(.untrustedFrame))
+      XCTAssertEqual(
+        session.receiveJSONData(data, frame: frame, config: config), .rejected(.untrustedFrame))
+    }
+    XCTAssertEqual(session.stats().droppedUntrustedFrame, untrusted.count * 2)
+    XCTAssertFalse(session.didCompleteHandshake)
+
+    let main = BridgeFrameInfo(isMainFrame: true, requestURL: page, securityOrigin: origin)
+    XCTAssertEqual(
+      session.receiveJSONData(data, frame: main, config: config),
+      .message(.handshake(negotiatedVersion: .v2)))
+    XCTAssertEqual(session.stats().accepted, 1)
+  }
+
+  func testChromeTakeoverNeedsV2CapabilityAndHandshake() throws {
+    let config = try configuration()
+    var session = BridgeSession(capabilities: ["navigation", "chrome"], epoch: "e")
+    XCTAssertNil(session.makeChromeConfirmationPayload(status: .confirmed))
+    XCTAssertFalse(session.chromeTakeoverConfirmed)
+    _ = session.receive(version: 2, epoch: "e", type: "handshake", config: config)
+
+    let payload = try XCTUnwrap(session.makeChromeConfirmationPayload(status: .confirmed))
+    XCTAssertEqual(payload["type"] as? String, "chrome")
+    XCTAssertEqual(payload["status"] as? String, "confirmed")
+    XCTAssertEqual(payload["epoch"] as? String, "e")
+    XCTAssertEqual(payload["version"] as? Int, 2)
+    XCTAssertEqual(payload["seq"] as? Int, 1)
+    XCTAssertTrue(session.chromeTakeoverConfirmed)
+    let released = try XCTUnwrap(session.makeChromeConfirmationPayload(status: .released))
+    XCTAssertEqual(released["status"] as? String, "released")
+    XCTAssertFalse(session.chromeTakeoverConfirmed)
+
+    let resets: [(inout BridgeSession) -> Void] = [
+      { $0.invalidate() }, { $0.beginDocumentLoad(epoch: "next") }, { $0.handleHandshakeTimeout() },
+    ]
+    for reset in resets {
+      var copy = session
+      XCTAssertNotNil(copy.makeChromeConfirmationPayload(status: .confirmed))
+      reset(&copy)
+      XCTAssertFalse(copy.chromeTakeoverConfirmed)
+    }
+
+    var old = BridgeSession(capabilities: ["navigation", "chrome"], epoch: "e")
+    _ = old.receive(version: 1, epoch: "e", type: "handshake", config: config)
+    XCTAssertNil(old.makeChromeConfirmationPayload(status: .confirmed))
+    var notOffered = connected(config)
+    XCTAssertNil(notOffered.makeChromeConfirmationPayload(status: .confirmed))
+    XCTAssertFalse(old.chromeTakeoverConfirmed || notOffered.chromeTakeoverConfirmed)
+  }
+
+  func testLifecyclePayloadInBothVersions() throws {
+    let config = try configuration()
+    for version in [1, 2] {
+      var session = BridgeSession(capabilities: ["lifecycle"], epoch: "e")
+      XCTAssertNil(session.makeLifecyclePayload(state: .background))
+      _ = session.receive(version: version, epoch: "e", type: "handshake", config: config)
+      let payload = try XCTUnwrap(session.makeLifecyclePayload(state: .background))
+      XCTAssertEqual(payload["type"] as? String, "lifecycle")
+      XCTAssertEqual(payload["state"] as? String, "background")
+      XCTAssertEqual(payload["version"] as? Int, version)
+      XCTAssertEqual(payload["seq"] as? Int, version == 2 ? 1 : nil)
+    }
+    var notOffered = connected(config)
+    XCTAssertNil(notOffered.makeLifecyclePayload(state: .active))
+  }
+
+  func testASecondHandshakeCannotChangeTheVersion() throws {
+    let config = try configuration()
+    var session = connected(config)
+    for versions in [[1], [1, 2], [99]] {
+      XCTAssertEqual(
+        session.receive(
+          version: 1, epoch: "e", type: "handshake", supportedVersions: versions, config: config),
+        .rejected(.invalidPayload))
+    }
+    XCTAssertEqual(session.negotiatedVersion, .v2)
+    XCTAssertFalse(session.didFallbackToWeb)
+    XCTAssertEqual(session.stats().droppedInvalidPayload, 3)
+    session.beginDocumentLoad(epoch: "next")
+    XCTAssertEqual(
+      session.receive(version: 1, epoch: "next", type: "handshake", config: config),
+      .accepted(.handshake(negotiatedVersion: .v1)))
+  }
+
+  func testIntegersAndIdentifiersUseJavaScriptLimits() throws {
+    let config = try configuration()
+    var session = connected(config)
+    let largest = 9_007_199_254_740_991
+    func action(_ seq: String, id: String = "x") -> Data {
+      Data(
+        "{\"version\":2,\"epoch\":\"e\",\"type\":\"action\",\"revision\":0,\"id\":\"\(id)\",\"seq\":\(seq)}"
+          .utf8)
+    }
+    // Reading these through Double would round the first one down to an accepted value.
+    for seq in ["9007199254740992", "9007199254740993", "18446744073709551615", "1e300", "-1"] {
+      XCTAssertEqual(
+        session.receiveJSONData(action(seq), config: config), .rejected(.invalidPayload), seq)
+    }
+    let long = String(repeating: "\u{1F9ED}", count: 129)
+    XCTAssertEqual(
+      session.receiveJSONData(action("1", id: long), config: config), .rejected(.invalidPayload))
+    XCTAssertNil(session.lastSequence)
+    XCTAssertEqual(session.stats().droppedInvalidPayload, 6)
+    let allowed = String(repeating: "\u{1F9ED}", count: 128)
+    XCTAssertEqual(
+      session.receiveJSONData(action("1", id: allowed), config: config),
+      .message(.action(revision: 0, id: allowed, seq: 1)))
+    XCTAssertEqual(
+      session.receiveJSONData(action("\(largest)"), config: config),
+      .message(.action(revision: 0, id: "x", seq: largest)))
+  }
+
+  func testNewOptionsHaveSafeDefaults() {
+    var options = ShellOptions(handshakeTimeout: 2)
+    XCTAssertNil(options.navigationAckTimeout)
+    XCTAssertNil(options.maxActiveWebViews)
+    XCTAssertFalse(options.allowSameOriginPopupsInPlace)
+    XCTAssertEqual(options.ackTimeoutNanoseconds, 2_000_000_000)
+    for (seconds, expected) in [
+      (0.5, 500_000_000), (0, 0), (-1, 0), (.nan, 0), (.infinity, 0), (1e9, 3_600_000_000_000),
+    ] as [(Double, UInt64)] {
+      options.navigationAckTimeout = seconds
+      XCTAssertEqual(options.ackTimeoutNanoseconds, expected)
+    }
+    let host = Host()
+    let configured = ShellOptions(
+      bridgeProvider: host, hapticProvider: host, sheetProvider: host, maxActiveWebViews: 2,
+      allowSameOriginPopupsInPlace: true)
+    XCTAssertEqual(configured.enabledCapabilities, host.capabilities)
+    XCTAssertEqual(configured.maxActiveWebViews, 2)
+  }
 }

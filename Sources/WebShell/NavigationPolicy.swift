@@ -109,22 +109,105 @@ public enum NavigationPolicy: Sendable {
   /// Returns `true` only for a genuine same-document fragment change on an active session.
   /// Reloads, retries, invalidated sessions, or navigations to the exact same URL+fragment
   /// return `false` so a fresh document epoch and bootstrap script are installed.
+  /// A link to a URL without a fragment loads a new document, but going back from
+  /// `/guide#s2` to `/guide` does not; pass `isBackForward` for history navigation.
   public static func isSameDocumentNavigation(
     from current: URL?,
     to target: URL,
     isReload: Bool = false,
-    hasActiveSession: Bool = true
+    hasActiveSession: Bool = true,
+    isBackForward: Bool = false
   ) -> Bool {
     guard !isReload, hasActiveSession, let current,
-      var currentParts = URLComponents(url: current, resolvingAgainstBaseURL: true),
-      var targetParts = URLComponents(url: target, resolvingAgainstBaseURL: true)
+      let currentKey = DocumentKey(current), let targetKey = DocumentKey(target),
+      currentKey == targetKey
     else { return false }
-    guard let targetFragment = targetParts.fragment else { return false }
-    let currentFragment = currentParts.fragment
-    currentParts.fragment = nil
-    targetParts.fragment = nil
-    guard currentParts.url == targetParts.url else { return false }
-    return currentFragment != targetFragment
+    guard target.fragment != nil || isBackForward else { return false }
+    return current.fragment != target.fragment
+  }
+
+  /// A URL without its fragment, with scheme, host and default port normalized.
+  private struct DocumentKey: Equatable {
+    let scheme: String
+    let host: String
+    let port: Int?
+    let user: String?
+    let password: String?
+    let path: String
+    let query: String?
+
+    init?(_ url: URL) {
+      guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+        let scheme = parts.scheme?.lowercased()
+      else { return nil }
+      self.scheme = scheme
+      host = parts.host?.lowercased() ?? ""
+      port = parts.port ?? (scheme == "https" ? 443 : scheme == "http" ? 80 : nil)
+      user = parts.percentEncodedUser
+      password = parts.percentEncodedPassword
+      path = parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath
+      query = parts.percentEncodedQuery
+    }
+  }
+
+  public enum PopupDecision: Equatable, Sendable {
+    case loadInPlace(URL)
+    case externalToHost(URL)
+    case cancel(Reason)
+  }
+
+  /// Decides what to do with a request for a new window. The shell never creates one.
+  /// Only untrusted HTTPS URLs without credentials are offered to the host.
+  public static func popup(
+    url: URL?,
+    config: ShellConfig,
+    allowSameOriginInPlace: Bool
+  ) -> PopupDecision {
+    guard let url, !url.absoluteString.isEmpty else { return .cancel(.missingURL) }
+    if config.permits(url) {
+      return allowSameOriginInPlace ? .loadInPlace(url) : .cancel(.missingTargetFrame)
+    }
+    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+      parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil,
+      let host = parts.host, let origin = WebOrigin(scheme: "https", host: host, port: parts.port ?? 0),
+      origin.trusts(url)
+    else { return .cancel(.untrustedOrigin) }
+    return .externalToHost(url)
+  }
+
+  /// Picks the destination whose path is the longest whole-segment prefix of a trusted URL.
+  /// A `/` destination matches every path. Returns `nil` for an untrusted or unmatched URL,
+  /// and for a path that servers and browsers may read differently, such as `/a/../b`.
+  public static func deepLinkDestination(for url: URL, config: ShellConfig) -> Destination? {
+    guard config.permits(url), hasUnambiguousPath(url) else { return nil }
+    let path = documentPath(url)
+    var best: (destination: Destination, length: Int)?
+    for destination in config.destinations {
+      var prefix = documentPath(config.startURL(for: destination))
+      while prefix.hasSuffix("/") { prefix.removeLast() }
+      guard path == prefix || path.hasPrefix(prefix + "/") else { continue }
+      let length = prefix.utf8.count
+      if length > (best?.length ?? -1) { best = (destination, length) }
+    }
+    return best?.destination
+  }
+
+  private static func hasUnambiguousPath(_ url: URL) -> Bool {
+    guard let path = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedPath,
+      let decoded = path.removingPercentEncoding
+    else { return false }
+    let lowercased = path.lowercased()
+    if path.contains("//") || lowercased.contains("%2f") || lowercased.contains("%5c") {
+      return false
+    }
+    return decoded.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value != 0x7F }
+      && !decoded.split(separator: "/").contains { $0 == "." || $0 == ".." }
+  }
+
+  static func documentPath(_ url: URL) -> String {
+    let path = URLComponents(url: url.standardized, resolvingAgainstBaseURL: true)?
+      .percentEncodedPath ?? ""
+    return path.hasPrefix("/") ? path : "/" + path
   }
 
   /// Selects the URL Retry should reload: current permitted URL, then last committed permitted URL,

@@ -8,70 +8,648 @@
     makeWebShell(config, options: ShellOptions())
   }
 
+  /// Returns a `WebShellController`. Cast to it for deep links, drafts and explicit teardown.
   @MainActor
   public func makeWebShell(_ config: ShellConfig, options: ShellOptions) -> UITabBarController {
-    let storage = WKWebsiteDataStore.nonPersistent()
-    let hostCount = options.sharedWebView ? 1 : config.destinations.count
-    let hosts = (0..<hostCount).map { _ in
-      WebViewHost(config: config, storage: storage, options: options)
-    }
-    let shell = ShellController(hosts: hosts)
-    if let theme = options.themeProvider?.currentTheme() {
-      shell.overrideUserInterfaceStyle = theme.colorScheme.uiInterfaceStyle
-      if let accentHex = theme.accentHex, let accent = UIColor(webshellHex: accentHex) {
-        shell.tabBar.tintColor = accent
-      }
-    }
-    shell.viewControllers = config.destinations.enumerated().map { index, tab in
-      let host = hosts[options.sharedWebView ? 0 : index]
-      let page = WebPage(
-        config: config,
-        destination: tab,
-        host: host,
-        options: options,
-        isSharedWebView: options.sharedWebView
-      )
-      page.title = tab.title
-      let nav = UINavigationController(rootViewController: page)
-      nav.tabBarItem = UITabBarItem(
-        title: tab.title,
-        image: UIImage(systemName: "globe"),
-        tag: index
-      )
-      return nav
-    }
-    return shell
+    WebShellController(config: config, options: options)
   }
 
-  /// The shell owns the hosts, not individual pages (one host can serve many pages).
   @MainActor
-  private final class ShellController: UITabBarController {
-    private nonisolated let hosts: [WebViewHost]
+  public final class WebShellController: UITabBarController {
+    private nonisolated let runtime: ShellRuntime
 
-    init(hosts: [WebViewHost]) {
-      self.hosts = hosts
+    init(config: ShellConfig, options: ShellOptions) {
+      let runtime = ShellRuntime(config: config, options: options)
+      self.runtime = runtime
       super.init(nibName: nil, bundle: nil)
+      runtime.controller = self
+      if let theme = options.themeProvider?.currentTheme() {
+        overrideUserInterfaceStyle = theme.colorScheme.uiInterfaceStyle
+        if let accentHex = theme.accentHex, let accent = UIColor(webshellHex: accentHex) {
+          tabBar.tintColor = accent
+        }
+      }
+      viewControllers = config.destinations.enumerated().map { index, tab in
+        let page = WebPage(runtime: runtime, destination: tab)
+        page.title = tab.title
+        let nav = UINavigationController(rootViewController: page)
+        nav.tabBarItem = UITabBarItem(
+          title: tab.title,
+          image: UIImage(systemName: "globe"),
+          tag: index
+        )
+        return nav
+      }
     }
 
-    required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
+    public required init?(coder: NSCoder) { fatalError("Use programmatic initialization") }
 
     deinit {
-      // Swift 6 deinitializers are nonisolated. Capture only Sendable, main-actor hosts.
-      Task { @MainActor [hosts] in
-        for host in hosts { host.teardown() }
+      // Swift 6 deinitializers are nonisolated. Capture only the Sendable, main-actor runtime.
+      Task { @MainActor [runtime] in runtime.teardown() }
+    }
+
+    /// Selects the matching tab and opens a trusted URL there. Returns `false`, changing
+    /// nothing, if the URL is untrusted, matches no destination or the host refuses it.
+    @discardableResult
+    public func openDeepLink(_ url: URL) -> Bool { runtime.openDeepLink(url) }
+
+    /// Stops every load and timer and releases web views and observers. The shell stays blank
+    /// afterwards. Calling it again does nothing.
+    public func teardown() { runtime.teardown() }
+
+    public var activeObserverCount: Int { runtime.activeObserverCount }
+    public var activeViewCount: Int { runtime.activeViewCount }
+    public var chromeTakeoverConfirmed: Bool { runtime.coordinator.chromeTakeoverConfirmed }
+
+    /// Keeps a draft in memory across web process restarts. Returns `false` if the
+    /// destination is unknown or the text is over 64 KiB.
+    @discardableResult
+    public func saveDraft(_ text: String, for destinationID: String) -> Bool {
+      runtime.coordinator.saveDraft(text, for: destinationID)
+    }
+
+    public func draft(for destinationID: String) -> String? {
+      runtime.coordinator.drafts.draft(for: destinationID)
+    }
+
+    public func clearDraft(for destinationID: String) {
+      runtime.coordinator.clearDraft(for: destinationID)
+    }
+
+    public override func didReceiveMemoryWarning() {
+      super.didReceiveMemoryWarning()
+      runtime.evictCleanInactive(keeping: 1)
+    }
+  }
+
+  /// Owns the coordinator, web views and observers, and carries out the coordinator's answers.
+  @MainActor
+  private final class ShellRuntime {
+    let config: ShellConfig
+    let options: ShellOptions
+    let storage = WKWebsiteDataStore.nonPersistent()
+    var coordinator: ShellCoordinator
+    weak var controller: WebShellController?
+    private var hosts: [String: WebViewHost] = [:]
+    private let observers = ObserverBag()
+    /// Recovery that backgrounding interrupted, to restart when the app is active again.
+    private var recoveryToResume: String?
+    /// Last reported keyboard frame in screen coordinates. Kept here because the keyboard can
+    /// close while its tab is hidden.
+    private var keyboardFrame: CGRect?
+
+    init(config: ShellConfig, options: ShellOptions) {
+      self.config = config
+      self.options = options
+      coordinator = ShellCoordinator(
+        config: config,
+        mode: options.sharedWebView ? .sharedWebView : .perTab,
+        supportedVersions: options.bridgeProvider?.supportedVersions
+          ?? BridgeProtocol.supportedVersions,
+        capabilities: options.enabledCapabilities
+      )
+      installObservers()
+    }
+
+    /// `nil` when the host supplied no bridge or an unusable handler name.
+    var handlerName: String? {
+      guard let name = options.bridgeProvider?.handlerName, !name.isEmpty else { return nil }
+      return name
+    }
+
+    var activeObserverCount: Int { observers.count }
+    var activeViewCount: Int { hosts.count }
+
+    private var activeHost: WebViewHost? {
+      hosts[coordinator.slotKey(for: coordinator.activeDestinationID)]
+    }
+
+    private func installObservers() {
+      observers.addKeyboard(UIResponder.keyboardWillChangeFrameNotification) { [weak self] frame in
+        self?.keyboardChanged(to: frame)
+      }
+      observers.addKeyboard(UIResponder.keyboardWillHideNotification) { [weak self] _ in
+        self?.keyboardChanged(to: nil)
+      }
+      observers.add(UIResponder.keyboardWillShowNotification) { [weak self] in
+        self?.keyboardWillShow()
+      }
+      observers.add(UIApplication.didBecomeActiveNotification) { [weak self] in
+        self?.lifecycleChanged(to: .active)
+      }
+      observers.add(UIApplication.willResignActiveNotification) { [weak self] in
+        self?.lifecycleChanged(to: .inactive)
+      }
+      observers.add(UIApplication.didEnterBackgroundNotification) { [weak self] in
+        self?.lifecycleChanged(to: .background)
+      }
+      observers.add(UIApplication.willEnterForegroundNotification) { [weak self] in
+        self?.lifecycleChanged(to: .inactive)
+      }
+      coordinator.setActiveObserverCount(observers.count)
+    }
+
+    func teardown() {
+      guard !coordinator.isTornDown else { return }
+      observers.removeAll()
+      for host in hosts.values { host.teardown() }
+      hosts.removeAll()
+      recoveryToResume = nil
+      coordinator.teardown()
+    }
+
+    // MARK: Web views
+
+    private func host(for destinationID: String) -> WebViewHost {
+      let key = coordinator.slotKey(for: destinationID)
+      if let existing = hosts[key] { return existing }
+      let created = WebViewHost(
+        runtime: self,
+        fixedDestinationID: options.sharedWebView ? nil : destinationID,
+        handlerName: handlerName
+      )
+      hosts[key] = created
+      observers.observeCanGoBack(of: created.web, key: key) { [weak created] in
+        created?.page?.updateBackButton()
+      }
+      coordinator.noteViewCreated(for: destinationID)
+      coordinator.setActiveObserverCount(observers.count)
+      return created
+    }
+
+    func evictCleanInactive(keeping limit: Int) {
+      for id in coordinator.evictCleanInactive(keeping: limit) {
+        let key = coordinator.slotKey(for: id)
+        observers.stopObservingCanGoBack(key: key)
+        hosts.removeValue(forKey: key)?.teardown()
+      }
+      coordinator.setActiveObserverCount(observers.count)
+    }
+
+    private func stopLoading(_ destinationID: String) {
+      hosts[coordinator.slotKey(for: destinationID)]?.stopLoading()
+    }
+
+    // MARK: Tabs
+
+    func pageWillAppear(_ page: WebPage) {
+      guard !coordinator.isTornDown else { return }
+      noteActiveURL()
+      let id = page.destination.id
+      guard let selection = coordinator.selectDestination(id) else { return }
+      page.attach(host(for: id))
+      carryOut(selection)
+      page.updateBackButton()
+      if let limit = options.maxActiveWebViews { evictCleanInactive(keeping: limit) }
+    }
+
+    private func carryOut(_ selection: ShellSelection) {
+      for id in selection.interrupted { stopLoading(id) }
+      let id = selection.destinationID
+      let host = self.host(for: id)
+      switch selection.action {
+      case .stay:
+        host.page?.showRetry()
+      case .show:
+        host.page?.showWeb()
+      case .load(let url, let kind):
+        load(url, kind: kind, for: id)
+      case .postNavigate(let request):
+        guard let payload = coordinator.navigatePayload(for: request) else { return }
+        host.page?.showWeb()
+        host.dispatch(payload)
+        host.scheduleAckTimeout(for: request, nanoseconds: options.ackTimeoutNanoseconds)
+      }
+    }
+
+    private func showActiveTab() {
+      let id = coordinator.activeDestinationID
+      guard let controller, let index = config.destinations.firstIndex(where: { $0.id == id }),
+        controller.selectedIndex != index
+      else { return }
+      controller.selectedIndex = index
+    }
+
+    private func noteActiveURL() {
+      coordinator.noteCurrentURL(activeHost?.web.url, for: coordinator.activeDestinationID)
+    }
+
+    func openDeepLink(_ url: URL) -> Bool {
+      guard !coordinator.isTornDown,
+        let destination = NavigationPolicy.deepLinkDestination(for: url, config: config)
+      else { return false }
+      let id = destination.id
+      let decision = NavigationPolicy.action(
+        url: url, targetFrameIsNil: false, isMainFrame: true, destinationID: id,
+        config: config, provider: options.navigationProvider)
+      guard decision.isAllowed else { return false }
+      noteActiveURL()
+      let host = self.host(for: id)
+      let epoch = makeEpoch(for: id)
+      tick()
+      guard let link = coordinator.openDeepLink(url, epoch: epoch, currentURL: host.web.url)
+      else { return false }
+      for interrupted in link.interrupted { stopLoading(interrupted) }
+      host.cancelAck()
+      if let transition = link.transition {
+        start(transition, on: host)
+      } else {
+        host.page?.showWeb()
+        host.web.load(URLRequest(url: url))
+      }
+      // The load has begun, so the page appearing now does not begin another.
+      showActiveTab()
+      return true
+    }
+
+    func goBack(from page: WebPage) {
+      guard page.destination.id == coordinator.activeDestinationID, let host = activeHost,
+        let gesture = coordinator.beginBackGesture(canGoBack: host.web.canGoBack),
+        coordinator.commitBackGesture(id: gesture.id)
+      else { return }
+      host.goBack(gestureID: gesture.id)
+    }
+
+    /// WebKit did not start a load for this gesture, so allow the next one.
+    func settleBack(_ gestureID: UInt64) { coordinator.settleBack(id: gestureID) }
+
+    func openPopup(_ request: URLRequest, from host: WebViewHost) {
+      let id = host.destinationID
+      guard coordinator.canCauseVisibleEffects(id) else { return }
+      let decision = NavigationPolicy.popup(
+        url: request.url, config: config,
+        allowSameOriginInPlace: options.allowSameOriginPopupsInPlace)
+      switch decision {
+      case .loadInPlace(let url):
+        // Loading only the URL would silently drop a form's body.
+        guard (request.httpMethod ?? "GET").uppercased() == "GET" else { return }
+        if NavigationPolicy.isSameDocumentNavigation(from: host.web.url, to: url) {
+          host.web.load(URLRequest(url: url))
+        } else {
+          load(url, kind: .link, for: id)
+        }
+      case .externalToHost(let url):
+        options.navigationProvider?.didRequestExternalURL(url, destinationID: id)
+      case .cancel:
+        break
+      }
+    }
+
+    // MARK: Loads
+
+    private func tick() {
+      coordinator.setClock(nanoseconds: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    /// Uses the host's epoch unless it is empty or already in use for this web view.
+    private func makeEpoch(for destinationID: String) -> String {
+      let epoch = options.bridgeProvider?.makeEpoch() ?? ""
+      if epoch.isEmpty || epoch == coordinator.session(for: destinationID)?.epoch
+        || epoch == coordinator.provisionalTransition(for: destinationID)?.epoch
+      {
+        return UUID().uuidString
+      }
+      return epoch
+    }
+
+    private func load(_ url: URL, kind: ShellTransitionKind, for destinationID: String) {
+      guard let transition = begin(url, kind: kind, for: destinationID) else { return }
+      start(transition, on: host(for: destinationID))
+    }
+
+    private func begin(
+      _ url: URL, kind: ShellTransitionKind, for destinationID: String
+    ) -> ShellTransition? {
+      let epoch = makeEpoch(for: destinationID)
+      tick()
+      return coordinator.begin(destinationID: destinationID, url: url, kind: kind, epoch: epoch)
+    }
+
+    private func start(_ transition: ShellTransition, on host: WebViewHost) {
+      host.cancelAck()
+      host.page?.showWeb()
+      host.stage(coordinator.handshake(for: transition))
+      if !host.load(transition) { cancel(transition, on: host) }
+    }
+
+    func recover(_ destinationID: String) {
+      let epoch = makeEpoch(for: destinationID)
+      tick()
+      guard let transition = coordinator.beginRecovery(for: destinationID, epoch: epoch)
+      else { return }
+      start(transition, on: host(for: destinationID))
+    }
+
+    func isCurrent(_ transition: ShellTransition) -> Bool {
+      coordinator.provisionalTransition(for: transition.destinationID) == transition
+    }
+
+    /// WebKit started a main-frame load the shell did not ask for, such as a link or a swipe.
+    func beginPageLoad(
+      _ url: URL?, kind: ShellTransitionKind, on host: WebViewHost
+    ) -> ShellTransition? {
+      guard let url, let transition = begin(url, kind: kind, for: host.destinationID)
+      else { return nil }
+      host.stage(coordinator.handshake(for: transition))
+      return transition
+    }
+
+    func markReady(_ transition: ShellTransition) {
+      tick()
+      _ = coordinator.markReady(transitionID: transition.id, epoch: transition.epoch)
+    }
+
+    func didCommit(_ transition: ShellTransition?, on host: WebViewHost) {
+      tick()
+      var outcome = ShellCallbackOutcome.stale
+      if let transition {
+        // Pages restored from memory commit without a response, so they are not ready yet.
+        outcome = coordinator.commit(
+          transitionID: transition.id, epoch: transition.epoch, url: host.web.url)
+        if outcome == .notReady {
+          markReady(transition)
+          outcome = coordinator.commit(
+            transitionID: transition.id, epoch: transition.epoch, url: host.web.url)
+        }
+      }
+      host.cancelTimers()
+      guard outcome == .applied else {
+        replacedByUnknownDocument(on: host, isTrusted: outcome != .untrusted)
+        return
+      }
+
+      let id = host.destinationID
+      host.keepStagedHandshake()
+      host.page?.showWeb()
+      if let url = coordinator.lastCommittedURL(for: id) {
+        options.navigationProvider?.didCommitNavigation(
+          NavigationContext(destinationID: id, url: url, isMainFrame: true))
+      }
+      // Going back in a shared web view can return to a page that belongs to another tab.
+      if id != transition?.destinationID { showActiveTab() }
+      host.page?.updateBackButton()
+      if handlerName != nil, let session = coordinator.session(for: id), session.isActive {
+        host.scheduleHandshakeTimeout(
+          epoch: session.epoch, nanoseconds: options.handshakeTimeoutNanoseconds)
+      }
+    }
+
+    /// WebKit committed a load that was already replaced or cancelled. Its page must not use
+    /// the previous page's session, so end that and load the tab again unless a load is running.
+    private func replacedByUnknownDocument(on host: WebViewHost, isTrusted: Bool) {
+      let id = host.destinationID
+      let isLoading = coordinator.provisionalTransition(for: id) != nil
+      coordinator.invalidateDocument(for: id)
+      guard !isLoading else { return }
+      host.loseDocument()
+      host.page?.showRetry()
+      if isTrusted, id == coordinator.activeDestinationID { recover(id) }
+    }
+
+    func cancel(_ transition: ShellTransition, on host: WebViewHost) {
+      guard coordinator.cancel(transitionID: transition.id, epoch: transition.epoch) == .applied
+      else { return }
+      host.restoreCommittedHandshake()
+      // The previous page is still there. Only a tab left without its own page needs Retry.
+      let id = transition.destinationID
+      if id == coordinator.activeDestinationID, !coordinator.isDocumentCurrent(for: id) {
+        coordinator.invalidateDocument(for: id)
+        host.loseDocument()
+        host.page?.showRetry()
+      }
+      host.page?.updateBackButton()
+    }
+
+    func fail(_ transition: ShellTransition, on host: WebViewHost) {
+      guard coordinator.fail(transitionID: transition.id, epoch: transition.epoch) == .applied
+      else { return }
+      host.loseDocument()
+      host.page?.showRetry()
+    }
+
+    func documentFailed(on host: WebViewHost) {
+      guard coordinator.provisionalTransition(for: host.destinationID) == nil else { return }
+      coordinator.invalidateDocument(for: host.destinationID)
+      host.loseDocument()
+      host.page?.showRetry()
+    }
+
+    func contentProcessTerminated(on host: WebViewHost) {
+      let id = host.destinationID
+      coordinator.noteCurrentURL(host.web.url, for: id)
+      coordinator.handleWebContentProcessTerminated(for: id)
+      host.loseDocument()
+      host.page?.showRetry()
+    }
+
+    // MARK: Bridge
+
+    func handshakeTimedOut(on host: WebViewHost, epoch: String) {
+      let id = host.destinationID
+      guard coordinator.handleHandshakeTimeout(for: id, epoch: epoch) else { return }
+      options.bridgeProvider?.didFallbackToWeb(destinationID: id, epoch: epoch)
+    }
+
+    func ackTimedOut(_ request: PendingNavigationRequest) {
+      guard coordinator.handleNavigationAckTimeout(for: request),
+        let destination = config.destination(id: request.tab)
+      else { return }
+      load(config.startURL(for: destination), kind: .tabSwitch, for: request.tab)
+    }
+
+    func receive(_ message: WKScriptMessage, on host: WebViewHost) {
+      guard let provider = options.bridgeProvider, message.name == handlerName,
+        let body = message.body as? [String: Any]
+      else { return }
+      let origin = message.frameInfo.securityOrigin
+      let frame = BridgeFrameInfo(
+        isMainFrame: message.frameInfo.isMainFrame,
+        requestURL: message.frameInfo.request.url,
+        securityOrigin: WebOrigin(scheme: origin.protocol, host: origin.host, port: origin.port)
+      )
+      let id = host.destinationID
+      let previousURL = host.web.url
+      let previousID = coordinator.activeDestinationID
+      let result = coordinator.receive(body, frame: frame, from: id)
+      guard case .accepted(let delivery, let selection) = result else { return }
+
+      let validated: ValidatedBridgeMessage
+      switch delivery {
+      case .rejected:
+        return
+      case .haptic(let style, _):
+        guard host.page?.viewIfLoaded?.window != nil else { return }
+        options.hapticProvider?.requestHaptic(style, destinationID: id)
+        return
+      case .sheet(let sheetID, let detents, _):
+        guard host.page?.viewIfLoaded?.window != nil else { return }
+        options.sheetProvider?.requestSheet(id: sheetID, detents: detents, destinationID: id)
+        return
+      case .message(let message):
+        validated = message
+      }
+
+      provider.didReceiveValidatedMessage(validated)
+      // The host may have opened another page or torn the shell down in that callback.
+      guard !coordinator.isTornDown else { return }
+      switch validated {
+      case .handshake:
+        host.cancelHandshake()
+        publishGeometry(on: host)
+        updateChrome(on: host)
+      case .navigate:
+        if let selection, selection.destinationID == coordinator.activeDestinationID {
+          if !options.sharedWebView { coordinator.noteCurrentURL(previousURL, for: previousID) }
+          carryOut(selection)
+          showActiveTab()
+        }
+      case .navigated(let tab, _):
+        host.cancelAck()
+        updateChrome(on: host)
+        options.navigationProvider?.didAcknowledgeNavigation(
+          destinationID: tab, epoch: coordinator.session(for: tab)?.epoch ?? "")
+      case .menu, .action:
+        break
+      }
+    }
+
+    /// Sends the size, safe area and keyboard overlap if any of them changed.
+    func publishGeometry(on host: WebViewHost) {
+      guard let page = host.page, let view = page.viewIfLoaded, let window = view.window
+      else { return }
+      var overlap = 0.0
+      if let keyboardFrame {
+        let local = host.web.convert(keyboardFrame, from: window.screen.coordinateSpace)
+        overlap = ShellRect(host.web.bounds).keyboardOverlap(ShellRect(local))
+      }
+      let inset = view.safeAreaInsets
+      let viewport = ShellViewport(
+        width: Double(view.bounds.width), height: Double(view.bounds.height),
+        safeArea: BridgeInsets(
+          top: Double(inset.top), right: Double(inset.right),
+          bottom: Double(inset.bottom), left: Double(inset.left)),
+        keyboard: overlap)
+      if let payload = coordinator.viewportPayload(for: page.destination.id, viewport: viewport) {
+        host.dispatch(payload)
+      }
+      if let payload = coordinator.insetsPayload(for: page.destination.id, bottom: overlap) {
+        host.dispatch(payload)
+      }
+    }
+
+    /// Confirms the takeover only while the native tab bar and Back button are on screen.
+    func updateChrome(on host: WebViewHost) {
+      guard let controller, let page = host.page, page.viewIfLoaded?.window != nil else { return }
+      let isShown = !controller.tabBar.isHidden
+        && page.navigationController?.isNavigationBarHidden == false
+      let payload = coordinator.chromePayload(
+        for: page.destination.id, status: isShown ? .confirmed : .released)
+      if let payload { host.dispatch(payload) }
+    }
+
+    // MARK: Device events
+
+    func pageDidLayout(_ page: WebPage) {
+      guard let host = activeHost, host.page === page else { return }
+      publishGeometry(on: host)
+      updateChrome(on: host)
+    }
+
+    /// A hardware keyboard may cover nothing, so this is separate from the overlap.
+    private func keyboardWillShow() {
+      guard activeHost?.page?.viewIfLoaded?.window != nil else { return }
+      coordinator.setEditing(true, for: coordinator.activeDestinationID)
+    }
+
+    private func keyboardChanged(to frame: CGRect?) {
+      keyboardFrame = frame
+      if frame == nil { coordinator.setEditing(false, for: coordinator.activeDestinationID) }
+      if let host = activeHost { publishGeometry(on: host) }
+    }
+
+    private func lifecycleChanged(to state: ShellLifecycleState) {
+      guard state != coordinator.lifecycleState else { return }
+      let active = coordinator.activeDestinationID
+      for id in coordinator.setLifecycle(state) {
+        stopLoading(id)
+        if id == active { recoveryToResume = id }
+      }
+      for destination in config.destinations
+      where !options.sharedWebView || destination.id == active {
+        guard let host = hosts[coordinator.slotKey(for: destination.id)],
+          let payload = coordinator.lifecyclePayload(for: destination.id)
+        else { continue }
+        host.dispatch(payload)
+      }
+      guard state == .active else { return }
+      if let id = recoveryToResume {
+        recoveryToResume = nil
+        if id == active { recover(id) }
+      }
+      if let host = activeHost {
+        publishGeometry(on: host)
+        updateChrome(on: host)
       }
     }
   }
 
-  private struct Viewport: Equatable {
-    let size: CGSize
-    let safeArea: BridgeInsets
-    let keyboard: Double
+  /// Every observer the shell installs, so one call removes them all.
+  @MainActor
+  private final class ObserverBag {
+    private var tokens: [any NSObjectProtocol] = []
+    private var backObservations: [String: NSKeyValueObservation] = [:]
+
+    var count: Int { tokens.count + backObservations.count }
+
+    func add(_ name: Notification.Name, handler: @escaping @MainActor @Sendable () -> Void) {
+      let token = NotificationCenter.default.addObserver(
+        forName: name, object: nil, queue: .main
+      ) { _ in
+        MainActor.assumeIsolated { handler() }
+      }
+      tokens.append(token)
+    }
+
+    func addKeyboard(
+      _ name: Notification.Name, handler: @escaping @MainActor @Sendable (CGRect?) -> Void
+    ) {
+      // Read the main-actor constant here. The notification itself is not Sendable, so only
+      // the frame crosses into the isolated closure.
+      let frameKey = UIResponder.keyboardFrameEndUserInfoKey
+      let token = NotificationCenter.default.addObserver(
+        forName: name, object: nil, queue: .main
+      ) { notification in
+        let frame = (notification.userInfo?[frameKey] as? NSValue)?.cgRectValue
+        MainActor.assumeIsolated { handler(frame) }
+      }
+      tokens.append(token)
+    }
+
+    /// WebKit changes `canGoBack` on the main thread.
+    func observeCanGoBack(
+      of web: WKWebView, key: String, handler: @escaping @MainActor @Sendable () -> Void
+    ) {
+      backObservations[key] = web.observe(\.canGoBack, options: [.new]) { _, _ in
+        MainActor.assumeIsolated { handler() }
+      }
+    }
+
+    func stopObservingCanGoBack(key: String) {
+      backObservations.removeValue(forKey: key)?.invalidate()
+    }
+
+    func removeAll() {
+      for token in tokens { NotificationCenter.default.removeObserver(token) }
+      tokens.removeAll()
+      for observation in backObservations.values { observation.invalidate() }
+      backObservations.removeAll()
+    }
   }
 
   @MainActor
   private final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler {
-    weak var target: WebPage?
+    weak var target: WebViewHost?
 
     override init() {
       super.init()
@@ -81,45 +659,191 @@
       _ userContentController: WKUserContentController,
       didReceive message: WKScriptMessage
     ) {
-      target?.userContentController(userContentController, didReceive: message)
+      target?.receive(message)
     }
   }
 
-  @MainActor
-  private final class WebViewHost {
-    let web: WKWebView
-    let proxy: WeakScriptMessageProxy
-    private var handlerName: String?
-    var session: BridgeSession
-    var lastViewport: Viewport?
-    var keyboardHeight: Double = 0
-    private(set) var handshakeGeneration = TimeoutGeneration()
-    private(set) var ackGeneration = TimeoutGeneration()
-    var lastCommittedURL: URL?
-    var handshakeTask: Task<Void, Never>?
-    var navigationAckTask: Task<Void, Never>?
-    var activeTabID: String?
-    var preparedNavigationURL: URL?
+  /// Answers a JavaScript dialog exactly once, even if UIKit drops the alert unanswered.
+  /// WebKit raises an exception if a dialog's completion handler is never called.
+  private final class DialogGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
 
-    init(config: ShellConfig, storage: WKWebsiteDataStore, options: ShellOptions) {
-      let settings = WKWebViewConfiguration()
-      settings.websiteDataStore = storage
-      let proxy = WeakScriptMessageProxy()
-      if let provider = options.bridgeProvider {
-        self.session = BridgeSession(
-          supportedVersions: provider.supportedVersions,
-          capabilities: options.enabledCapabilities
-        )
-        let name = provider.handlerName
-        handlerName = name
-        settings.userContentController.add(proxy, name: name)
-      } else {
-        self.session = BridgeSession()
-      }
-      self.proxy = proxy
-      self.web = WKWebView(frame: .zero, configuration: settings)
-      _ = config
+    init(_ continuation: CheckedContinuation<Bool, Never>) {
+      self.continuation = continuation
     }
+
+    func finish(_ answer: Bool) {
+      lock.lock()
+      let pending = continuation
+      continuation = nil
+      lock.unlock()
+      pending?.resume(returning: answer)
+    }
+
+    deinit { finish(false) }
+  }
+
+  /// One web view and its WebKit callbacks. It reports what happened; the runtime decides.
+  @MainActor
+  private final class WebViewHost: NSObject, WKNavigationDelegate, WKUIDelegate {
+    private struct TrackedLoad {
+      let navigation: WKNavigation
+      let transition: ShellTransition
+      /// WebKit has asked for permission to load it, so any other start is newer than this.
+      var hasReachedPage = false
+    }
+
+    let web: WKWebView
+    weak var page: WebPage?
+    private weak var runtime: ShellRuntime?
+    private let fixedDestinationID: String?
+    private let handlerName: String?
+    private let proxy: WeakScriptMessageProxy
+
+    private var stagedHandshake: BridgeHandshake?
+    private var committedHandshake: BridgeHandshake?
+    /// Load the shell asked for, until WebKit starts it.
+    private var requested: TrackedLoad?
+    /// Load WebKit has started and not committed.
+    private var started: TrackedLoad?
+    private var committedNavigation: WKNavigation?
+    /// Loads the shell stopped or replaced. WebKit can still report that they started.
+    private let retired = NSHashTable<WKNavigation>.weakObjects()
+    private var nextKind = ShellTransitionKind.link
+
+    private var handshakeGeneration = TimeoutGeneration()
+    private var ackGeneration = TimeoutGeneration()
+    private var handshakeTask: Task<Void, Never>?
+    private var ackTask: Task<Void, Never>?
+    private var backTask: Task<Void, Never>?
+    private var backGestureID: UInt64?
+    private var backNavigation: WKNavigation?
+    private weak var dialogGate: DialogGate?
+    private weak var dialog: UIAlertController?
+
+    init(runtime: ShellRuntime, fixedDestinationID: String?, handlerName: String?) {
+      self.runtime = runtime
+      self.fixedDestinationID = fixedDestinationID
+      self.handlerName = handlerName
+      let proxy = WeakScriptMessageProxy()
+      self.proxy = proxy
+      let settings = WKWebViewConfiguration()
+      settings.websiteDataStore = runtime.storage
+      if let handlerName { settings.userContentController.add(proxy, name: handlerName) }
+      web = WKWebView(frame: .zero, configuration: settings)
+      super.init()
+      proxy.target = self
+      web.navigationDelegate = self
+      web.uiDelegate = self
+      web.allowsBackForwardNavigationGestures = true
+      if let hex = runtime.options.themeProvider?.currentTheme().backgroundHex,
+        let color = UIColor(webshellHex: hex)
+      {
+        web.backgroundColor = color
+        web.scrollView.backgroundColor = color
+        web.underPageBackgroundColor = color
+      }
+    }
+
+    /// The tab this web view serves now. A shared web view always serves the active tab.
+    var destinationID: String {
+      fixedDestinationID ?? runtime?.coordinator.activeDestinationID ?? ""
+    }
+
+    func teardown() {
+      loseDocument()
+      web.stopLoading()
+      web.navigationDelegate = nil
+      web.uiDelegate = nil
+      if let handlerName {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
+      }
+      proxy.target = nil
+      web.removeFromSuperview()
+      page = nil
+      runtime = nil
+    }
+
+    // MARK: Bootstrap script
+
+    /// Installs the next document's script. The committed page already ran its own.
+    func stage(_ handshake: BridgeHandshake?) {
+      stagedHandshake = handshake
+      install(handshake)
+    }
+
+    func keepStagedHandshake() {
+      committedHandshake = stagedHandshake
+    }
+
+    func restoreCommittedHandshake() {
+      stagedHandshake = committedHandshake
+      install(committedHandshake)
+    }
+
+    private func install(_ handshake: BridgeHandshake?) {
+      let controller = web.configuration.userContentController
+      controller.removeAllUserScripts()
+      guard let handshake, let handlerName else { return }
+      controller.addUserScript(
+        WKUserScript(
+          source: BridgeProtocol.makeBootstrapScript(
+            handshake: handshake, handlerName: handlerName),
+          injectionTime: .atDocumentStart,
+          forMainFrameOnly: true
+        )
+      )
+    }
+
+    /// The document is gone or unusable. The web view itself can still load another.
+    func loseDocument() {
+      cancelTimers()
+      cancelDialog()
+      requested = nil
+      started = nil
+      committedNavigation = nil
+      stagedHandshake = nil
+      committedHandshake = nil
+      install(nil)
+    }
+
+    // MARK: Loading
+
+    /// Returns `false` if WebKit did not accept the request.
+    func load(_ transition: ShellTransition) -> Bool {
+      var navigation: WKNavigation?
+      // Loading the current URL again could be treated as a jump within the page.
+      if web.url == transition.url, web.backForwardList.currentItem != nil {
+        navigation = web.reload()
+      }
+      navigation = navigation ?? web.load(URLRequest(url: transition.url))
+      guard let navigation else { return false }
+      if let requested { retired.add(requested.navigation) }
+      requested = TrackedLoad(navigation: navigation, transition: transition)
+      return true
+    }
+
+    func stopLoading() {
+      for load in [requested, started].compactMap({ $0 }) { retired.add(load.navigation) }
+      requested = nil
+      started = nil
+      web.stopLoading()
+      restoreCommittedHandshake()
+    }
+
+    func dispatch(_ payload: [String: Any]) {
+      guard let safeJSON = BridgeProtocol.jsonString(for: payload) else { return }
+      let script =
+        "window.dispatchEvent(new CustomEvent('webshell:message', { detail: \(safeJSON) }));"
+      web.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    func receive(_ message: WKScriptMessage) {
+      runtime?.receive(message, on: self)
+    }
+
+    // MARK: Timers
 
     func cancelHandshake() {
       handshakeGeneration.advance()
@@ -129,91 +853,270 @@
 
     func cancelAck() {
       ackGeneration.advance()
-      navigationAckTask?.cancel()
-      navigationAckTask = nil
+      ackTask?.cancel()
+      ackTask = nil
     }
 
     func cancelTimers() {
       cancelHandshake()
       cancelAck()
-      lastViewport = nil
+      settleBack()
     }
 
-    func teardown() {
-      invalidateSession()
-      proxy.target = nil
-      web.navigationDelegate = nil
-      if let handlerName {
-        web.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
-        self.handlerName = nil
-      }
-    }
-
-    // Retry reuses the registered proxy; only teardown deregisters it.
-    func invalidateSession() {
-      cancelTimers()
-      preparedNavigationURL = nil
-      session.invalidate()
-      web.configuration.userContentController.removeAllUserScripts()
-    }
-
-    func prepareForMainFrameNavigation(provider: (any BridgeProvider)?, targetURL: URL? = nil) {
-      cancelTimers()
-      preparedNavigationURL = targetURL
-      guard let provider, let handlerName else {
-        session.invalidate()
+    /// Goes back one page. The coordinator refuses another gesture until a load begins. Going
+    /// back within a document begins none and has no callback, so allow one after half a second.
+    func goBack(gestureID: UInt64) {
+      settleBack()
+      backGestureID = gestureID
+      backNavigation = web.goBack()
+      guard backNavigation != nil else {
+        settleBack()
         return
       }
-      let epoch = provider.makeEpoch()
-      session.beginDocumentLoad(epoch: epoch)
-      let scriptSource = BridgeProtocol.makeBootstrapScript(
-        handshake: session.currentHandshake,
-        handlerName: handlerName
-      )
-      let controller = web.configuration.userContentController
-      controller.removeAllUserScripts()
-      controller.addUserScript(
-        WKUserScript(
-          source: scriptSource,
-          injectionTime: .atDocumentStart,
-          forMainFrameOnly: true
-        )
-      )
+      backTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        guard !Task.isCancelled else { return }
+        self?.settleBack()
+      }
     }
 
-    func consumePreparedNavigation(for url: URL) -> Bool {
-      guard let prepared = preparedNavigationURL else { return false }
-      preparedNavigationURL = nil
-      return prepared == url
+    private func settleBack() {
+      backTask?.cancel()
+      backTask = nil
+      backNavigation = nil
+      guard let gestureID = backGestureID else { return }
+      backGestureID = nil
+      runtime?.settleBack(gestureID)
+    }
+
+    func scheduleHandshakeTimeout(epoch: String, nanoseconds: UInt64) {
+      cancelHandshake()
+      let generation = handshakeGeneration.value
+      handshakeTask = Task { @MainActor [weak self] in
+        if nanoseconds > 0 { try? await Task.sleep(nanoseconds: nanoseconds) }
+        guard !Task.isCancelled, let self, self.handshakeGeneration.value == generation
+        else { return }
+        self.runtime?.handshakeTimedOut(on: self, epoch: epoch)
+      }
+    }
+
+    func scheduleAckTimeout(for request: PendingNavigationRequest, nanoseconds: UInt64) {
+      cancelAck()
+      let generation = ackGeneration.value
+      ackTask = Task { @MainActor [weak self] in
+        if nanoseconds > 0 { try? await Task.sleep(nanoseconds: nanoseconds) }
+        guard !Task.isCancelled, let self, self.ackGeneration.value == generation else { return }
+        self.runtime?.ackTimedOut(request)
+      }
+    }
+
+    // MARK: WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
+      -> WKNavigationActionPolicy
+    {
+      guard let runtime else { return .cancel }
+      guard let targetFrame = action.targetFrame else {
+        // A link that wants a new window. Cancelling means createWebViewWith is not called too.
+        runtime.openPopup(action.request, from: self)
+        return .cancel
+      }
+      let decision = NavigationPolicy.action(
+        url: action.request.url,
+        targetFrameIsNil: false,
+        isMainFrame: targetFrame.isMainFrame,
+        destinationID: destinationID,
+        config: runtime.config,
+        provider: runtime.options.navigationProvider
+      )
+      guard decision.isAllowed else {
+        // WebKit reports nothing for a request cancelled before it starts.
+        if targetFrame.isMainFrame, action.navigationType == .backForward { settleBack() }
+        if targetFrame.isMainFrame, let requested, requested.transition.url == action.request.url {
+          self.requested = nil
+          runtime.cancel(requested.transition, on: self)
+        }
+        return .cancel
+      }
+      if targetFrame.isMainFrame {
+        if requested?.transition.url == action.request.url { requested?.hasReachedPage = true }
+        switch action.navigationType {
+        case .backForward: nextKind = .back
+        case .reload: nextKind = .reload
+        default: nextKind = .link
+        }
+      }
+      return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
+      -> WKNavigationResponsePolicy
+    {
+      guard let runtime else { return .cancel }
+      let statusCode = (response.response as? HTTPURLResponse)?.statusCode
+      let decision = NavigationPolicy.response(
+        url: response.response.url,
+        statusCode: statusCode,
+        canShowMIME: response.canShowMIMEType,
+        isMainFrame: response.isForMainFrame,
+        config: runtime.config
+      )
+      guard response.isForMainFrame else { return decision.isAllowed ? .allow : .cancel }
+      if decision.isAllowed {
+        if let started { runtime.markReady(started.transition) }
+        return .allow
+      }
+      // Keeps the current page and anything typed into it. A tab without one shows Retry.
+      if let started { runtime.cancel(started.transition, on: self) }
+      return .cancel
+    }
+
+    // WebKit calls this only when a new document is loading, never for a jump within the page.
+    // The response policy above waits for this process, so the script is in place by then.
+    func webView(
+      _ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!
+    ) {
+      let kind = nextKind
+      nextKind = .link
+      guard let runtime, let navigation, !retired.contains(navigation) else { return }
+      if let load = requested {
+        if load.navigation === navigation {
+          requested = nil
+          started = runtime.isCurrent(load.transition) ? load : nil
+          return
+        }
+        // The page started this just before it received the shell's newer request. Ignore it
+        // and keep waiting for that request.
+        guard load.hasReachedPage else { return }
+        requested = nil
+      }
+      started = runtime.beginPageLoad(webView.url, kind: kind, on: self).map {
+        TrackedLoad(navigation: navigation, transition: $0)
+      }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+      if let navigation, navigation === committedNavigation { return }
+      let transition = takeLoad(navigation)
+      committedNavigation = navigation
+      cancelDialog()
+      runtime?.didCommit(transition, on: self)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      page?.updateBackButton()
+    }
+
+    func webView(
+      _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+      withError error: Error
+    ) {
+      loadFailed(navigation, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+      loadFailed(navigation, error: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      runtime?.contentProcessTerminated(on: self)
+    }
+
+    /// Finds the transition behind a WebKit callback by object identity, so a late callback
+    /// for a replaced load cannot act on the current one.
+    private func takeLoad(_ navigation: WKNavigation?) -> ShellTransition? {
+      guard let navigation else { return nil }
+      if let load = started, load.navigation === navigation {
+        started = nil
+        return load.transition
+      }
+      if let load = requested, load.navigation === navigation {
+        requested = nil
+        return load.transition
+      }
+      return nil
+    }
+
+    private func loadFailed(_ navigation: WKNavigation?, error: Error) {
+      if let navigation, navigation === backNavigation { settleBack() }
+      let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
+      if let transition = takeLoad(navigation) {
+        if isIgnorable {
+          runtime?.cancel(transition, on: self)
+        } else {
+          runtime?.fail(transition, on: self)
+        }
+      } else if !isIgnorable, let navigation, navigation === committedNavigation {
+        runtime?.documentFailed(on: self)
+      }
+    }
+
+    // MARK: WKUIDelegate
+
+    /// Never creates a window, so a page cannot add web views.
+    func webView(
+      _ webView: WKWebView,
+      createWebViewWith configuration: WKWebViewConfiguration,
+      for navigationAction: WKNavigationAction,
+      windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+      runtime?.openPopup(navigationAction.request, from: self)
+      return nil
+    }
+
+    func webView(
+      _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo
+    ) async {
+      _ = await ask(message, frame: frame, offersCancel: false)
+    }
+
+    func webView(
+      _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo
+    ) async -> Bool {
+      await ask(message, frame: frame, offersCancel: true)
+    }
+
+    /// Shows one dialog for the visible, trusted page. Anything else is answered at once.
+    private func ask(_ message: String, frame: WKFrameInfo, offersCancel: Bool) async -> Bool {
+      guard let runtime, let page, frame.isMainFrame, let url = frame.request.url,
+        runtime.config.permits(url), runtime.coordinator.canCauseVisibleEffects(destinationID),
+        page.viewIfLoaded?.window != nil, page.presentedViewController == nil, dialogGate == nil
+      else { return false }
+      let alert = UIAlertController(
+        title: url.host(), message: String(message.prefix(2000)), preferredStyle: .alert)
+      return await withCheckedContinuation { continuation in
+        let gate = DialogGate(continuation)
+        if offersCancel {
+          alert.addAction(
+            UIAlertAction(title: "Cancel", style: .cancel) { _ in gate.finish(false) })
+        }
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in gate.finish(true) })
+        dialogGate = gate
+        dialog = alert
+        page.present(alert, animated: true)
+      }
+    }
+
+    private func cancelDialog() {
+      dialogGate?.finish(false)
+      dialogGate = nil
+      dialog?.dismiss(animated: false)
+      dialog = nil
     }
   }
 
   @MainActor
-  private final class WebPage: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
-    let config: ShellConfig
+  private final class WebPage: UIViewController {
     let destination: Destination
-    let start: URL
-    let host: WebViewHost
-    let options: ShellOptions
-    let isSharedWebView: Bool
-    let retry = UIButton(type: .system)
-    private var hasLoadedInitially = false
+    private let runtime: ShellRuntime
+    private weak var host: WebViewHost?
+    private let retry = UIButton(type: .system)
 
-    var web: WKWebView { host.web }
-
-    init(
-      config: ShellConfig,
-      destination: Destination,
-      host: WebViewHost,
-      options: ShellOptions,
-      isSharedWebView: Bool
-    ) {
-      self.config = config
+    init(runtime: ShellRuntime, destination: Destination) {
+      self.runtime = runtime
       self.destination = destination
-      self.start = URL(string: destination.path, relativeTo: config.origin)!.absoluteURL
-      self.host = host
-      self.options = options
-      self.isSharedWebView = isSharedWebView
       super.init(nibName: nil, bundle: nil)
     }
 
@@ -238,60 +1141,35 @@
         retry.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 16),
         retry.trailingAnchor.constraint(lessThanOrEqualTo: area.trailingAnchor, constant: -16),
       ])
-
-      if options.bridgeProvider != nil {
-        NotificationCenter.default.addObserver(
-          self,
-          selector: #selector(handleKeyboardNotification(_:)),
-          name: UIResponder.keyboardWillChangeFrameNotification,
-          object: nil
-        )
-        NotificationCenter.default.addObserver(
-          self,
-          selector: #selector(handleKeyboardNotification(_:)),
-          name: UIResponder.keyboardWillHideNotification,
-          object: nil
-        )
-      }
-
-      if !isSharedWebView {
-        attachWebView()
-        loadStart()
-      }
     }
 
     override func viewWillAppear(_ animated: Bool) {
       super.viewWillAppear(animated)
-      guard isSharedWebView else {
-        updateBackButton()
+      // An interactive transition can still be cancelled. Moving a shared web view early would
+      // drop its keyboard focus and select a tab the user never reached.
+      guard let transition = transitionCoordinator, transition.isInteractive else {
+        runtime.pageWillAppear(self)
         return
       }
-      attachWebView()
-      let previousTab = host.activeTabID
-      host.activeTabID = destination.id
-      if previousTab == nil {
-        loadStart()
-      } else if previousTab != destination.id {
-        host.cancelAck()
-        if options.bridgeProvider != nil,
-          let request = host.session.beginNavigationRequest(to: destination.id, config: config),
-          let payload = host.session.makeNavigatePayload(for: request)
-        {
-          retry.isHidden = true
-          web.isHidden = false
-          dispatchNativeEventToWeb(payload)
-          scheduleNavigationAckTimeout(for: request)
-        } else {
-          host.session.cancelPendingNavigation()
-          loadURL(start)
-        }
+      transition.animate(alongsideTransition: nil) { [weak self] context in
+        guard let self, !context.isCancelled else { return }
+        self.runtime.pageWillAppear(self)
       }
-      updateBackButton()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      runtime.pageDidLayout(self)
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      runtime.pageDidLayout(self)
     }
 
     private func applyTheme() {
       view.backgroundColor = .systemBackground
-      guard let theme = options.themeProvider?.currentTheme() else { return }
+      guard let theme = runtime.options.themeProvider?.currentTheme() else { return }
       overrideUserInterfaceStyle = theme.colorScheme.uiInterfaceStyle
       if let bgHex = theme.backgroundHex, let bg = UIColor(webshellHex: bgHex) {
         view.backgroundColor = bg
@@ -302,297 +1180,48 @@
       }
     }
 
-    private func attachWebView() {
-      web.navigationDelegate = self
-      web.allowsBackForwardNavigationGestures = true
-      host.proxy.target = self
-      if web.superview !== view {
-        web.removeFromSuperview()
-        web.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(web, belowSubview: retry)
-        let area = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-          web.topAnchor.constraint(equalTo: area.topAnchor),
-          web.bottomAnchor.constraint(equalTo: area.bottomAnchor),
-          web.leadingAnchor.constraint(equalTo: area.leadingAnchor),
-          web.trailingAnchor.constraint(equalTo: area.trailingAnchor),
-        ])
-      }
+    /// Takes over the web view. UIKit removes the previous page's constraints as it moves.
+    func attach(_ host: WebViewHost) {
+      self.host = host
+      host.page = self
+      let web = host.web
+      guard web.superview !== view else { return }
+      web.translatesAutoresizingMaskIntoConstraints = false
+      view.insertSubview(web, belowSubview: retry)
+      let area = view.safeAreaLayoutGuide
+      NSLayoutConstraint.activate([
+        web.topAnchor.constraint(equalTo: area.topAnchor),
+        web.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+        web.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+        web.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+      ])
     }
 
-    private func updateBackButton() {
-      navigationItem.leftBarButtonItem?.isEnabled = web.canGoBack
-    }
-
-    @objc private func back() {
-      if web.canGoBack { web.goBack() }
-    }
-
-    private func loadStart() {
-      hasLoadedInitially = true
-      loadURL(start)
-    }
-
-    private func loadURL(_ url: URL) {
+    func showWeb() {
       retry.isHidden = true
-      web.isHidden = false
-      host.prepareForMainFrameNavigation(provider: options.bridgeProvider, targetURL: url)
-      web.load(URLRequest(url: url))
+      host?.web.isHidden = false
     }
 
-    @objc private func retryLoad() {
-      retry.isHidden = true
-      web.isHidden = false
-      let target = NavigationPolicy.retryURL(
-        currentURL: web.url,
-        lastCommittedURL: host.lastCommittedURL,
-        startURL: start,
-        config: config
-      )
-      host.prepareForMainFrameNavigation(provider: options.bridgeProvider, targetURL: target)
-      if hasLoadedInitially, let current = web.url, current == target, web.reload() != nil {
-        return
-      }
-      hasLoadedInitially = true
-      web.load(URLRequest(url: target))
-    }
-
-    private func failed() {
-      host.invalidateSession()
-      web.isHidden = true
+    func showRetry() {
+      host?.web.isHidden = true
       retry.isHidden = false
       updateBackButton()
     }
 
-    private func scheduleHandshakeTimeout() {
-      host.cancelHandshake()
-      let generation = host.handshakeGeneration.value
-      guard let provider = options.bridgeProvider else { return }
-      let expectedEpoch = host.session.epoch
-      guard !expectedEpoch.isEmpty, !host.session.didCompleteHandshake else { return }
-      let timeoutSeconds = options.handshakeTimeout
-      let nanos = UInt64(min(max(0, timeoutSeconds), 3600) * 1_000_000_000)
-      host.handshakeTask = Task { @MainActor [weak self] in
-        if nanos > 0 {
-          try? await Task.sleep(nanoseconds: nanos)
-        }
-        guard !Task.isCancelled, let self,
-          self.host.handshakeGeneration.value == generation,
-          self.host.session.epoch == expectedEpoch else { return }
-        if !self.host.session.didCompleteHandshake {
-          self.host.session.handleHandshakeTimeout()
-          provider.didFallbackToWeb(destinationID: self.destination.id, epoch: expectedEpoch)
-        }
-      }
+    func updateBackButton() {
+      navigationItem.leftBarButtonItem?.isEnabled = host?.web.canGoBack ?? false
     }
 
-    private func scheduleNavigationAckTimeout(for request: PendingNavigationRequest) {
-      host.cancelAck()
-      let generation = host.ackGeneration.value
-      let timeoutSeconds = options.handshakeTimeout
-      let nanos = UInt64(min(max(0, timeoutSeconds), 3600) * 1_000_000_000)
-      host.navigationAckTask = Task { @MainActor [weak self] in
-        if nanos > 0 {
-          try? await Task.sleep(nanoseconds: nanos)
-        }
-        guard !Task.isCancelled, let self, self.host.ackGeneration.value == generation else { return }
-        guard !self.isSharedWebView || self.host.activeTabID == self.destination.id else { return }
-        if self.host.session.handleNavigationAckTimeout(for: request) {
-          self.loadURL(self.start)
-        }
-      }
-    }
+    @objc private func back() { runtime.goBack(from: self) }
 
-    private func dispatchNativeEventToWeb(_ payload: [String: Any]) {
-      guard let safeJSON = BridgeProtocol.jsonString(for: payload) else { return }
-      let script =
-        "window.dispatchEvent(new CustomEvent('webshell:message', { detail: \(safeJSON) }));"
-      web.evaluateJavaScript(script, completionHandler: nil)
-    }
+    @objc private func retryLoad() { runtime.recover(destination.id) }
+  }
 
-    override func viewDidLayoutSubviews() {
-      super.viewDidLayoutSubviews()
-      publishViewport()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-      super.viewDidAppear(animated)
-      publishViewport()
-    }
-
-    private func publishViewport() {
-      guard isViewLoaded, view.window != nil, host.proxy.target === self,
-        host.session.negotiatedVersion == .v2 else { return }
-      let inset = view.safeAreaInsets
-      let metrics = Viewport(
-        size: view.bounds.size,
-        safeArea: BridgeInsets(
-          top: Double(inset.top), right: Double(inset.right),
-          bottom: Double(inset.bottom), left: Double(inset.left)),
-        keyboard: host.keyboardHeight
-      )
-      guard host.lastViewport != metrics,
-        let payload = host.session.makeViewportPayload(
-          width: Double(metrics.size.width), height: Double(metrics.size.height),
-          safeArea: metrics.safeArea, keyboard: metrics.keyboard)
-      else { return }
-      host.lastViewport = metrics
-      dispatchNativeEventToWeb(payload)
-    }
-
-    @objc private func handleKeyboardNotification(_ notification: Notification) {
-      guard isViewLoaded, view.window != nil, host.proxy.target === self else { return }
-      if isSharedWebView, host.activeTabID != destination.id { return }
-      guard options.bridgeProvider != nil else { return }
-      let bottomInset: Double
-      if notification.name == UIResponder.keyboardWillHideNotification {
-        bottomInset = 0
-      } else if let endFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
-        as? NSValue)?.cgRectValue
-      {
-        guard let window = view.window else { return }
-        let converted = view.convert(endFrame, from: window.screen.coordinateSpace)
-        let intersection = view.bounds.intersection(converted)
-        bottomInset = intersection.isNull ? 0 : Double(max(0, intersection.height))
-      } else {
-        return
-      }
-      host.keyboardHeight = bottomInset
-      publishViewport()
-      guard let payload = host.session.makeInsetsPayload(
-        top: 0,
-        right: 0,
-        bottom: min(1000, bottomInset),
-        left: 0
-      ) else { return }
-      dispatchNativeEventToWeb(payload)
-    }
-
-    func userContentController(
-      _ userContentController: WKUserContentController,
-      didReceive message: WKScriptMessage
-    ) {
-      guard let provider = options.bridgeProvider else { return }
-      guard message.frameInfo.isMainFrame,
-        let senderURL = message.frameInfo.request.url,
-        config.permits(senderURL),
-        let body = message.body as? [String: Any]
-      else { return }
-
-      let validated: ValidatedBridgeMessage
-      switch host.session.receiveDelivery(body, config: config) {
-      case .rejected: return
-      case .haptic(let style, _):
-        guard viewIfLoaded?.window != nil, host.proxy.target === self else { return }
-        options.hapticProvider?.requestHaptic(style, destinationID: destination.id)
-        return
-      case .sheet(let id, let detents, _):
-        guard viewIfLoaded?.window != nil, host.proxy.target === self else { return }
-        options.sheetProvider?.requestSheet(id: id, detents: detents, destinationID: destination.id)
-        return
-      case .message(let message): validated = message
-      }
-      provider.didReceiveValidatedMessage(validated)
-      switch validated {
-      case .handshake:
-        host.cancelHandshake()
-        publishViewport()
-      case .navigate(let targetTab, _):
-        if let index = config.destinations.firstIndex(where: { $0.id == targetTab }) {
-          tabBarController?.selectedIndex = index
-        }
-      case .navigated(let ackTab, _):
-        host.cancelAck()
-        options.navigationProvider?.didAcknowledgeNavigation(
-          destinationID: ackTab,
-          epoch: host.session.epoch
-        )
-      case .menu, .action:
-        break
-      }
-    }
-
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
-      -> WKNavigationActionPolicy
-    {
-      let isMainFrame = action.targetFrame?.isMainFrame ?? true
-      let decision = NavigationPolicy.action(
-        url: action.request.url,
-        targetFrameIsNil: action.targetFrame == nil,
-        isMainFrame: isMainFrame,
-        destinationID: destination.id,
-        config: config,
-        provider: options.navigationProvider
-      )
-      guard decision.isAllowed else { return .cancel }
-      if isMainFrame, options.bridgeProvider != nil, let targetURL = action.request.url {
-        if !host.consumePreparedNavigation(for: targetURL) {
-          let isSameDoc = NavigationPolicy.isSameDocumentNavigation(
-            from: webView.url,
-            to: targetURL,
-            isReload: action.navigationType == .reload,
-            hasActiveSession: host.session.isActive
-          )
-          if !isSameDoc {
-            host.prepareForMainFrameNavigation(provider: options.bridgeProvider)
-          }
-        }
-      }
-      return .allow
-    }
-
-    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
-      -> WKNavigationResponsePolicy
-    {
-      let statusCode = (response.response as? HTTPURLResponse)?.statusCode
-      let decision = NavigationPolicy.response(
-        url: response.response.url,
-        statusCode: statusCode,
-        canShowMIME: response.canShowMIMEType,
-        isMainFrame: response.isForMainFrame,
-        config: config
-      )
-      guard decision.isAllowed else {
-        if NavigationPolicy.shouldPresentFailure(
-          for: decision,
-          isMainFrame: response.isForMainFrame
-        ) {
-          failed()
-        }
-        return .cancel
-      }
-      return .allow
-    }
-
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-      host.preparedNavigationURL = nil
-      if let current = webView.url, config.permits(current) {
-        host.lastCommittedURL = current
-        options.navigationProvider?.didCommitNavigation(
-          NavigationContext(destinationID: destination.id, url: current, isMainFrame: true)
-        )
-      }
-      updateBackButton()
-      scheduleHandshakeTimeout()
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-      updateBackButton()
-    }
-
-    func webView(
-      _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-      withError error: Error
-    ) {
-      if !NavigationPolicy.isIgnorableNavigationError(error) { failed() }
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-      if !NavigationPolicy.isIgnorableNavigationError(error) { failed() }
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-      failed()
+  private extension ShellRect {
+    init(_ rect: CGRect) {
+      self.init(
+        x: Double(rect.origin.x), y: Double(rect.origin.y),
+        width: Double(rect.width), height: Double(rect.height))
     }
   }
 

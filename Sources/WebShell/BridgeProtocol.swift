@@ -1,5 +1,8 @@
-import CoreFoundation
 import Foundation
+
+#if canImport(Darwin)
+  import CoreFoundation
+#endif
 
 public enum BridgeProtocolVersion: Int, CaseIterable, Comparable, Codable, Sendable {
   case v1 = 1
@@ -148,6 +151,35 @@ public enum BridgeDelivery: Equatable, Sendable {
   case rejected(BridgeRejectionReason)
 }
 
+/// Where a script message came from. Build it from `WKScriptMessage.frameInfo`; page code
+/// must not supply these values. A `nil` security origin is opaque and never trusted.
+public struct BridgeFrameInfo: Equatable, Sendable {
+  public let isMainFrame: Bool
+  public let requestURL: URL?
+  public let securityOrigin: WebOrigin?
+
+  public init(isMainFrame: Bool, requestURL: URL?, securityOrigin: WebOrigin?) {
+    self.isMainFrame = isMainFrame
+    self.requestURL = requestURL
+    self.securityOrigin = securityOrigin
+  }
+
+  /// All three facts must agree: main frame, a permitted URL, and that URL's own origin.
+  public func isTrusted(by config: ShellConfig) -> Bool {
+    guard isMainFrame, let requestURL, let securityOrigin else { return false }
+    return config.permits(securityOrigin) && securityOrigin.trusts(requestURL)
+  }
+}
+
+/// Whether native controls replace the page's own navigation controls.
+public enum BridgeChromeStatus: String, Equatable, Sendable {
+  case confirmed, released
+}
+
+public enum ShellLifecycleState: String, Equatable, Sendable {
+  case active, inactive, background
+}
+
 public struct BridgeDiagnostics: Equatable, Sendable {
   public fileprivate(set) var accepted = 0
   public fileprivate(set) var droppedStaleEpoch = 0
@@ -155,6 +187,8 @@ public struct BridgeDiagnostics: Equatable, Sendable {
   public fileprivate(set) var droppedMissingCap = 0
   public fileprivate(set) var droppedUnknownTab = 0
   public fileprivate(set) var coalescedInsets = 0
+  public fileprivate(set) var droppedUntrustedFrame = 0
+  public fileprivate(set) var droppedInvalidPayload = 0
 
   fileprivate mutating func record(_ reason: BridgeRejectionReason) {
     switch reason {
@@ -162,6 +196,8 @@ public struct BridgeDiagnostics: Equatable, Sendable {
     case .staleSequence: droppedStaleSeq += 1
     case .missingCapability: droppedMissingCap += 1
     case .unknownDestination: droppedUnknownTab += 1
+    case .untrustedFrame: droppedUntrustedFrame += 1
+    case .invalidPayload: droppedInvalidPayload += 1
     default: break
     }
   }
@@ -213,6 +249,11 @@ public struct BridgeSession: Equatable, Sendable {
   public private(set) var acknowledgedTab: String?
   public private(set) var didCompleteHandshake: Bool
   public private(set) var didFallbackToWeb: Bool
+  /// `true` only after native confirmed, over v2, that it shows the navigation controls.
+  public private(set) var chromeTakeoverConfirmed: Bool
+
+  /// The largest integer a JavaScript number holds exactly.
+  static let safeIntegers = 0...9_007_199_254_740_991
 
   public init(
     supportedVersions: [BridgeProtocolVersion] = BridgeProtocol.supportedVersions,
@@ -231,6 +272,7 @@ public struct BridgeSession: Equatable, Sendable {
     self.acknowledgedTab = nil
     self.didCompleteHandshake = false
     self.didFallbackToWeb = false
+    self.chromeTakeoverConfirmed = false
   }
 
   /// Handshake advertised to web documents. Uses the minimum supported version in `version` so
@@ -258,6 +300,7 @@ public struct BridgeSession: Equatable, Sendable {
     self.acknowledgedTab = nil
     self.didCompleteHandshake = false
     self.didFallbackToWeb = false
+    self.chromeTakeoverConfirmed = false
   }
 
   /// Invalidates the active document session immediately (e.g. on navigation failure or WebContent
@@ -271,9 +314,12 @@ public struct BridgeSession: Equatable, Sendable {
     self.acknowledgedTab = nil
     self.didCompleteHandshake = false
     self.didFallbackToWeb = false
+    self.chromeTakeoverConfirmed = false
   }
 
+  /// Call only when this document's handshake timer expired.
   public mutating func handleHandshakeTimeout() {
+    chromeTakeoverConfirmed = false
     if !didCompleteHandshake {
       pendingNavigation = nil
       didFallbackToWeb = true
@@ -398,6 +444,35 @@ public struct BridgeSession: Equatable, Sendable {
     ]
   }
 
+  /// Records and builds the native answer about who shows navigation controls. Needs v2, the
+  /// `"chrome"` capability and a finished handshake; otherwise the page keeps its controls.
+  public mutating func makeChromeConfirmationPayload(status: BridgeChromeStatus) -> [String: Any]? {
+    guard isActive, didCompleteHandshake, negotiatedVersion == .v2, capabilitySet.contains("chrome")
+    else {
+      chromeTakeoverConfirmed = false
+      return nil
+    }
+    chromeTakeoverConfirmed = status == .confirmed
+    outboundSequence += 1
+    return [
+      "type": "chrome", "epoch": epoch, "version": 2, "seq": outboundSequence,
+      "status": status.rawValue,
+    ]
+  }
+
+  public mutating func makeLifecyclePayload(state: ShellLifecycleState) -> [String: Any]? {
+    guard isActive, didCompleteHandshake, capabilitySet.contains("lifecycle") else { return nil }
+    let version = negotiatedVersion ?? .v1
+    var payload: [String: Any] = [
+      "type": "lifecycle", "epoch": epoch, "version": version.rawValue, "state": state.rawValue,
+    ]
+    if version >= .v2 {
+      outboundSequence += 1
+      payload["seq"] = outboundSequence
+    }
+    return payload
+  }
+
   public mutating func receive(
     version: Int,
     epoch incomingEpoch: String,
@@ -435,6 +510,8 @@ public struct BridgeSession: Equatable, Sendable {
     guard !epoch.isEmpty, incomingEpoch == epoch else { return .rejected(.staleEpoch) }
 
     if type == "handshake" {
+      // One handshake per document. A second one could silently downgrade the version.
+      guard !didCompleteHandshake else { return .rejected(.invalidPayload) }
       let rawOffered = webVersions ?? [version]
       guard !rawOffered.isEmpty else { return .rejected(.unsupportedVersion) }
       let parsedOffered = rawOffered.compactMap(BridgeProtocolVersion.init(rawValue:))
@@ -462,7 +539,7 @@ public struct BridgeSession: Equatable, Sendable {
       }
     }
 
-    if let seq, seq < 0 {
+    if let seq, !Self.safeIntegers.contains(seq) {
       return .rejected(.invalidPayload)
     }
 
@@ -503,7 +580,8 @@ public struct BridgeSession: Equatable, Sendable {
       message = .menu(seq: seq)
     case "action":
       guard capabilitySet.contains("action") else { return .rejected(.missingCapability) }
-      guard let revision, revision >= 0, let actionID, !actionID.isEmpty, actionID.count <= 256
+      guard let revision, Self.safeIntegers.contains(revision),
+        let actionID, !actionID.isEmpty, actionID.utf16.count <= 256
       else { return .rejected(.invalidPayload) }
       message = .action(revision: revision, id: actionID, seq: seq)
     default:
@@ -516,6 +594,11 @@ public struct BridgeSession: Equatable, Sendable {
     return .accepted(message)
   }
 
+  private mutating func rejectInvalidPayload() -> BridgeMessageOutcome {
+    diagnostics.record(.invalidPayload)
+    return .rejected(.invalidPayload)
+  }
+
   public mutating func receiveDictionary(
     _ body: [String: Any],
     config: ShellConfig
@@ -523,11 +606,11 @@ public struct BridgeSession: Equatable, Sendable {
     guard let version = Self.strictInt(body["version"]),
       let incomingEpoch = body["epoch"] as? String,
       let type = body["type"] as? String
-    else { return .rejected(.invalidPayload) }
+    else { return rejectInvalidPayload() }
 
     let seq: Int?
     if let rawSeq = body["seq"] {
-      guard let parsedSeq = Self.strictInt(rawSeq) else { return .rejected(.invalidPayload) }
+      guard let parsedSeq = Self.strictInt(rawSeq) else { return rejectInvalidPayload() }
       seq = parsedSeq
     } else {
       seq = nil
@@ -535,11 +618,11 @@ public struct BridgeSession: Equatable, Sendable {
 
     let webVersions: [Int]?
     if let rawVersions = body["supportedVersions"] {
-      guard let array = rawVersions as? [Any] else { return .rejected(.invalidPayload) }
+      guard let array = rawVersions as? [Any] else { return rejectInvalidPayload() }
       var parsed: [Int] = []
       parsed.reserveCapacity(array.count)
       for item in array {
-        guard let num = Self.strictInt(item) else { return .rejected(.invalidPayload) }
+        guard let num = Self.strictInt(item) else { return rejectInvalidPayload() }
         parsed.append(num)
       }
       webVersions = parsed
@@ -550,7 +633,7 @@ public struct BridgeSession: Equatable, Sendable {
     let revision: Int?
     if let rawRevision = body["revision"] {
       guard let parsedRevision = Self.strictInt(rawRevision) else {
-        return .rejected(.invalidPayload)
+        return rejectInvalidPayload()
       }
       revision = parsedRevision
     } else {
@@ -575,7 +658,32 @@ public struct BridgeSession: Equatable, Sendable {
   public mutating func receiveJSONData(_ data: Data, config: ShellConfig) -> BridgeDelivery {
     guard let object = try? JSONSerialization.jsonObject(with: data),
       let body = object as? [String: Any]
-    else { return .rejected(.invalidPayload) }
+    else {
+      diagnostics.record(.invalidPayload)
+      return .rejected(.invalidPayload)
+    }
+    return receiveDelivery(body, config: config)
+  }
+
+  /// Rejects anything that did not come from the trusted main frame before reading it.
+  public mutating func receiveJSONData(
+    _ data: Data, frame: BridgeFrameInfo, config: ShellConfig
+  ) -> BridgeDelivery {
+    guard frame.isTrusted(by: config) else {
+      diagnostics.record(.untrustedFrame)
+      return .rejected(.untrustedFrame)
+    }
+    return receiveJSONData(data, config: config)
+  }
+
+  /// Rejects anything that did not come from the trusted main frame before reading it.
+  public mutating func receiveDelivery(
+    _ body: [String: Any], frame: BridgeFrameInfo, config: ShellConfig
+  ) -> BridgeDelivery {
+    guard frame.isTrusted(by: config) else {
+      diagnostics.record(.untrustedFrame)
+      return .rejected(.untrustedFrame)
+    }
     return receiveDelivery(body, config: config)
   }
 
@@ -604,7 +712,7 @@ public struct BridgeSession: Equatable, Sendable {
     else { return .rejected(.unsupportedVersion) }
     guard capabilitySet.contains(type == "haptic" ? "haptics" : "sheet")
     else { return .rejected(.missingCapability) }
-    guard let seq = Self.strictInt(body["seq"]), (0...9_007_199_254_740_991).contains(seq)
+    guard let seq = Self.strictInt(body["seq"]), Self.safeIntegers.contains(seq)
     else { return .rejected(.invalidPayload) }
     if let lastSequence, seq <= lastSequence { return .rejected(.staleSequence) }
     let delivery: BridgeDelivery
@@ -635,8 +743,19 @@ public struct BridgeSession: Equatable, Sendable {
     if type(of: value) == Int.self { return value as? Int }
     if type(of: value) == Bool.self { return nil }
     if type(of: value) == Double.self, let double = value as? Double { return Int(exactly: double) }
-    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID()
-    else { return nil }
-    return Int(exactly: number.doubleValue)
+    guard let number = value as? NSNumber, !isBoolean(number) else { return nil }
+    // Going through Double would round integers above 2^53.
+    guard let integer = Int64(exactly: number) else { return nil }
+    return Int(exactly: integer)
+  }
+
+  private static func isBoolean(_ number: NSNumber) -> Bool {
+    #if canImport(Darwin)
+      return CFGetTypeID(number) == CFBooleanGetTypeID()
+    #else
+      // JSON integers are stored as 64-bit; only booleans use the char encoding.
+      let encoding = number.objCType.pointee
+      return encoding == 0x63 || encoding == 0x42
+    #endif
   }
 }
