@@ -1346,6 +1346,9 @@ export function createShellLifecycleController(config) {
         if (lifecycle !== "active" && message.type !== "lifecycle" &&
             !(message.type === "chrome" && message.status === "released"))
             return false;
+        // A busy presenter has not accepted the request. Do not consume its sequence.
+        if (sheet && message.type === "sheet")
+            return false;
         const event = reader(message);
         if (!event || current !== epoch || disposed || terminated || !version)
             return false;

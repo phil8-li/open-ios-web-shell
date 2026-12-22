@@ -1536,6 +1536,8 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (message.epoch !== current) { metrics.rejectedStaleEpoch++; return false }
     if (lifecycle !== "active" && message.type !== "lifecycle" &&
         !(message.type === "chrome" && message.status === "released")) return false
+    // A busy presenter has not accepted the request. Do not consume its sequence.
+    if (sheet && message.type === "sheet") return false
     const event = reader(message)
     if (!event || current !== epoch || disposed || terminated || !version) return false
     if (reader.getEpoch() !== current) metrics.staleEpochAccepts++
