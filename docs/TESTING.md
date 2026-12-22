@@ -142,11 +142,11 @@ Execute these checks on a real iPhone running iOS 16+ (record exact device model
 ### 3. Low-memory & WebContent termination recovery
 
 1. Type distinct drafts on `Home` and `Notes`. (Note: **page-only JavaScript in-memory drafts cannot survive a real `WebContent` process termination**; only drafts saved outside the `WebContent` process — e.g. via `WebShellController.saveDraft(_:for:)` or app-owned storage — survive a real crash.)
-2. Switch to `Guide`, `Tasks`, and `Settings`, then trigger a memory warning on the connected iPhone via Xcode's debugger (**Debug → Simulate Memory Warning** while debugging on the device) or background the app under memory pressure.
-3. In per-tab mode, confirm clean inactive tabs can evict and reload cleanly when revisited, while the active tab and its draft remain intact.
-4. Terminate the `WebContent` process on the physical iPhone via **Safari Web Inspector** (Develop → *[your iPhone]* → *[page]*, e.g. forcing memory pressure) or by backgrounding the app while opening memory-heavy apps on the device until iOS jetsams the `WebContent` process (note: Mac Activity Monitor lists Mac/Simulator processes, not physical iPhone processes).
-5. Confirm `webViewWebContentProcessDidTerminate` fires, the bridge session is invalidated, native chrome takeover is revoked (web controls reappear), and no stale pre-crash message mutates the selected tab.
-6. Tap Retry; confirm a fresh epoch is negotiated, the last committed URL reloads, and interrupting recovery by tapping another tab mid-load prevents the superseded tab's recovery callback from hijacking the active tab.
+2. Switch to `Guide`, `Tasks`, and `Settings`, then background the app and exercise natural device memory pressure (for example, opening memory-heavy apps in the foreground before returning to `Demo`). Note that iOS does not expose a guaranteed deterministic tool to inject a memory warning or kill an individual `WebContent` process on a physical iPhone (Simulator's *Debug → Simulate Memory Warning* and terminating `com.apple.WebKit.WebContent` apply to the macOS Simulator only; record Simulator runs separately from physical-device runs).
+3. If `didReceiveMemoryWarning()` fires in per-tab mode, confirm clean inactive tabs can evict and reload cleanly when revisited, while the active tab and its draft remain intact.
+4. If `webViewWebContentProcessDidTerminate` fires, confirm the bridge session is invalidated, native chrome takeover is revoked (web controls reappear), and no stale pre-crash message mutates the selected tab.
+5. Tap Retry; confirm a fresh epoch is negotiated, the last committed URL reloads, and interrupting recovery by tapping another tab mid-load prevents the superseded tab's recovery callback from hijacking the active tab.
+6. **If memory pressure does not trigger a warning or `webViewWebContentProcessDidTerminate` during your device session, record the check as `unobserved` in [HANDOFF.md](HANDOFF.md) — never mark it passed without observing the callback.**
 
 ### 4. Instruments leak, observer & RSS profiling
 

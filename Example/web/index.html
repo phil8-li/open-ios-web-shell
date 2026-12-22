@@ -23,8 +23,8 @@
       <h1>Field notes</h1>
       <p class="muted">No-account demo with no external dependencies. Type a note, switch tabs, then return.</p>
       <label for="home-draft">Draft (home — in page memory)</label>
-      <textarea id="home-draft" data-draft data-draft-tab="home" rows="6" placeholder="Write an observation…">Ridge trail check: clear sky, pack spare battery.</textarea>
-      <p class="muted" data-draft-status role="status">Stored only in page memory (lost on a real WebContent process restart unless persisted by the host).</p>
+      <textarea id="home-draft" data-draft data-draft-tab="home" rows="6" maxlength="16384" placeholder="Write an observation…">Ridge trail check: clear sky, pack spare battery.</textarea>
+      <p class="muted" data-draft-status role="status">Max 16,384 chars. Stored only in page memory (lost on a real WebContent process restart unless persisted by the host).</p>
       <div class="row">
         <button type="button" class="primary" data-action="open-sheet" data-sheet-id="quick-actions">Open native sheet</button>
         <button type="button" data-action="haptic" data-haptic-style="selection">Selection haptic</button>
