@@ -689,6 +689,8 @@ function parseEvent<T extends string>(
 /**
  * Stateful event reader that enforces document epoch, optional capabilities, and strict
  * monotonic sequence numbers (`seq`), dropping stale, reordered, or duplicate messages.
+ * Protocol versions are normalized at creation and reset. Call `reader.reset(epoch, options)`
+ * when renegotiating a version; unlike versions, capabilities remain live unless snapshotted.
  */
 export function createNavigationEventReader<T extends string>(
   epoch: string,

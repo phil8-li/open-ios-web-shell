@@ -211,6 +211,8 @@ export declare function readNavigationEvent<T extends string>(value: unknown, ep
 /**
  * Stateful event reader that enforces document epoch, optional capabilities, and strict
  * monotonic sequence numbers (`seq`), dropping stale, reordered, or duplicate messages.
+ * Protocol versions are normalized at creation and reset. Call `reader.reset(epoch, options)`
+ * when renegotiating a version; unlike versions, capabilities remain live unless snapshotted.
  */
 export declare function createNavigationEventReader<T extends string>(epoch: string, acceptsTab: (tab: unknown) => tab is T, options: NavigationEventReaderOptions & {
     structured: boolean;

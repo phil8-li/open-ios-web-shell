@@ -1062,8 +1062,12 @@ test("viewport coalescing is opt-in and respects action, navigate and inset barr
   assert.deepEqual(output.map(event => event.seq), [2, 3, 4, 5, 6, 8, 10])
   assert.equal(reader.stats().coalescedInsets, 1)
   assert.equal(Object.keys(reader.stats()).length, 6)
-  reader.reset(v2.epoch, { version: 1 })
+  const nextPolicy = { version: 1, capabilities: ["viewport"] }
+  reader.reset(v2.epoch, nextPolicy)
+  nextPolicy.version = 2
   assert.equal(reader(viewport), null)
+  reader.reset(v2.epoch, nextPolicy)
+  assert.equal(reader(viewport).type, "viewport")
 })
 
 test("prototype keys and unsafe theme values are rejected without rejecting ordinary CSS values", () => {
