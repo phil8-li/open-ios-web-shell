@@ -154,7 +154,7 @@ Leave that terminal running. From another terminal at the repository root:
 cd Example && xcodegen generate && open Demo.xcodeproj
 \`\`\`
 
-Run Demo in Debug on an iPhone simulator. Type a note in Home, visit Guide and return. The note should remain. The external link in Guide should be blocked. Stop the server, reload a page, restart the server and tap Retry. The example uses loopback HTTP in Debug only and does not inject a bridge.
+Run Demo in Debug on an iPhone simulator. Type a note in Home, visit Guide and return. The note should remain. The external link in Guide should be blocked. Stop the server, reload a page, restart the server and tap Retry. The example uses loopback HTTP in Debug only and does not inject a bridge by default.
 
 For an existing iOS app, add this checkout as a local Swift package in Xcode. Link WebShell, import it and use [the Swift example](${repo}#swift-integration) with your own canonical HTTPS origin. Check keyboard input, focus and web process recovery on a real phone.
 

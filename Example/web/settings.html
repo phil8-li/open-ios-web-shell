@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Settings — Field Workspace</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-tab="settings">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <span class="brand">Field Workspace · Settings</span>
+    <div class="badges" aria-live="polite">
+      <span class="badge" data-badge-mode>Bridge: web (no script)</span>
+      <span class="badge" data-badge-chrome>Chrome: web controls visible</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <p class="card muted" data-shared-banner hidden role="status"></p>
+
+    <section class="card">
+      <h1>Bridge &amp; chrome diagnostics</h1>
+      <p class="muted">The bottom web tab bar hides <strong>only</strong> after a native v2 handshake grants <code>chrome</code> and delivers <code>{ type: "chrome", status: "confirmed" }</code> on the active committed epoch.</p>
+      <dl class="kv">
+        <div><dt>Active tab</dt><dd data-field="activeTab">settings</dd></div>
+        <div><dt>Epoch</dt><dd data-field="epoch">none</dd></div>
+        <div><dt>Capabilities</dt><dd data-field="capabilities">none</dd></div>
+        <div><dt>Lifecycle</dt><dd data-field="lifecycle">active</dd></div>
+        <div><dt>Accepted</dt><dd data-field="accepted">0</dd></div>
+        <div><dt>Stale epoch drops</dt><dd data-field="droppedStaleEpoch">0</dd></div>
+        <div><dt>Stale seq drops</dt><dd data-field="droppedStaleSeq">0</dd></div>
+        <div><dt>Missing cap drops</dt><dd data-field="droppedMissingCap">0</dd></div>
+        <div><dt>Sim recoveries</dt><dd data-field="recoveries">0</dd></div>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>Stale-epoch &amp; recovery simulation</h2>
+      <p class="muted">Strictly isolated local UI simulation. It does not kill the real WebKit process, re-post a real handshake, or alter real native sequence watermarks.</p>
+      <div class="row">
+        <button type="button" data-action="sim-stale-epoch">Inject stale-epoch message</button>
+        <button type="button" data-action="sim-dup-seq">Inject duplicate seq</button>
+        <button type="button" data-action="check-chrome-policy">Check chrome takeover state</button>
+      </div>
+      <div class="row">
+        <button type="button" data-action="sim-terminate">Simulate process termination</button>
+        <button type="button" class="primary" data-action="sim-recover">Simulate recovery</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Native sheet &amp; deep links</h2>
+      <div class="row">
+        <button type="button" data-action="open-sheet" data-sheet-id="settings-about">About sheet</button>
+        <button type="button" data-action="haptic" data-haptic-style="warning">Warning haptic</button>
+        <a class="btn-link" href="./?reset=1">Deep link: Home</a>
+        <a class="btn-link" href="./notes.html?from=settings#templates">Deep link: Notes</a>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Event log</h2>
+      <ol class="log" data-log aria-live="polite">
+        <li>Waiting for bridge messages…</li>
+      </ol>
+    </section>
+  </main>
+
+  <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
+    <a href="./" data-dest="home">Home</a>
+    <a href="./guide.html" data-dest="guide">Guide</a>
+    <a href="./notes.html" data-dest="notes">Notes</a>
+    <a href="./tasks.html" data-dest="tasks">Tasks</a>
+    <a href="./settings.html" data-dest="settings" aria-current="page">Settings</a>
+  </nav>
+  <script src="./shell-demo.js" defer></script>
+</body>
+</html>

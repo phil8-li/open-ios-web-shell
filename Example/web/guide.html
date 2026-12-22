@@ -1,6 +1,65 @@
-<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1" /><title>
-  Guide
-</title>
-<h1>Navigation checks</h1>
-<p>Open this guide from Home and swipe back. Try switching tabs while editing a note.</p>
-<a href="https://example.org">This external navigation should be blocked</a>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Guide — Field Workspace</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-tab="guide">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <span class="brand">Field Workspace · Guide</span>
+    <div class="badges" aria-live="polite">
+      <span class="badge" data-badge-mode>Bridge: web (no script)</span>
+      <span class="badge" data-badge-chrome>Chrome: web controls visible</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <p class="card muted" data-shared-banner hidden role="status"></p>
+
+    <section class="card">
+      <h1>Navigation checks</h1>
+      <p>Use this offline page to verify same-origin transitions, fragment jumps, single-step swipe-back gestures, and blocked foreign origins.</p>
+      <div class="row">
+        <a class="btn-link" href="#back-check">Jump to #back-check</a>
+        <a class="btn-link" href="#popup-target">Jump to #popup-target</a>
+        <a class="btn-link" href="#origin-check">Jump to #origin-check</a>
+      </div>
+    </section>
+
+    <section class="card" id="back-check">
+      <h2>Back gesture &amp; focus check</h2>
+      <p>Open Guide from Home, begin an interactive swipe-back gesture from the left edge, then cancel it halfway. Your committed epoch and typed input must stay intact.</p>
+      <label for="guide-draft">Scratchpad (guide — in page memory)</label>
+      <textarea id="guide-draft" data-draft data-draft-tab="guide" rows="4" maxlength="16384" placeholder="Type text, start a swipe-back gesture, then cancel it…"></textarea>
+      <p class="muted" data-draft-status role="status">Max 16,384 chars (page memory only).</p>
+    </section>
+
+    <section class="card" id="popup-target">
+      <h2>Popup target</h2>
+      <p>When a host enables <code>allowSameOriginPopupsInPlace</code>, a same-origin <code>target="_blank"</code> link can load here without spawning a second unmanaged <code>WKWebView</code>. By default popups are cancelled fail-closed.</p>
+      <p><a href="./">Return to Home</a></p>
+    </section>
+
+    <section class="card" id="origin-check">
+      <h2>Origin boundary check</h2>
+      <ul class="links">
+        <li><a href="https://foreign.example">This external navigation must be blocked</a></li>
+        <li><a href="https://foreign.example/redirect">External redirect target (blocked)</a></li>
+        <li><a href="./notes.html">Open Notes (same-origin allowed)</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
+    <a href="./" data-dest="home">Home</a>
+    <a href="./guide.html" data-dest="guide" aria-current="page">Guide</a>
+    <a href="./notes.html" data-dest="notes">Notes</a>
+    <a href="./tasks.html" data-dest="tasks">Tasks</a>
+    <a href="./settings.html" data-dest="settings">Settings</a>
+  </nav>
+  <script src="./shell-demo.js" defer></script>
+</body>
+</html>
