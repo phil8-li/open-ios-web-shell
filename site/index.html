@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    const root = document.documentElement;
+    root.classList.add('js-ready');
+    setTimeout(() => root.classList.add('settled'), 2500);
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+    if (!location.hash) window.scrollTo(0, 0);
+    try { if (localStorage.getItem('shell-theme') === 'dark') root.dataset.theme = 'dark'; } catch {}
+  </script>
+  <title>Open iOS Web Shell — Native tabs for your web app</title>
+  <meta name="description" content="Wrap a web app in native iPhone tabs with Swift and WKWebView. Try origin checks, tab recovery and the TypeScript bridge in this MIT-licensed simulator.">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="alternate" type="text/plain" href="./llms.txt" title="Agent index">
+  <link rel="canonical" href="https://phil8-li.github.io/open-ios-web-shell/">
+  <link rel="alternate" type="text/markdown" href="./index.md">
+  <meta property="og:title" content="Open iOS Web Shell — Native tabs for your web app">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://phil8-li.github.io/open-ios-web-shell/">
+  <meta property="og:description" content="Wrap a web app in native iPhone tabs with Swift and WKWebView. Try origin checks, tab recovery and the TypeScript bridge in this MIT-licensed simulator.">
+  <meta property="og:image" content="https://phil8-li.github.io/open-ios-web-shell/og.jpg">
+  <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A trail journal in a simulated iPhone, beside its live bridge inspector">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Open iOS Web Shell — Native tabs for your web app">
+  <meta name="twitter:description" content="Try tab recovery, origin checks and the TypeScript bridge in your browser.">
+  <meta name="twitter:image" content="https://phil8-li.github.io/open-ios-web-shell/og.jpg">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="./fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="modulepreload" href="./dist/index.js">
+  <script type="module" src="./app.js"></script>
+  <!-- AEO:JSONLD:START -->
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#author",
+      "@type": "Person",
+      "name": "Haoyang (Phil) Li",
+      "alternateName": "phil8-li",
+      "url": "https://github.com/phil8-li"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#website",
+      "@type": "WebSite",
+      "name": "Open iOS Web Shell",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "inLanguage": "en"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#project",
+      "@type": "SoftwareSourceCode",
+      "name": "Open iOS Web Shell",
+      "description": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript helpers validate messages between your web pages and the app.",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "license": "https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE",
+      "codeRepository": "https://github.com/phil8-li/open-ios-web-shell",
+      "programmingLanguage": [
+        "Swift",
+        "TypeScript"
+      ],
+      "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#page",
+      "@type": "WebPage",
+      "name": "Open iOS Web Shell — Native tabs for your web app",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/",
+      "description": "Wrap a web app in native iPhone tabs with Swift and WKWebView. Try origin checks, tab recovery and the TypeScript bridge in this MIT-licensed simulator.",
+      "dateModified": "2026-12-22",
+      "isPartOf": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#website"
+      },
+      "about": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#project"
+      },
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "inLanguage": "en",
+      "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg",
+      "mainEntity": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#project"
+      }
+    }
+  ]
+}
+</script>
+  <!-- AEO:JSONLD:END -->
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 24 24"><rect x="3" y="2" width="18" height="20" rx="5"/><path d="M3 15h18M10 6h4M7 18.5h1m3.5 0h1m3.5 0h1"/></symbol>
+  <symbol id="icon-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 1a11 11 0 0 0-3.48 21.44c.55.1.75-.24.75-.53v-2.04c-3.06.67-3.7-1.3-3.7-1.3-.5-1.28-1.23-1.62-1.23-1.62-1-.68.08-.67.08-.67 1.1.08 1.68 1.13 1.68 1.13.98 1.68 2.58 1.2 3.21.92.1-.71.39-1.2.7-1.47-2.44-.28-5.01-1.22-5.01-5.44 0-1.2.43-2.18 1.13-2.95-.11-.28-.49-1.4.11-2.91 0 0 .92-.3 3.03 1.12a10.45 10.45 0 0 1 5.5 0c2.1-1.42 3.03-1.12 3.03-1.12.6 1.51.22 2.63.11 2.91.7.77 1.13 1.75 1.13 2.95 0 4.23-2.57 5.16-5.02 5.43.4.34.75 1.01.75 2.04v3.02c0 .3.2.64.76.53A11 11 0 0 0 12 1Z"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9 9 0 1 1 10 3a9 9 0 0 0 11 11Z"/></symbol>
+  <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+  <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="draft" viewBox="0 0 24 24"><path d="m14 5 5 5m-15 10 5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15Z"/></symbol>
+  <symbol id="guide" viewBox="0 0 24 24"><path d="m2 5 7-2 6 2 7-2v16l-7 2-6-2-7 2Zm7-2v16m6-14v16"/></symbol>
+  <symbol id="notes" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M8 8h8m-8 4h8m-8 4h4"/></symbol>
+  <symbol id="signal" viewBox="0 0 24 24"><path d="M1 12h5l4-9 4 18 4-9h5"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 9 4c0 8-2 12-9 16C5 18 3 14 3 6ZM8 12l3 3 5-6"/></symbol>
+</svg>
+<nav class="nav" data-visible="false" inert>
+  <div class="wrap"><a class="brand" href="#top" aria-label="Open iOS Web Shell"><svg aria-hidden="true"><use href="#mark"/></svg><span>Open iOS Web Shell</span></a>
+    <a href="#demo">Simulator</a><a class="wide" href="#contribute">Contribute</a>
+    <button id="theme-toggle" aria-label="Toggle dark theme" aria-pressed="false"><svg aria-hidden="true"><use href="#moon"/></svg></button>
+    <a class="btn btn-secondary" href="https://github.com/phil8-li/open-ios-web-shell" aria-label="GitHub"><svg aria-hidden="true"><use href="#icon-github"/></svg><span>GitHub</span></a>
+    <a class="btn btn-primary" href="#start">Get started</a>
+  </div>
+</nav>
+<main id="main" tabindex="-1">
+  <section class="hero" id="top" aria-labelledby="title">
+    <div class="shader-host hero-shader" data-shader-host aria-hidden="true"></div>
+    <div class="hero-copy" data-act>
+      <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Open iOS Web Shell</div>
+      <h1 id="title" tabindex="-1">Give your web app native iPhone tabs</h1>
+      <p>Wrap your site in Swift and WKWebView, restrict navigation to one origin and check each message with a TypeScript bridge.</p>
+      <p class="visually-hidden">Open iOS Web Shell is an MIT-licensed open-source iOS library by Haoyang (Phil) Li (phil8-li).</p>
+      <div class="actions"><a class="btn btn-primary" href="#demo">Try the simulator <span aria-hidden="true">↓</span></a>
+        <a class="btn btn-secondary" href="https://github.com/phil8-li/open-ios-web-shell"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
+    </div>
+    <noscript><style>.pair,.lab,.footer-stage,[data-copy]{display:none}</style><p>JavaScript runs the simulator. Read the <a href="./index.md">static walkthrough</a> or <a href="./setup.md">run the Swift example</a>.</p></noscript>
+    <div class="pair" data-act>
+      <div class="device">
+        <div class="screen">
+          <div class="statusbar" aria-hidden="true">9:41<i></i><svg viewBox="0 0 49 14"><path d="M1 11v-1m4 1V8m4 3V6m4 5V3M18 5q6-5 12 0m-10 3q4-4 8 0m-5 3h2"/><rect x="34" y="4" width="12" height="7" rx="2"/><path d="M37 7.5h6m5 0h.2"/></svg></div>
+          <div class="address"><svg aria-hidden="true"><use href="#shield"/></svg><span>example.org/draft</span></div>
+          <div class="journal">
+            <img src="./lake.svg" width="360" height="170" alt="Sunrise over an alpine lake">
+            <strong>Lake overlook</strong>
+            <label>Field journal · Edit draft</label>
+            <textarea aria-label="Draft" spellcheck="false" maxlength="2000">Take the ridge trail at sunrise. Bring a map and a pencil.</textarea>
+          </div>
+          <div class="tabs" role="group" aria-label="Journal tabs">
+            <button data-tab="draft" aria-pressed="true"><svg aria-hidden="true"><use href="#draft"/></svg>Draft</button>
+            <button data-tab="guide" aria-pressed="false"><svg aria-hidden="true"><use href="#guide"/></svg>Guide</button>
+            <button data-tab="notes" aria-pressed="false"><svg aria-hidden="true"><use href="#notes"/></svg>Notes</button>
+          </div>
+          <div class="keyboard" aria-hidden="true"></div>
+          <div class="notice" hidden>Web process ended</div>
+        </div>
+      </div>
+      <div class="bridge">
+        <div class="panel-title"><svg aria-hidden="true"><use href="#signal"/></svg>Bridge Inspector <small>v2</small></div>
+        <dl class="readout"><div><dt>Origin</dt><dd class="origin">https://example.org</dd></div><div><dt>Document</dt><dd class="epoch">Connecting…</dd></div></dl>
+        <div class="result" role="status">Switch tabs, then return to your draft.</div>
+        <button class="block"><svg aria-hidden="true"><use href="#shield"/></svg>Block Foreign Redirect</button>
+        <button class="terminate">Simulate Web Process Termination</button>
+      </div>
+    </div>
+  </section>
+  <section id="demo" class="wrap section" aria-labelledby="demo-heading">
+    <div class="section-head"><h2 id="demo-heading">What survives a web process restart?</h2>
+      <p>Edit the draft, switch tabs and end the process. Retry restores the permitted URL and the draft from this page’s memory.</p></div>
+    <div class="pair demo-pair"></div>
+    <template id="trace-template">
+      <details open class="trace"><summary>Last four bridge events</summary><ol></ol></details>
+    </template>
+    <p class="footnote">The browser runs the shipped TypeScript bridge. The phone, process restart and native effects are simulated. In an app, Swift must verify the origin and frame.</p>
+    <div id="protocol" class="lab">
+      <div><h3>Negotiate a bridge version</h3><p>Each v2 peer also speaks v1. Change either side to start a new session, or withhold the native reply.</p>
+        <div class="versions"><label>Web<select id="web"><option>v1</option><option selected>v2</option></select></label><label>Native<select id="native"><option>v1</option><option selected>v2</option></select></label></div>
+        <button id="timeout">Test handshake timeout</button>
+        <div id="connection" role="status"></div>
+      </div>
+      <div><h3>Send a message</h3><p>Try a missing menu grant, replay a sequence or send three insets as one batch.</p>
+        <div class="experiments"><button data-event="menu">Missing capability</button><button data-event="nan">NaN inset</button><button data-event="epoch">Stale epoch</button><button data-event="seq">Replay sequence</button><button data-event="batch">Inset burst</button><button data-event="haptic">Haptic</button><button data-event="sheet">Sheet</button></div>
+        <div id="verdict" role="status"></div>
+      </div>
+      <div><h3>Reader counters</h3><p>Live output from <code>stats()</code></p><dl id="stats"></dl></div>
+    </div>
+    <p class="footnote">Compare <a href="./compare/">Open iOS Web Shell, a custom WKWebView and a browser tab</a>.</p>
+  </section>
+  <section class="wrap section" id="facts" aria-labelledby="facts-heading">
+    <div class="section-head"><h2 id="facts-heading">What’s in the repository</h2></div>
+    <dl class="facts"><div><dt>1–5</dt><dd>Native tabs per shell</dd></div><div><dt>2</dt><dd>Bridge versions</dd></div><div><dt>20</dt><dd>Node tests</dd></div><div><dt>23</dt><dd>XCTest methods</dd></div></dl>
+  </section>
+  <section class="wrap section" id="start" aria-labelledby="start-heading">
+    <div class="section-head"><h2 id="start-heading">Get started with the shell</h2></div>
+    <div class="paths">
+      <article><h3>Clone the example</h3><p>Get the Swift package, TypeScript bridge and two-tab app. For the iPhone simulator, use macOS, Xcode 16+ and XcodeGen.</p>
+        <div class="path-cmd"><code>git clone https://github.com/<wbr>phil8-li/<wbr><span>open-ios-web-shell.git</span></code><code>cd open-ios-web-shell</code><button data-copy aria-label="Copy clone commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
+      </article>
+      <article><h3>Check the web bridge</h3><p>With Node 24 or newer, install the locked dependencies, check the types and run the tests from the repository root.</p>
+        <div class="path-cmd"><code>npm ci</code><code>npm run typecheck &amp;&amp; npm test</code><button data-copy aria-label="Copy test commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
+      </article>
+    </div>
+    <p class="footnote">For the full walkthrough, use the <a href="./setup.md">setup guide for developers and coding agents</a>.</p>
+    <div id="copy-result" role="status"></div>
+  </section>
+  <section class="wrap section" id="contribute" aria-labelledby="contribute-heading">
+    <div class="section-head"><h2 id="contribute-heading">Contribute to the project</h2></div>
+    <ol class="ways">
+      <li><a href="https://github.com/phil8-li/open-ios-web-shell/issues/new" target="_blank" rel="noopener"><h3>Report an issue</h3><p>Share your iOS version, shell mode and a short sequence that reproduces the problem.</p><span>File a bug ↗</span></a></li>
+      <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener"><h3>Open a pull request</h3><p>Run the 20 Node tests and add a regression case for the behavior you change.</p><span>Read the guidelines ↗</span></a></li>
+      <li><a href="https://github.com/phil8-li/open-ios-web-shell/issues/new?title=Proposal%3A%20" target="_blank" rel="noopener"><h3>Suggest a capability</h3><p>Describe the message, the native response and what an older client should do.</p><span>Start a proposal ↗</span></a></li>
+    </ol>
+  </section>
+</main>
+<footer id="footer">
+  <div class="shader-host footer-shader" data-shader-host aria-hidden="true"></div>
+  <div class="footer-stage">
+    <aside class="tweak" aria-labelledby="tweak-title">
+      <h3 id="tweak-title">Try it on this page</h3>
+      <strong>Phone only</strong>
+      <fieldset><legend>Shell Mode</legend><div class="segments"><label><input type="radio" name="mode" value="per" checked>Per-Tab</label><label><input type="radio" name="mode" value="shared">Shared WebView</label></div></fieldset>
+      <fieldset><legend>Protocol</legend><div class="segments"><label><input type="radio" name="version" value="1">v1</label><label><input type="radio" name="version" value="2" checked>v2</label></div></fieldset>
+      <label class="inset">Keyboard Inset <output for="keyboard">0 px</output><input type="range" id="keyboard" min="0" max="340" value="0"></label>
+      <button id="pulse"><svg aria-hidden="true"><use href="#signal"/></svg>Haptic Pulse</button>
+      <div id="effect" role="status"></div>
+      <strong>Whole page</strong>
+      <fieldset><legend>Accent Swatch</legend><div class="swatches">
+        <input type="radio" name="accent" aria-label="Sky" value="sky" checked><input type="radio" name="accent" aria-label="Teal" value="teal"><input type="radio" name="accent" aria-label="Indigo" value="indigo"><input type="radio" name="accent" aria-label="Berry" value="berry">
+      </div></fieldset>
+    </aside>
+    <div class="specimen"><span class="tag">WebShell · v2</span></div>
+  </div>
+  <div class="footer-band">
+    <div class="promise"><strong>Keep your site. Add native tabs.</strong><p>Start with the two-tab Swift example and point it at your own origin.</p>
+      <a class="btn btn-primary" href="#start">Get started</a><a class="btn btn-secondary" href="https://github.com/phil8-li/open-ios-web-shell"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a>
+    </div>
+    <div class="links">
+      <div><strong>Use it</strong><a href="#demo">Simulator</a><a href="./compare/">Compare</a><a href="./setup.md">Setup</a><a href="./index.md">Markdown</a><a href="./llms.txt">llms.txt</a></div>
+      <div><strong>Project</strong><a href="https://github.com/phil8-li/open-ios-web-shell">GitHub</a><a href="https://github.com/phil8-li/open-illustration">Illustration</a><a href="https://github.com/phil8-li/open-icon-library">Icon Library</a><a href="https://github.com/phil8-li/open-design-system">Design System</a><a href="https://github.com/phil8-li/open-note-editor">Note Editor</a></div>
+      <div><strong>Help</strong><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/phil8-li/open-ios-web-shell/issues">Issues</a>
+        <details class="footer-notices"><summary>Licenses</summary><a href="./LICENSE">MIT · code</a><a href="./fonts/LICENSE-Inter.txt">Inter · OFL 1.1</a><a href="./fonts/LICENSE-OFL.txt">Instrument Sans · OFL 1.1</a></details>
+      </div>
+    </div>
+  </div>
+</footer>
+<div id="failure" hidden role="alert">Simulator unavailable. <button>Retry</button> or <a href="./index.md">read the guide</a>.</div>
+<script>
+  document.querySelector('#failure button').onclick = () => location.reload();
+  setTimeout(() => { if (!root.dataset.loaded) document.querySelector('#failure').hidden = false; }, 6500);
+</script>
+</body>
+</html>

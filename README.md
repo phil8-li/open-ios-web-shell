@@ -1,10 +1,31 @@
 # Open iOS Web Shell
 
-Wrap a web app in a native iPhone tab bar with Swift and WKWebView. Includes per-tab or opt-in shared-WebView navigation, canonical same-origin policy enforcement, typed TypeScript bridge validation, version negotiation (v1/v2), and retry/fallback recovery.
+Wrap a web app in a native iPhone tab bar with Swift and WKWebView. Open iOS Web Shell is an open-source MIT project by [Haoyang (Phil) Li](https://github.com/phil8-li).
+
+[Try the browser demo](https://phil8-li.github.io/open-ios-web-shell/) · [Setup guide](https://phil8-li.github.io/open-ios-web-shell/setup.md) · [Compare options](https://phil8-li.github.io/open-ios-web-shell/compare/) · [llms.txt](https://phil8-li.github.io/open-ios-web-shell/llms.txt)
 
 [![Tests](https://github.com/phil8-li/open-ios-web-shell/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-ios-web-shell/actions/workflows/test.yml) · [MIT License](LICENSE)
 
-Requires iOS 16+ and Swift 6 for the native package, and Node 24+ for the TypeScript package. Tabs share an ephemeral (`WKWebsiteDataStore.nonPersistent()`) website data store.
+## Who is it for?
+
+For iOS and web developers who control one HTTPS origin and want native tabs around existing pages. Use a browser for unrelated external sites. The browser demo illustrates the flow; it does not run UIKit or WKWebView.
+
+- Give 1–5 tabs separate histories or opt into a shared web view. Tabs share an ephemeral (`WKWebsiteDataStore.nonPersistent()`) website data store.
+- Enforce same-origin navigation in Swift, offer Retry after failed loads and fall back to the selected URL when navigation goes unacknowledged.
+- Optionally negotiate bridge v1/v2 and validate tab IDs, document epochs, capabilities and sequence numbers in TypeScript.
+
+## Get started from GitHub
+
+Use Git and Node.js 24+ with npm to build and test the TypeScript package. The native example needs Swift 6 and targets iOS 16+.
+
+```sh
+git clone https://github.com/phil8-li/open-ios-web-shell.git
+cd open-ios-web-shell
+npm ci
+npm run typecheck && npm test
+```
+
+`npm test` builds `dist/` before running the Node tests. To use the package in another project, follow the [local package and Xcode setup](https://phil8-li.github.io/open-ios-web-shell/setup.md).
 
 ## Run the two-tab example
 
@@ -133,9 +154,9 @@ function forDocument(result: HandshakeResult) {
 }
 ```
 
-Structured messages require v2, a granted capability and a nonnegative safe `seq`. The reader additionally requires `structured: true`; ordinary readers preserve their old event union. `postNativeRequest` returns whether the request was posted, not whether the host acted. For navigation acks, echo the native sequence as before. CSS sync writes `--webshell-{width,height,top,right,bottom,left,keyboard}` as pixel values, not browser `env()` values. Use a device-width viewport at initial scale 1 for point-to-pixel parity.
+Structured messages require v2, a granted capability and a nonnegative safe `seq`. The reader additionally requires `structured: true`; ordinary readers preserve their old event union. `postNativeRequest` reports whether it posted the request. Only the host knows whether it acted. For navigation acks, echo the native sequence as before. CSS sync writes `--webshell-{width,height,top,right,bottom,left,keyboard}` as pixel values, not browser `env()` values. Use a device-width viewport at initial scale 1 for point-to-pixel parity.
 
-Use a single reader across bursts. Mutable capability arrays and replacements remain live by default. For fixed grants, `snapshotCapabilities: true` builds a `Set` at creation or `reset(epoch, options)`; reset with new options to revoke grants. The reader validates **every** input before replacing adjacent accepted insets. A different accepted event breaks a run. `reader.stats()` and Swift `session.stats()` return counter snapshots (`accepted`, `droppedStaleEpoch`, `droppedStaleSeq`, `droppedMissingCap`, `droppedUnknownTab`, `coalescedInsets`) without payloads; counters span document resets, not all rejections are classified. For repeated URL checks, `createOriginMatcher(trustedOrigin, options)` compiles one policy. JavaScript validation never grants native trust.
+Use a single reader across bursts. Mutable capability arrays and replacements remain live by default. For fixed grants, `snapshotCapabilities: true` builds a `Set` at creation or `reset(epoch, options)`; reset with new options to revoke grants. The reader validates **every** input before replacing adjacent accepted insets. A different accepted event breaks a run. `reader.stats()` and Swift `session.stats()` return counter snapshots (`accepted`, `droppedStaleEpoch`, `droppedStaleSeq`, `droppedMissingCap`, `droppedUnknownTab`, `coalescedInsets`) without payloads. Counters span document resets. Some rejections are unclassified. For repeated URL checks, `createOriginMatcher(trustedOrigin, options)` compiles one policy. JavaScript validation never grants native trust.
 
 ### Warm shared tabs
 
@@ -173,4 +194,4 @@ Released under the [MIT License](LICENSE).
 
 ## Maintainer handoff
 
-Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), [architecture](docs/ARCHITECTURE.md), and [test guide](docs/TESTING.md).
+See [Contributing](CONTRIBUTING.md) for build, site and pull request checks. Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), [architecture](docs/ARCHITECTURE.md), and [test guide](docs/TESTING.md).

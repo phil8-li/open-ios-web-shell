@@ -39,3 +39,9 @@ See [the roadmap](ROADMAP.md) and [verification steps](TESTING.md). Record the c
 ### Swift integration
 
 `WebOrigin` validates canonical HTTPS origins and compares scheme, host, and effective port (matching explicit default ports such as `:443`). `ShellConfig` exposes `webOrigin` and delegates `permits(_:)` to `WebOrigin.trusts(_:)`. Supply trusted configuration only, enable HTTP loopback solely inside `#if DEBUG`, and apply route restrictions via `NavigationProvider` only after `NavigationPolicy` approves the origin.
+
+## Browser simulator and Pages
+
+The [landing page](https://phil8-li.github.io/open-ios-web-shell/) runs the built web module against synthetic iOS peers. The bounded journal is page memory, not device storage. The simulator does not replace the Swift tests, iPhone keyboard checks or a WebContent process restart on hardware.
+
+Run `node site/serve.mjs` after `npm run build` for a project-subpath preview. See [Contributing](../CONTRIBUTING.md) for the static checks. `node site/stage.mjs <empty-directory>` uses the same allowlist as Pages. Check all four protocol combinations, timeout and reconnect, stale messages after termination, tab restoration, keyboard offsets and the JS-disabled guide before deploying. Site assets do not belong in the package export list.

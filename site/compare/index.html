@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compare Open iOS Web Shell with other iPhone web views</title>
+  <meta name="description" content="Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="https://phil8-li.github.io/open-ios-web-shell/compare/">
+  <link rel="alternate" type="text/markdown" href="./index.md" title="Comparison in Markdown">
+  <link rel="alternate" type="text/plain" href="../llms.txt" title="Agent index">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Open iOS Web Shell">
+  <meta property="og:title" content="Compare Open iOS Web Shell with other iPhone web views">
+  <meta property="og:description" content="Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.">
+  <meta property="og:url" content="https://phil8-li.github.io/open-ios-web-shell/compare/">
+  <meta property="og:image" content="https://phil8-li.github.io/open-ios-web-shell/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="A trail journal in a simulated iPhone, beside its live bridge inspector">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Compare Open iOS Web Shell with other iPhone web views">
+  <meta name="twitter:description" content="Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.">
+  <meta name="twitter:image" content="https://phil8-li.github.io/open-ios-web-shell/og.jpg">
+  <meta name="twitter:image:alt" content="A trail journal in a simulated iPhone, beside its live bridge inspector">
+  <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    .compare-page main { width: min(var(--wrap), 100% - 2 * var(--gutter)); margin: auto; padding-block: 2rem 5rem; }
+    .compare-page nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+    .compare-page main a { color: var(--accent-text); text-decoration: underline; text-underline-offset: .25em; padding-block: .5rem; }
+    .compare-page h1 { max-width: 23ch; margin: 4rem 0 1.5rem; }
+    .compare-page h2 { margin: 4rem 0 1.5rem; }
+    .compare-page p { max-width: 69ch; margin: .5rem 0 1rem; color: var(--text-2); }
+    .compare-page .matrix { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-frame); }
+    .compare-page table { width: 100%; min-width: 48rem; border-collapse: collapse; }
+    .compare-page :is(th, td) { padding: 1rem; text-align: left; vertical-align: top; }
+    .compare-page th { font-weight: 600; }
+    .compare-page thead { background: var(--surface); }
+    .compare-page tbody tr, .compare-page article { border-top: 1px solid var(--line); }
+    .compare-page article { padding-block: 1.25rem .25rem; }
+    .compare-page nav:last-child { margin-top: 2rem; }
+  </style>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#author",
+      "@type": "Person",
+      "name": "Haoyang (Phil) Li",
+      "alternateName": "phil8-li",
+      "url": "https://github.com/phil8-li"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#website",
+      "@type": "WebSite",
+      "name": "Open iOS Web Shell",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "inLanguage": "en"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#project",
+      "@type": "SoftwareSourceCode",
+      "name": "Open iOS Web Shell",
+      "description": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript helpers validate messages between your web pages and the app.",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "license": "https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE",
+      "codeRepository": "https://github.com/phil8-li/open-ios-web-shell",
+      "programmingLanguage": [
+        "Swift",
+        "TypeScript"
+      ],
+      "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/compare/#page",
+      "@type": "WebPage",
+      "name": "Compare Open iOS Web Shell with other iPhone web views",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/compare/",
+      "description": "Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.",
+      "dateModified": "2026-12-22",
+      "isPartOf": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#website"
+      },
+      "about": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#project"
+      },
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "inLanguage": "en",
+      "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg",
+      "mainEntity": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/compare/#faq"
+      }
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/compare/#faq",
+      "@type": "FAQPage",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/compare/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Do I need a JavaScript bridge?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. The two-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Should I share one web view?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Start with separate views for independent back stacks. Share one if your web router can handle tab changes and restore state. Test focus, drafts and memory use on an iPhone before deciding."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can a TypeScript check make a page trusted?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens to an unfinished note?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A tab can keep an open page in memory. A process restart can lose it. Save approved drafts separately, scope them to the account and origin, and clear them on sign-out."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does the browser demo run iOS?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+</head>
+<body class="compare-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <main id="main" tabindex="-1">
+    <nav aria-label="Project"><a href="../">← Open iOS Web Shell</a><a href="../setup.md">Get started</a><a href="https://github.com/phil8-li/open-ios-web-shell">GitHub</a></nav>
+    <h1>Compare Open iOS Web Shell with other iPhone web views</h1>
+    <p>Choose Open iOS Web Shell when you own a web app on one origin and want native iPhone tabs without rewriting its screens.</p>
+    <p>Build your own WKWebView container if your app needs a custom navigation stack or several trusted origins. Open a browser tab for an outside site that needs no native controls.</p>
+    <h2 id="options">Side by side</h2>
+    <div class="matrix" tabindex="0" role="region" aria-labelledby="options">
+      <table>
+        <thead><tr><th scope="col">Decision</th><th scope="col">Open iOS Web Shell</th><th scope="col">Custom WKWebView</th><th scope="col">Browser tab</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Tab history</th><td>Separate by default, shared view optional</td><td>You choose how many views to manage</td><td>The browser manages history</td></tr>
+          <tr><th scope="row">Navigation policy</th><td>One trusted origin, optional route restrictions</td><td>You implement delegate checks</td><td>The browser handles links</td></tr>
+          <tr><th scope="row">Native messages</th><td>Optional versioned bridge with validation helpers</td><td>You define and validate the protocol</td><td>No app-owned WebKit handler</td></tr>
+          <tr><th scope="row">Failed loads</th><td>Retry in the shell</td><td>You build the error screen</td><td>Browser reload controls</td></tr>
+          <tr><th scope="row">What you ship</th><td>A Swift app and your web pages</td><td>A Swift or Objective-C app and your web pages</td><td>A web address</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h2 id="faq">Frequently asked questions</h2>
+    <article><h3>Do I need a JavaScript bridge?</h3><p>No. The two-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page.</p></article>
+    <article><h3>Should I share one web view?</h3><p>Start with separate views for independent back stacks. Share one if your web router can handle tab changes and restore state. Test focus, drafts and memory use on an iPhone before deciding.</p></article>
+    <article><h3>Can a TypeScript check make a page trusted?</h3><p>No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities.</p></article>
+    <article><h3>What happens to an unfinished note?</h3><p>A tab can keep an open page in memory. A process restart can lose it. Save approved drafts separately, scope them to the account and origin, and clear them on sign-out.</p></article>
+    <article><h3>Does the browser demo run iOS?</h3><p>No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone.</p></article>
+    <nav aria-label="Resources"><a href="./index.md">Comparison in Markdown</a><a href="../llms.txt">Agent index</a><a href="../">Try the demo</a></nav>
+  </main>
+</body>
+</html>

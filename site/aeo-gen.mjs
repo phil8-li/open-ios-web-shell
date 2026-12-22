@@ -1,0 +1,329 @@
+// Run from any directory. --check compares bytes without touching the checkout.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import entity from './entity.json' with { type: 'json' }
+import pkg from '../package.json' with { type: 'json' }
+
+export const site = import.meta.dirname
+const { name, author, owner, url, updated, summary, facts, comparison } = entity
+export const repo = pkg.repository.url.replace(/^git\+|\.git$/g, '')
+export const commands = [`git clone ${repo}.git`, `cd ${repo.split('/').at(-1)}`, ...entity.verify]
+const license = `${repo}/blob/main/LICENSE`
+const comparisonUrl = `${url}compare/`
+const image = `${url}og.jpg`
+const imageAlt = 'A trail journal in a simulated iPhone, beside its live bridge inspector'
+const intro = `${name} by ${author} (${owner}) is an open-source ${pkg.license} project. ${summary}`
+const counts = `${facts.tabs} native tabs · ${facts.versions.length} protocol versions (${facts.versions.map(n => `v${n}`).join(' and ')}) · ${facts.nodeTests} Node tests · ${facts.swiftTests} XCTest methods`
+const setup = '```sh\n' + commands.join('\n') + '\n```'
+const links = `- [Browser demo](${url})
+- [Code and API examples](${repo}#readme)
+- [Architecture](${repo}/blob/main/docs/ARCHITECTURE.md)
+- [Tests and device checks](${repo}/blob/main/docs/TESTING.md)
+- [Contributing](${repo}/blob/main/CONTRIBUTING.md)
+- [${pkg.license} license](${license})`
+const guides = `- [Step-by-step setup](${url}setup.md)
+- [Compare approaches and read the FAQ](${comparisonUrl}index.md)`
+const index = `# ${name}
+
+> ${intro}
+
+${counts}
+
+## Who is it for?
+
+${comparison.fit} ${comparison.alternative}
+
+## Try the browser demo
+
+[Open the simulator](${url}#demo). It runs the shipped TypeScript bridge. The phone, process termination and native effects are simulations, not UIKit or WKWebView.
+
+1. Edit the field journal draft, switch to Guide and return. Block a foreign redirect. The selected page should stay on the trusted origin.
+2. Simulate web process termination and tap Retry. The demo restores the permitted URL and the draft from page memory. A real app must manage its own storage.
+3. Switch the web and native versions. With a v1 peer, both sides use v1. Withhold a handshake reply to see the fallback to ordinary web navigation.
+4. Send a stale epoch or replay a sequence. Watch the reader counters for rejected messages. Try an inset burst to see the reader combine updates.
+
+The footer lets you compare per-tab and shared views, vary the keyboard inset and preview a haptic request. The accent swatch applies to the whole page.
+
+## How the native shell works
+
+${entity.features.map(([title, body]) => `### ${title}\n\n${body}`).join('\n\n')}
+
+## Get started
+
+Use Git, Node.js 24+ and npm to run the TypeScript checks from source:
+
+${setup}
+
+The Swift package is named WebShell. Use Swift 6 and Xcode 16+ on macOS for the iOS example. The TypeScript package is ${pkg.name}. JavaScript checks never establish native trust.
+
+${guides}
+- [Agent index](${url}llms.txt)
+
+## Contribute
+
+[Report a bug or suggest a change](${repo}/issues) with a short example and steps to reproduce. For a patch, include tests and note what you checked on a device.
+
+${links}
+`
+const llms = `# ${name}
+
+> ${intro}
+
+## Start here
+
+${guides}
+- [Homepage in Markdown](${url}index.md)
+
+## Facts
+
+${counts}
+
+- WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Authentication, message injection and persistent storage belong to the app.
+- ${pkg.name}: TypeScript helpers, Node.js 24+ for tests. The browser demo is not an iOS runtime.
+
+${setup}
+
+## Source and verification
+
+${links}
+`
+const runbook = `# Set up ${name}
+
+${intro}
+
+Use public source and synthetic data. If the checkout already exists, start in its root and skip the clone and cd commands. Stop on the first failed command and report the error. Ask before changing another project or using credentials.
+
+## 1. Check prerequisites
+
+Run \`git --version\`, \`node --version\` and \`npm --version\`. Use Node.js 24 or later. The bridge tests work without Xcode. For native checks use macOS with Swift 6, Xcode 16+, an installed iOS Simulator runtime, XcodeGen and Python 3.
+
+## 2. Clone and verify the TypeScript bridge
+
+${setup}
+
+The type check should exit cleanly. The test script compiles the package to dist/ and runs ${facts.nodeTests} Node tests. Expect zero failures. To check duplicate handling, run from the same directory:
+
+\`\`\`sh
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { createNavigationEventReader, createTabGuard } from '${pkg.name}'
+const read = createNavigationEventReader('demo', createTabGuard(['home', 'guide']), {
+  version: 2, requireSeq: true, capabilities: ['navigation']
+})
+const message = { type: 'navigate', version: 2, epoch: 'demo', seq: 1, tab: 'guide' }
+assert.equal(read(message)?.tab, 'guide')
+assert.equal(read(message), null)
+JS
+\`\`\`
+
+Success is silent. The fixed document identifier is a test fixture only. Supply a fresh unpredictable identifier for each real document.
+
+## 3. Optional: test an installed consumer
+
+This creates a local tarball and installs it in a new temporary npm project. It does not require a registry release of ${name}.
+
+\`\`\`sh
+work=$(mktemp -d)
+tarball=$(npm pack --silent --pack-destination "$work")
+mkdir "$work/consumer"
+(
+  set -e
+  cd "$work/consumer"
+  npm init -y
+  npm install --no-audit --no-fund "$work/$tarball"
+  node --input-type=module -e "import { readIOSBridge } from '${pkg.name}'; console.log(readIOSBridge(null))"
+)
+\`\`\`
+
+The last line should print \`null\`: the consumer imported the package and rejected a missing bridge.
+
+## 4. Run the native example on macOS
+
+In the repository root:
+
+\`\`\`sh
+swift test
+python3 -m http.server 8080 --bind 127.0.0.1 --directory Example/web
+\`\`\`
+
+Leave that terminal running. From another terminal at the repository root:
+
+\`\`\`sh
+cd Example && xcodegen generate && open Demo.xcodeproj
+\`\`\`
+
+Run Demo in Debug on an iPhone simulator. Type a note in Home, visit Guide and return. The note should remain. The external link in Guide should be blocked. Stop the server, reload a page, restart the server and tap Retry. The example uses loopback HTTP in Debug only and does not inject a bridge.
+
+For an existing iOS app, add this checkout as a local Swift package in Xcode. Link WebShell, import it and use [the Swift example](${repo}#swift-integration) with your own canonical HTTPS origin. Check keyboard input, focus and web process recovery on a real phone.
+
+## Troubleshooting
+
+- Dependency failure: verify Node.js 24+, network access and the checked-in lockfile. Run npm ci from the root, not Example/.
+- Missing package export: run npm run build in the checkout, then repeat the smoke test.
+- Blank example: check that the server shows the Home page at http://127.0.0.1:8080/ and that Demo uses Debug. Do not weaken release network policy.
+- No Apple tools: record native checks as unverified. The browser demo and Node tests cannot validate WebKit behavior.
+
+${links}
+`
+
+const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+function schema(compare) {
+  const page = compare ? comparison : entity
+  const pageUrl = compare ? comparisonUrl : url
+  const person = { '@id': `${url}#author` }
+  const website = { '@id': `${url}#website` }
+  const project = { '@id': `${url}#project` }
+  const graph = [
+    { ...person, '@type': 'Person', name: author, alternateName: owner, url: `https://github.com/${owner}` },
+    { ...website, '@type': 'WebSite', name, url, author: person, inLanguage: 'en' },
+    { ...project, '@type': 'SoftwareSourceCode', name, description: summary, url, author: person,
+      license, codeRepository: repo, programmingLanguage: ['Swift', 'TypeScript'], image },
+    { '@id': `${pageUrl}#page`, '@type': 'WebPage', name: page.title, url: pageUrl, description: page.description,
+      dateModified: updated, isPartOf: website, about: project, author: person, inLanguage: 'en', image,
+      mainEntity: compare ? { '@id': `${pageUrl}#faq` } : project },
+  ]
+  if (compare) graph.push({
+    '@id': `${pageUrl}#faq`, '@type': 'FAQPage', url: `${pageUrl}#faq`,
+    mainEntity: comparison.faq.map(([question, answer]) => ({
+      '@type': 'Question', name: question, acceptedAnswer: { '@type': 'Answer', text: answer },
+    })),
+  })
+  const json = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }, null, 2)
+  return `<script type="application/ld+json">\n${json.replaceAll('<', '\\u003c')}\n</script>`
+}
+
+export function renderHome(source) {
+  const start = '<!-- AEO:JSONLD:START -->'
+  const end = '<!-- AEO:JSONLD:END -->'
+  const head = source.split('</head>')[0]
+  if (head.split(start).length !== 2 || head.split(end).length !== 2 || head.indexOf(start) >= head.indexOf(end)) {
+    throw new Error('Expected one ordered pair of AEO:JSONLD markers in the homepage head')
+  }
+  const indent = head.split(start)[0].match(/[ \t]*$/)[0]
+  return source.slice(0, head.indexOf(start) + start.length) + `\n${indent}${schema(false)}\n${indent}` + source.slice(head.indexOf(end))
+}
+
+const { columns, rows, faq, fit, alternative, title, description } = comparison
+const comparisonMarkdown = `# ${title}
+
+${fit}
+
+${alternative}
+
+## Side by side
+
+${[columns, columns.map(() => '---'), ...rows].map(row => `| ${row.join(' | ')} |`).join('\n')}
+
+## Frequently asked questions
+
+${faq.map(([q, a]) => `### ${q}\n\n${a}`).join('\n\n')}
+
+[Comparison page](${comparisonUrl}) · [Home](${url}) · [Setup](${url}setup.md) · [Agent index](${url}llms.txt) · [Source](${repo})
+`
+const comparisonHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escape(title)}</title>
+  <meta name="description" content="${escape(description)}">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="${comparisonUrl}">
+  <link rel="alternate" type="text/markdown" href="./index.md" title="Comparison in Markdown">
+  <link rel="alternate" type="text/plain" href="../llms.txt" title="Agent index">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="${escape(name)}">
+  <meta property="og:title" content="${escape(title)}">
+  <meta property="og:description" content="${escape(description)}">
+  <meta property="og:url" content="${comparisonUrl}">
+  <meta property="og:image" content="${image}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="${escape(imageAlt)}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${escape(title)}">
+  <meta name="twitter:description" content="${escape(description)}">
+  <meta name="twitter:image" content="${image}">
+  <meta name="twitter:image:alt" content="${escape(imageAlt)}">
+  <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../styles.css">
+  <style>
+    .compare-page main { width: min(var(--wrap), 100% - 2 * var(--gutter)); margin: auto; padding-block: 2rem 5rem; }
+    .compare-page nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+    .compare-page main a { color: var(--accent-text); text-decoration: underline; text-underline-offset: .25em; padding-block: .5rem; }
+    .compare-page h1 { max-width: 23ch; margin: 4rem 0 1.5rem; }
+    .compare-page h2 { margin: 4rem 0 1.5rem; }
+    .compare-page p { max-width: 69ch; margin: .5rem 0 1rem; color: var(--text-2); }
+    .compare-page .matrix { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-frame); }
+    .compare-page table { width: 100%; min-width: 48rem; border-collapse: collapse; }
+    .compare-page :is(th, td) { padding: 1rem; text-align: left; vertical-align: top; }
+    .compare-page th { font-weight: 600; }
+    .compare-page thead { background: var(--surface); }
+    .compare-page tbody tr, .compare-page article { border-top: 1px solid var(--line); }
+    .compare-page article { padding-block: 1.25rem .25rem; }
+    .compare-page nav:last-child { margin-top: 2rem; }
+  </style>
+  ${schema(true)}
+</head>
+<body class="compare-page">
+  <a class="skip" href="#main">Skip to content</a>
+  <main id="main" tabindex="-1">
+    <nav aria-label="Project"><a href="../">← ${escape(name)}</a><a href="../setup.md">Get started</a><a href="${repo}">GitHub</a></nav>
+    <h1>${escape(title)}</h1>
+    <p>${escape(fit)}</p>
+    <p>${escape(alternative)}</p>
+    <h2 id="options">Side by side</h2>
+    <div class="matrix" tabindex="0" role="region" aria-labelledby="options">
+      <table>
+        <thead><tr>${columns.map(c => `<th scope="col">${escape(c)}</th>`).join('')}</tr></thead>
+        <tbody>
+${rows.map(([key, ...values]) => `          <tr><th scope="row">${escape(key)}</th>${values.map(v => `<td>${escape(v)}</td>`).join('')}</tr>`).join('\n')}
+        </tbody>
+      </table>
+    </div>
+    <h2 id="faq">Frequently asked questions</h2>
+${faq.map(([q, a]) => `    <article><h3>${escape(q)}</h3><p>${escape(a)}</p></article>`).join('\n')}
+    <nav aria-label="Resources"><a href="./index.md">Comparison in Markdown</a><a href="../llms.txt">Agent index</a><a href="../">Try the demo</a></nav>
+  </main>
+</body>
+</html>
+`
+export const bots = ['*', 'Googlebot', 'Google-Extended', 'OAI-SearchBot', 'GPTBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot', 'Perplexity-User', 'Applebot', 'Applebot-Extended', 'bingbot']
+const robots = bots.map(bot => `User-agent: ${bot}\nAllow: /\n`).join('\n') + `\nSitemap: ${url}sitemap.xml\n`
+export const paths = ['', 'compare/', 'index.md', 'setup.md', 'compare/index.md', 'llms.txt']
+const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${paths.map(path => `  <url><loc>${url}${path}</loc><lastmod>${updated}</lastmod></url>`).join('\n')}
+</urlset>
+`
+export const guidesByPath = {
+  'index.md': index, 'setup.md': runbook, 'llms.txt': llms,
+  'compare/index.html': comparisonHtml, 'compare/index.md': comparisonMarkdown,
+  'robots.txt': robots, 'sitemap.xml': sitemap,
+}
+
+export function generate(files, check) {
+  for (const [path, expected] of Object.entries(files)) {
+    const target = join(site, path)
+    if (existsSync(target) && readFileSync(target, 'utf8') === expected) continue
+    if (check) {
+      console.error(`Stale or missing: site/${path}`)
+      process.exitCode = 1
+    } else {
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, expected)
+      console.log(`Updated site/${path}`)
+    }
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { values } = parseArgs({ options: { check: { type: 'boolean' } } })
+  const home = readFileSync(join(site, 'index.html'), 'utf8')
+  generate({ ...guidesByPath, 'index.html': renderHome(home) }, values.check)
+  if (!process.exitCode) console.log('AEO files are current.')
+}

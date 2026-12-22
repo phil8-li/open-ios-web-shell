@@ -1,0 +1,32 @@
+# Open iOS Web Shell
+
+> Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript helpers validate messages between your web pages and the app.
+
+## Start here
+
+- [Step-by-step setup](https://phil8-li.github.io/open-ios-web-shell/setup.md)
+- [Compare approaches and read the FAQ](https://phil8-li.github.io/open-ios-web-shell/compare/index.md)
+- [Homepage in Markdown](https://phil8-li.github.io/open-ios-web-shell/index.md)
+
+## Facts
+
+1–5 native tabs · 2 protocol versions (v1 and v2) · 20 Node tests · 23 XCTest methods
+
+- WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Authentication, message injection and persistent storage belong to the app.
+- @phil8-li/open-ios-web-shell: TypeScript helpers, Node.js 24+ for tests. The browser demo is not an iOS runtime.
+
+```sh
+git clone https://github.com/phil8-li/open-ios-web-shell.git
+cd open-ios-web-shell
+npm ci
+npm run typecheck && npm test
+```
+
+## Source and verification
+
+- [Browser demo](https://phil8-li.github.io/open-ios-web-shell/)
+- [Code and API examples](https://github.com/phil8-li/open-ios-web-shell#readme)
+- [Architecture](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/ARCHITECTURE.md)
+- [Tests and device checks](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TESTING.md)
+- [Contributing](https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md)
+- [MIT license](https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE)
