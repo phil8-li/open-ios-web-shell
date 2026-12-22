@@ -955,3 +955,454 @@ test("reentrant reads and same-epoch resets cannot overwrite accepted insets or 
   assert.deepEqual(resetter.readBatch([{ ...inset, seq: 1 }, navigate]), [])
   assert.equal(resetter.getLastSeq(), null)
 })
+
+import { readFileSync } from "node:fs"
+import * as api from "./dist/index.js"
+
+const origin = "https://example.org"
+const destinations = ["home", "guide", "notes", "tasks", "settings"].map(id => ({ id, path: `/${id}` }))
+const config = { origin, destinations, mode: "shared" }
+const frame = { isMainFrame: true, sourceOrigin: origin }
+const confirm = { type: "chrome", status: "confirmed" }
+const peer = { platform: "ios", version: 2, epoch: "boot", capabilities: ["navigation", "chrome"], postMessage() {} }
+
+test("handshake snapshots epoch once and never overwrites a reentrant fallback", async () => {
+  for (const operation of ["dispose", "fallback"]) {
+    const controller = createHandshakeController()
+    const accepted = controller.acceptBridge({ ...peer, postMessage() { controller[operation]() } })
+    assert.equal(accepted, false)
+    assert.equal(controller.getState(), "fallback")
+    assert.deepEqual(await controller.promise, { mode: "web", reason: operation === "dispose" ? "aborted" : "timeout" })
+    assert.equal(controller.getResult(), await controller.promise)
+    assert.equal(controller.acknowledgeNavigation("home"), false)
+  }
+  const nested = createHandshakeController()
+  let acceptedNested
+  assert.equal(nested.acceptBridge({ ...peer, postMessage() { acceptedNested = nested.acceptBridge(peer) } }), true)
+  assert.equal(acceptedNested, false)
+  let reads = 0, sent
+  const connected = await createHandshakeController().start({
+    ...peer, get epoch() { return String(++reads) }, postMessage(message) { sent = message.epoch },
+  })
+  assert.equal(reads, 1)
+  assert.equal(connected.epoch, sent)
+})
+
+test("direct and polled getters both report incompatible iOS versions without waiting for timeout", async () => {
+  const unsupported = { ...peer, version: 3, supportedVersions: [3] }
+  for (const delay of [0, 1]) {
+    let calls = 0
+    const result = await waitForBridgeHandshake(() => calls++ < delay ? undefined : unsupported,
+      { timeoutMs: delay ? 500 : 0, pollIntervalMs: 1 })
+    assert.deepEqual(result, { mode: "web", reason: "unsupported-version" })
+    assert.equal(calls, delay + 1)
+  }
+})
+
+test("URL trust rejects lossy raw spellings on both authority paths; @ outside authority is valid", () => {
+  for (const prefix of [origin, origin.toUpperCase(), origin + ":443"]) {
+    for (const code of [...Array.from({ length: 33 }, (_, i) => i), 92, 127]) {
+      const c = String.fromCharCode(code)
+      for (const suffix of ["/a" + c + "z", "?x=" + c, "#" + c]) assert.equal(isValidOrigin(prefix + suffix, origin), false)
+    }
+    for (const suffix of ["/p@q", "?a=@example.com", "#@x", "/path:/foo", "/a%20b?q=%25#%40"]) {
+      assert.equal(isValidOrigin(prefix + suffix, origin), true)
+    }
+  }
+  assert.equal(isValidOrigin("https://%65xample.org/guide", origin), false)
+  assert.equal(isValidOrigin("https://example%2eorg/guide", origin), false)
+  assert.equal(isValidOrigin("https:example.org/path://other", origin), false)
+  for (const suffix of [":", ":/", ":?", ":#", "\\@evil.org", ":4430/", ":443@evil.org"]) {
+    assert.equal(isValidOrigin(origin + suffix, origin), false)
+  }
+  for (let i = 0; i < 40; i++) {
+    const host = `https://demo${i}.example.org`
+    assert.equal(isValidOrigin(host + ":443/x", host), true)
+    assert.equal(isValidOrigin(origin, host), false)
+  }
+  assert.equal(isValidOrigin("http://localhost:80/x", "http://localhost", { allowLoopback: true }), true)
+  assert.equal(isValidOrigin("http://localhost:80/x", "http://localhost"), false)
+})
+
+test("restore replaces drafts atomically with the last valid entries, not the last raw entries", () => {
+  const store = createWarmTabStateStore({ maxTabs: 2, maxEntryBytes: 64 })
+  store.set("local", { draft: "unsaved" })
+  for (const invalid of [undefined, null, {}, [null, ["a", {}], ["b", { draft: "x".repeat(100) }]]]) {
+    assert.equal(store.restore(invalid), 0)
+    assert.equal(store.get("local").draft, "unsaved")
+  }
+  const item = id => [id, { draft: id }]
+  assert.equal(store.restore([item("a"), item("b"), null, item("c"), null, ["bad", {}]]), 2)
+  assert.deepEqual(store.snapshot(), [item("b"), item("c")])
+  assert.equal(store.restore([]), 0)
+  assert.equal(store.size, 0)
+})
+
+test("warm entry limits match exact UTF-8 JSON bytes for escapes, number formats and surrogate boundaries", () => {
+  const samples = ["", "abc", "\"\\", "🍎🧭", "\ud800", "\udfff", "\udfff\ud800", "\ud800\ud800\udc00",
+    "\x7f\u0080\u07ff\u0800\uffff", "中文", "\u2028\u2029", "a".repeat(127), "\u0001".repeat(100),
+    ...Array.from({ length: 32 }, (_, i) => String.fromCharCode(i))]
+  const encoder = new TextEncoder()
+  for (const draft of samples) for (const tab of ["a", "🍎\n", "\ud800", "x\"\\"]) {
+    for (const state of [{ draft }, { draft, scrollX: -0 }, { draft, scrollY: Number.MIN_VALUE },
+      { draft, scrollX: -Number.MAX_VALUE, scrollY: -0.0000010000000000000002 }]) {
+      const bytes = encoder.encode(JSON.stringify([tab, state])).length
+      assert.equal(createWarmTabStateStore({ maxEntryBytes: bytes }).set(tab, state), true)
+      assert.equal(createWarmTabStateStore({ maxEntryBytes: bytes - 1 }).set(tab, state), false)
+    }
+  }
+})
+
+test("viewport coalescing is opt-in and respects action, navigate and inset barriers", () => {
+  const reader = createNavigationEventReader(v2.epoch, acceptsHome, {
+    structured: true, version: [1, 2], capabilities: ["viewport", "action", "insets", "navigation"],
+  })
+  const events = [viewport, viewport, { ...v2, type: "action", revision: 0, id: "test" }, viewport,
+    { ...v2, type: "navigate", tab: "home" }, viewport, inset, inset, viewport, viewport]
+    .map((event, i) => ({ ...event, seq: i + 1 }))
+  assert.equal(reader.readBatch(events).length, events.length)
+  reader.reset(v2.epoch)
+  const output = reader.readBatch(events, { coalesceViewport: true, coalesceInsets: true })
+  assert.deepEqual(output.map(event => event.seq), [2, 3, 4, 5, 6, 8, 10])
+  assert.equal(reader.stats().coalescedInsets, 1)
+  assert.equal(Object.keys(reader.stats()).length, 6)
+  const nextPolicy = { version: 1, capabilities: ["viewport"] }
+  reader.reset(v2.epoch, nextPolicy)
+  nextPolicy.version = 2
+  assert.equal(reader(viewport), null)
+  reader.reset(v2.epoch, nextPolicy)
+  assert.equal(reader(viewport).type, "viewport")
+})
+
+test("prototype keys and unsafe theme values are rejected without rejecting ordinary CSS values", () => {
+  const reader = createNavigationEventReader(v2.epoch, acceptsHome, { version: 2, structured: true })
+  for (const type of ["__proto__", "toString", "constructor", "prototype", "hasOwnProperty"]) {
+    assert.equal(reader({ ...v2, type }), null)
+  }
+  const theme = value => reader({ ...v2, type: "theme", colorScheme: "light", tokens: { accent: value } })
+  for (const value of ["8px", "#0B57D0", "1rem", "0 2px 8px rgba(0,0,0,0.12)"]) assert.equal(theme(value).tokens.accent, value)
+  for (const value of ["\x00", "\x7f", "red\n", "a;b", "a{", "b}", "URL (x)", "expression(x)", "u/**/rl(x)", "\\75rl(x)"]) {
+    assert.equal(theme(value), null)
+  }
+})
+
+test("chrome messages require structured mode, v2, explicit capability, valid status and monotonic seq", () => {
+  const message = { ...v2, ...confirm, seq: 1 }
+  const policy = { version: 2, capabilities: ["chrome"] }
+  assert.equal(readNavigationEvent(message, v2.epoch, acceptsHome, policy), null)
+  for (const options of [policy, { structured: true, version: 2 }, { ...policy, structured: true, capabilities: [] }]) {
+    assert.equal(createNavigationEventReader(v2.epoch, acceptsHome, options)(message), null)
+  }
+  const read = createNavigationEventReader(v2.epoch, acceptsHome, { ...policy, version: [1, 2], structured: true })
+  for (const invalid of [{ version: 1 }, { seq: undefined }, { status: "requested" }, { epoch: "old" }]) {
+    assert.equal(read({ ...message, ...invalid }), null)
+  }
+  assert.deepEqual(read(message), { ...confirm, seq: 1 })
+  assert.equal(read(message), null)
+  assert.equal(read({ ...message, status: "released", seq: 2 }).status, "released")
+})
+
+test("deep links use longest segment match and validate raw paths before normalization", () => {
+  const routes = [...destinations, { id: "advanced", path: "/guide/advanced/" }]
+  const url = origin + "/guide/advanced/chapter?q=@a#top"
+  assert.deepEqual(api.resolveDeepLink(url, origin, routes), {
+    destinationId: "advanced", path: "/guide/advanced/chapter", search: "?q=@a", hash: "#top", url,
+  })
+  for (const bad of ["//example.org/guide", "https://@example.org/guide", "https://foreign.org/guide",
+    origin + "//guide", origin + "/guide//x", origin + "/guides", origin + "/guide/../notes",
+    origin + "/guide/%2e%2E/notes", origin + "/guide/%2f", origin + "/guide/%5c", origin + "/guide/\\x",
+    origin + "/guide/%00", origin + "/guide/\t"]) assert.equal(api.resolveDeepLink(bad, origin, routes), null, bad)
+  assert.equal(api.resolveDeepLink(origin + "/guides", origin, [...routes, { id: "root", path: "/" }]).destinationId, "root")
+})
+
+test("fragment policy distinguishes reloads, back/forward fragment removal and new documents", () => {
+  const base = origin + "/home?q=1", a = base + "#a", b = base + "#b"
+  for (const [from, to] of [[a, b], [base, b], [base, base + "#"], [a, "HTTPS://EXAMPLE.ORG:443/home?q=1#b"]]) {
+    assert.equal(api.isSameDocumentNavigation(from, to), true)
+    assert.equal(api.isSameDocumentNavigation(from, to, { isReload: true }), false)
+    assert.equal(api.isSameDocumentNavigation(from, to, { hasActiveSession: false }), false)
+  }
+  for (const to of [base, a, origin + "/home?q=2#b", origin + "/other?q=1#b"]) assert.equal(api.isSameDocumentNavigation(a, to), false)
+  assert.equal(api.isSameDocumentNavigation(a, base, { isBackForward: true }), true)
+})
+
+test("popup, retry and frame policies require an allowlisted origin and an active main frame", () => {
+  const other = "https://other.example.org", url = other + "/guide", start = origin + "/home"
+  const policy = { allowedOrigins: [other] }
+  assert.deepEqual(api.classifyPopupIntent("/bad", origin), { action: "blocked", reason: "invalid-url" })
+  assert.deepEqual(api.classifyPopupIntent(url, origin), { action: "blocked", reason: "untrusted-origin" })
+  assert.deepEqual(api.classifyPopupIntent(url, origin, policy), { action: "same-origin", url })
+  assert.equal(api.resolveRetryUrl(url, origin, start, origin, policy), url)
+  assert.equal(api.resolveRetryUrl(url, origin, start, origin), origin)
+  assert.equal(api.resolveRetryUrl(null, url, start, origin), start)
+  assert.equal(api.resolveRetryUrl(url, null, url, origin), null)
+  const h = api.createLifecycleTestHarness({ ...config, ...policy })
+  const c = h.controller
+  assert.equal(c.handleIncomingMessage({ ...confirm, version: 2, epoch: c.getState().epoch, seq: 10 }), false)
+  h.setMainFrame(false)
+  assert.equal(h.send({ ...confirm, seq: 10 }), false)
+  h.setMainFrame(true)
+  assert.equal(h.send({ ...confirm, seq: 10 }, { ...frame, sourceOrigin: other }), false)
+  assert.equal(h.send({ ...confirm, seq: 10 }, { ...frame, sourceOrigin: "https://foreign.org" }), false)
+  assert.equal(h.send({ ...confirm, seq: 1 }), true)
+  assert.equal(c.getMetrics().rejectedNonMainFrame, 2)
+  assert.equal(c.getMetrics().rejectedOrigin, 2)
+  assert.equal(c.handlePopup("https://foreign.org"), false)
+  assert.equal(c.routeDeepLink(url), true)
+  assert.equal(c.getState().activeTab, "guide")
+  assert.equal(h.connect(), true)
+  assert.equal(h.send(confirm, frame), false)
+  assert.equal(h.send(confirm), true)
+  assert.equal(c.handlePopup(other + "/guide/help"), true)
+  assert.equal(c.getActiveViewCount(), 1)
+  c.dispose()
+})
+
+test("all old/new page and host combinations plus no peer keep web controls until explicit v2 confirmation", () => {
+  for (const [host, versions, expected] of [["v1", [1], 1], ["v1", [1, 2], 1], ["v2", [1], 1],
+    ["v2", [1, 2], 2], ["none", [1, 2], null]]) {
+    const h = api.createLifecycleTestHarness({ ...config, peer: host, supportedVersions: versions, timeoutMs: 20 })
+    const c = h.controller
+    assert.equal(c.getState().version, expected)
+    assert.equal(c.shouldHideWebControls(), false)
+    assert.equal(h.send(confirm), expected === 2)
+    assert.equal(c.shouldHideWebControls(), expected === 2)
+    h.clock.advance(20)
+    if (!expected) assert.equal(c.getState().handshake, "fallback")
+    assert.equal(h.send({ type: "chrome", status: "released" }), expected === 2)
+    assert.equal(c.shouldHideWebControls(), false)
+    h.send(confirm)
+    c.fallback()
+    assert.equal(c.shouldHideWebControls(), false)
+    assert.equal(h.send(confirm), false)
+    c.dispose()
+  }
+  const withoutGrant = api.createLifecycleTestHarness({ ...config, capabilities: ["navigation"] })
+  assert.equal(withoutGrant.send(confirm), false)
+  withoutGrant.controller.dispose()
+})
+
+test("a provisional document cannot replace a committed session before ready, or after cancellation", () => {
+  const h = api.createLifecycleTestHarness(config), c = h.controller
+  const epoch = c.getState().epoch
+  assert.equal(h.send(confirm), true)
+  const first = c.beginTransition("guide")
+  assert.equal(c.getState().epoch, epoch)
+  assert.equal(c.shouldHideWebControls(), true)
+  assert.equal(c.commitTransition(first.transitionId, first.epoch), false)
+  assert.equal(c.markReady(first.transitionId, epoch), false)
+  assert.equal(c.markReady(first.transitionId, first.epoch), true)
+  assert.equal(c.cancelTransition(first.transitionId, first.epoch), true)
+  assert.equal(c.commitTransition(first.transitionId, first.epoch), false)
+  assert.equal(c.getState().epoch, epoch)
+  assert.equal(c.shouldHideWebControls(), true)
+  const next = c.beginTransition("guide")
+  assert.equal(c.markReady(next.transitionId, next.epoch), true)
+  assert.equal(c.commitTransition(first.transitionId, next.epoch), false)
+  assert.equal(c.commitTransition(next.transitionId, first.epoch), false)
+  assert.equal(c.commitTransition(next.transitionId, next.epoch), true)
+  assert.equal(c.commitTransition(next.transitionId, next.epoch), false)
+  assert.equal(c.shouldHideWebControls(), false)
+  assert.equal(c.getState().epoch, next.epoch)
+  assert.equal(h.connect(), true)
+  assert.equal(h.send({ ...confirm, epoch, seq: 1000 }), false)
+  assert.equal(h.send(confirm), true)
+  h.terminate()
+  assert.equal(c.shouldHideWebControls(), false)
+  assert.equal(h.recover(), true)
+  assert.equal(c.shouldHideWebControls(), false)
+  assert.equal(c.getMetrics().duplicateCommits, 0)
+  assert.equal(c.getMetrics().staleEpochAccepts, 0)
+  c.dispose()
+})
+
+test("single-step gestures preserve focus, selection, draft and active epoch on cancellation", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode }), c = h.controller
+    c.routeDeepLink(origin + "/home/1")
+    c.routeDeepLink(origin + "/home/2")
+    h.connect()
+    h.send(confirm)
+    c.saveDraft("home", "unsaved")
+    h.focus("editor", 2, 5)
+    const before = c.getState()
+    const gesture = c.beginBackGesture()
+    assert.equal(c.beginBackGesture(), null)
+    assert.equal(c.cancelBackGesture(gesture.transitionId, gesture.epoch), true)
+    assert.equal(c.commitBackGesture(gesture.transitionId, gesture.epoch), false)
+    assert.deepEqual(c.getState(), before)
+    assert.equal(c.getDraft("home").draft, "unsaved")
+    const next = c.beginBackGesture()
+    assert.equal(c.commitBackGesture(next.transitionId, next.epoch), true)
+    assert.equal(c.commitBackGesture(next.transitionId, next.epoch), false)
+    assert.equal(c.getState().backDepth, 1)
+    assert.equal(c.getState().url, origin + "/home/1")
+    c.switchTab("guide")
+    c.routeDeepLink(origin + "/home/3")
+    const returnGesture = c.beginBackGesture()
+    c.commitBackGesture(returnGesture.transitionId, returnGesture.epoch)
+    assert.equal(c.getState().url, origin + (mode === "shared" ? "/guide" : "/home/1"))
+    c.dispose()
+  }
+})
+
+test("viewport, keyboard, lifecycle and sheets only apply validated fields and respect backgrounding", () => {
+  const h = api.createLifecycleTestHarness(config), c = h.controller
+  assert.equal(h.send({ type: "viewport", width: 320, height: 640, top: 0, left: 0, bottom: 34, right: 0, keyboard: 24 }), true)
+  assert.equal(c.getState().effectiveBottom, 34)
+  assert.equal(c.setKeyboardInset(2000), true)
+  assert.equal(c.getState().effectiveBottom, 2000)
+  assert.equal(c.getState().insets.bottom, 1000)
+  assert.equal(c.setKeyboardInset(-1), false)
+  assert.equal(c.openSheet("draft", ["small"]), false)
+  assert.equal(h.send({ type: "sheet", id: "draft", detents: ["medium", "large"] }), true)
+  const busy = { type: "sheet", id: "second", detents: ["medium"] }
+  assert.equal(h.send(busy), false)
+  assert.equal(h.send({ ...busy, seq: 1000 }), false)
+  assert.equal(c.getState().sheet.id, "draft")
+  assert.equal(c.dismissSheet(), true)
+  assert.equal(h.send(confirm), true)
+  assert.equal(h.send({ type: "lifecycle", state: "background" }), true)
+  assert.equal(h.send({ type: "navigate", tab: "guide", seq: 200 }), false)
+  assert.equal(c.openSheet("draft", ["large"]), false)
+  assert.equal(h.send({ type: "lifecycle", state: "active" }), true)
+  assert.equal(h.send({ type: "navigate", tab: "missing" }), false)
+  assert.equal(c.getMetrics().rejectedUnknownTab, 1)
+  assert.equal(h.send({ type: "navigate", tab: "guide" }), true)
+  assert.equal(c.getState().activeTab, "guide")
+  c.dispose()
+  const legacy = api.createLifecycleTestHarness({ ...config, peer: "v1" })
+  assert.equal(legacy.send({ type: "insets", top: 0, left: 0, right: 0, bottom: 34 }), true)
+  assert.equal(legacy.controller.getState().effectiveBottom, 34)
+  legacy.controller.dispose()
+})
+
+test("five destinations × 100 switches preserve uncommitted drafts across rotation, background and recovery", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode }), c = h.controller
+    let changes = 0
+    const unsubscribe = c.subscribe(() => changes++)
+    assert.equal(c.getActiveObserverCount(), 1)
+    for (let round = 0; round < 100; round++) for (const { id } of destinations) {
+      assert.equal(c.switchTab(id), true)
+      if (round) assert.equal(c.getDraft(id).draft, `${id}-${round - 1}`)
+      assert.equal(c.saveDraft(id, `${id}-${round}`, { scrollY: round }), true)
+    }
+    assert.equal(c.getActiveViewCount(), mode === "shared" ? 1 : 5)
+    assert.equal(c.getHistory().length, 64)
+    assert.ok(changes >= 499)
+    c.routeDeepLink(origin + "/settings/edit")
+    h.focus("editor", 1, 3)
+    c.setViewport({ width: 700, height: 320, keyboard: 110, top: 0, bottom: 34, left: 15, right: 15 })
+    const back = c.beginBackGesture()
+    c.cancelBackGesture(back.transitionId, back.epoch)
+    assert.deepEqual(c.getState().selection, [1, 3])
+    c.setAppLifecycle("background")
+    c.setAppLifecycle("active")
+    h.terminate()
+    assert.equal(h.recover(), true)
+    assert.equal(c.getMetrics().restoredDrafts, 1)
+    for (const { id } of destinations) assert.deepEqual(c.getDraft(id), { draft: `${id}-99`, scrollY: 99 })
+    unsubscribe()
+    assert.equal(c.getActiveObserverCount(), 0)
+    c.subscribe(() => {})
+    c.dispose()
+    c.dispose()
+    assert.equal(c.getActiveObserverCount(), 0)
+    assert.equal(c.getActiveViewCount(), 0)
+    assert.equal(h.clock.pendingCount(), 0)
+    assert.equal(c.switchTab("home"), false)
+  }
+})
+
+test("1,000 deterministic replays isolate page and promotion time and reject duplicate or late callbacks", () => {
+  const events = [
+    { type: "draft", tab: "home", draft: "draft" }, { type: "terminate" }, { type: "recover" },
+    { type: "advance", ms: 17 }, { type: "ready" }, { type: "advance", ms: 3 },
+    { type: "commit", epoch: "old" }, { type: "commit" }, { type: "commit", transitionId: 1, epoch: "document-0:1" },
+    { type: "connect" }, { type: "message", message: { ...confirm, epoch: "document-0" } },
+    { type: "message", message: { type: "navigate", tab: "bad" } },
+    { type: "message", message: confirm, frameInfo: { ...frame, isMainFrame: false } },
+    { type: "message", message: confirm }, { type: "begin", tab: "guide" }, { type: "cancel" },
+  ]
+  const expected = api.replayShellEvents(config, events)
+  assert.equal(expected.nativeTransitionMs, 3)
+  assert.equal(expected.pageContentMs, 17)
+  assert.equal(expected.staleEpochAccepts, 0)
+  assert.equal(expected.duplicateCommits, 0)
+  assert.equal(expected.rejectedStaleEpoch, 1)
+  assert.equal(expected.rejectedNonMainFrame, 1)
+  assert.equal(expected.rejectedUnknownTab, 1)
+  assert.equal(expected.rejectedCommits, 2)
+  assert.equal(expected.chromeTakeoverConfirmed, true)
+  assert.equal(expected.transitionsProcessed, 2)
+  assert.equal(expected.restoredDrafts, 1)
+  assert.equal(expected.finalState.activeTab, "home")
+  for (let i = 1; i < 1000; i++) assert.deepEqual(api.replayShellEvents(config, events), expected)
+})
+
+test("50 recoveries in each mode reject superseded callbacks after all four interruption types", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode }), c = h.controller
+    c.saveDraft("home", "retain me")
+    for (let i = 0; i < 50; i++) {
+      const old = c.getState().epoch
+      h.terminate()
+      const pending = c.beginRecovery()
+      c.markReady(pending.transitionId, pending.epoch)
+      switch (i % 4) {
+        case 0: c.switchTab("guide"); break
+        case 1: c.routeDeepLink(origin + "/tasks/1"); break
+        case 2: c.setAppLifecycle("background"); c.setAppLifecycle("active"); break
+        case 3: h.terminate(); break
+      }
+      const before = c.getState()
+      assert.equal(c.commitTransition(pending.transitionId, pending.epoch), false)
+      assert.deepEqual(c.getState(), before)
+      c.switchTab("home")
+      h.terminate()
+      assert.equal(h.recover(), true)
+      assert.equal(h.send({ type: "navigate", epoch: old, tab: "guide" }), false)
+      assert.equal(c.getState().activeTab, "home")
+      assert.equal(c.getDraft("home").draft, "retain me")
+    }
+    assert.equal(c.getMetrics().staleEpochAccepts, 0)
+    assert.equal(c.getMetrics().duplicateCommits, 0)
+    assert.equal(c.getMetrics().restoredDrafts, 50)
+    c.dispose()
+  }
+})
+
+test("late native attachment and listener-driven invalidation cannot revive a retired session", () => {
+  const h = api.createLifecycleTestHarness({ ...config, peer: "none", timeoutMs: 100 }), c = h.controller
+  const epoch = c.getState().epoch
+  assert.equal(c.acceptBridge({ ...peer, epoch, postMessage() { c.handleWebContentTermination() } }), false)
+  assert.equal(c.getState().terminated, true)
+  h.recover()
+  h.clock.advance(100)
+  assert.equal(c.acceptBridge({ ...peer, epoch: c.getState().epoch }), false)
+  assert.equal(c.shouldHideWebControls(), false)
+  c.switchTab("guide")
+  assert.equal(c.acceptBridge({ ...peer, epoch }), false)
+  assert.equal(c.acceptBridge({ ...peer, epoch: c.getState().epoch }), true)
+  const stop = c.subscribe(state => { if (state.chromeTakeoverConfirmed) c.invalidate() })
+  h.send(confirm)
+  assert.equal(c.shouldHideWebControls(), false)
+  stop()
+  c.dispose()
+})
+
+test("the distribution exposes only the explicit bridge API, never script or credential operations", () => {
+  assert.deepEqual(Object.keys(api).sort(), [
+    "EVENT_CAPABILITY", "STRUCTURED_CAPABILITY", "SUPPORTED_PROTOCOL_VERSIONS", "classifyPopupIntent",
+    "createHandshakeController", "createLifecycleTestHarness", "createNavigationEventReader", "createOriginMatcher",
+    "createShellLifecycleController", "createTabGuard", "createWarmTabStateStore", "currentMessage",
+    "isSameDocumentNavigation", "isValidOrigin", "negotiateIOSBridge", "negotiateProtocolVersion", "postNativeRequest",
+    "readIOSBridge", "readNavigationBatch", "readNavigationEvent", "replayShellEvents", "resolveDeepLink", "resolveRetryUrl",
+    "syncViewportCSS", "waitForBridgeHandshake",
+  ].sort())
+  const js = readFileSync(new URL("./dist/index.js", import.meta.url), "utf8")
+  assert.doesNotMatch(js, /\beval\b|\bFunction\s*\(|\b(?:script|cookie|authorization|token|body)\b|executeScript|evaluateJavaScript|rawBody|accessToken|authToken|setCookie/i)
+  assert.equal(Object.keys(EVENT_CAPABILITY).length, 7)
+  assert.deepEqual(SUPPORTED_PROTOCOL_VERSIONS, [1, 2])
+})
