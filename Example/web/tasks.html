@@ -23,12 +23,12 @@
       <h1>Offline verification checklist</h1>
       <p class="muted">Local checklist with synthetic items. No account or network sync.</p>
       <ul class="task-list">
-        <li><label><input type="checkbox" /> Type a draft on Home, switch across all 5 tabs, and return.</label></li>
-        <li><label><input type="checkbox" /> Follow a same-origin link and a <code>#fragment</code> anchor.</label></li>
-        <li><label><input type="checkbox" /> Tap <code>https://foreign.example</code> and confirm it is blocked.</label></li>
-        <li><label><input type="checkbox" /> Start and cancel a swipe-back gesture without losing focus.</label></li>
-        <li><label><input type="checkbox" /> Confirm web tab bar stays visible until native v2 confirms chrome takeover.</label></li>
-        <li><label><input type="checkbox" /> Trigger Retry after stopping and restarting the local server.</label></li>
+        <li><label><input type="checkbox" data-task="task-0" /> Type a draft on Home, switch across all 5 tabs, and return.</label></li>
+        <li><label><input type="checkbox" data-task="task-1" /> Follow a same-origin link and a <code>#fragment</code> anchor.</label></li>
+        <li><label><input type="checkbox" data-task="task-2" /> Tap <code>https://foreign.example</code> and confirm it is blocked.</label></li>
+        <li><label><input type="checkbox" data-task="task-3" /> Start and cancel a swipe-back gesture without losing focus.</label></li>
+        <li><label><input type="checkbox" data-task="task-4" /> Confirm web tab bar stays visible until native v2 confirms chrome takeover.</label></li>
+        <li><label><input type="checkbox" data-task="task-5" /> Trigger Retry after stopping and restarting the local server.</label></li>
       </ul>
     </section>
 
@@ -44,7 +44,7 @@
   </main>
 
   <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
-    <a href="./index.html" data-dest="home">Home</a>
+    <a href="./" data-dest="home">Home</a>
     <a href="./guide.html" data-dest="guide">Guide</a>
     <a href="./notes.html" data-dest="notes">Notes</a>
     <a href="./tasks.html" data-dest="tasks" aria-current="page">Tasks</a>

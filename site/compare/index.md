@@ -18,7 +18,7 @@ Build your own WKWebView container if your app needs a custom navigation stack o
 
 ### Do I need a JavaScript bridge?
 
-No. The two-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page.
+No. The five-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page.
 
 ### Should I share one web view?
 

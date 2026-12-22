@@ -21,7 +21,7 @@
 
     <section class="card" id="latest">
       <h1>Draft editor</h1>
-      <p class="muted">Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs).</p>
+      <p class="muted">Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs; lost on a real WebContent restart unless persisted by the host).</p>
       <label for="notes-draft">Draft (notes — in page memory)</label>
       <textarea id="notes-draft" data-draft data-draft-tab="notes" rows="7" placeholder="Capture offline field notes…">Sample log:
 - North creek gauge: 1.4 m
@@ -38,13 +38,13 @@
       <ul class="links">
         <li><a href="./notes.html#latest">Jump to #latest</a></li>
         <li><a href="./tasks.html#checklist">Open Tasks checklist</a></li>
-        <li><a href="./index.html#draft-section">Back to Home draft</a></li>
+        <li><a href="./#draft-section">Back to Home draft</a></li>
       </ul>
     </section>
   </main>
 
   <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
-    <a href="./index.html" data-dest="home">Home</a>
+    <a href="./" data-dest="home">Home</a>
     <a href="./guide.html" data-dest="guide">Guide</a>
     <a href="./notes.html" data-dest="notes" aria-current="page">Notes</a>
     <a href="./tasks.html" data-dest="tasks">Tasks</a>

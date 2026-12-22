@@ -37,7 +37,7 @@
 
     <section class="card">
       <h2>Stale-epoch &amp; recovery simulation</h2>
-      <p class="muted">Local page-only tests. They do not kill the real WebKit process or alter native trust.</p>
+      <p class="muted">Strictly isolated local UI simulation. It does not kill the real WebKit process, re-post a real handshake, or alter real native sequence watermarks.</p>
       <div class="row">
         <button type="button" data-action="sim-stale-epoch">Inject stale-epoch message</button>
         <button type="button" data-action="sim-dup-seq">Inject duplicate seq</button>
@@ -54,7 +54,7 @@
       <div class="row">
         <button type="button" data-action="open-sheet" data-sheet-id="settings-about">About sheet</button>
         <button type="button" data-action="haptic" data-haptic-style="warning">Warning haptic</button>
-        <a class="btn-link" href="./index.html?reset=1">Deep link: Home</a>
+        <a class="btn-link" href="./?reset=1">Deep link: Home</a>
         <a class="btn-link" href="./notes.html?from=settings#templates">Deep link: Notes</a>
       </div>
     </section>
@@ -68,7 +68,7 @@
   </main>
 
   <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
-    <a href="./index.html" data-dest="home">Home</a>
+    <a href="./" data-dest="home">Home</a>
     <a href="./guide.html" data-dest="guide">Guide</a>
     <a href="./notes.html" data-dest="notes">Notes</a>
     <a href="./tasks.html" data-dest="tasks">Tasks</a>

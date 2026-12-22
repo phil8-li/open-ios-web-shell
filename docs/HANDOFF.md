@@ -4,7 +4,7 @@ The Swift package (`WebShell`) supports lazy per-tab histories and opt-in shared
 
 The TypeScript package (`@phil8-li/open-ios-web-shell`) ships as single-file `dist/index.js` + `dist/index.d.ts` with 25 runtime exports and 41 exported types (preserving all 18 original runtime exports and 27 original types), covering bridge validation, v1/v2 negotiation, capability/sequence enforcement, handshake controller with timeout web fallback, origin/URL parity helpers, bounded warm tab state store, opt-in v2 `chrome` events, `createShellLifecycleController`, `createLifecycleTestHarness`, and `replayShellEvents`.
 
-The offline demo (`Example/App/Demo.swift` + `Example/web/`) provides a zero-account, zero-network 5-destination field workspace (`Home`, `Guide`, `Notes`, `Tasks`, `Settings`), restricts loopback HTTP (`127.0.0.1:8080`) strictly to `#if DEBUG` (Release falls back to `https://example.org`, `allowLoopback: false`), and offers a runtime toggle for per-tab vs. shared WebView mode and opt-in `DemoBridgeProvider` / `DemoHapticProvider` / `DemoSheetProvider`.
+The offline demo (`Example/App/Demo.swift` + `Example/web/`) provides a zero-account, self-contained 5-destination field workspace (`Home`, `Guide`, `Notes`, `Tasks`, `Settings`) with no external network dependencies. It restricts loopback HTTP (`127.0.0.1:8080`) and the demo bridge toggle strictly to `#if DEBUG`; Release falls back to the `https://example.org` placeholder with `allowLoopback: false` and the bridge disabled until replaced with a host-controlled HTTPS origin.
 
 ## Start here
 
@@ -20,13 +20,13 @@ Environment: Linux x86_64, Node v24.23.0. Recorded before final branch merge:
 
 ### Standalone stress suite (`stress.mjs`, seed `20261222`, against `18f5d20`)
 
-- `shared` mode: 500 switches (5 destinations × 100) + draft edits + viewport rotations + cancelled back gestures + background + termination + recovery — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,699 ms, native 1,247 ms; 23.4 ms wall with `--expose-gc`).
-- `per-tab` mode: 500 switches — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,754 ms, native 1,301 ms; 8.8 ms wall with `--expose-gc`).
-- Deterministic replays: 1,000 replay runs (42,750 events) — **0 duplicate commits, 0 stale-epoch hijacks** (virtual page 24,532 ms, native 11,341 ms).
-- WebContent recoveries: 50 recoveries (38 interrupted mid-recovery by tab switch, deep link, or background + second termination) — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts**.
+- `shared` mode: 500 switches (5 destinations × 100) + draft edits (checked before each overwrite and after every recovery) + viewport rotations + 33 cancelled back gestures + background + termination + recovery — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,699 ms, native 1,247 ms; 29.2 ms wall with `--expose-gc`).
+- `per-tab` mode: 500 switches + 33 cancelled back gestures — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts** (virtual page 3,754 ms, native 1,301 ms; 11.7 ms wall with `--expose-gc`).
+- Deterministic replays: 1,000 replay runs (42,750 events, asserting exact 6 transitions/run, `rejectedStaleEpoch >= 1`, and expected final selection) — **0 duplicate commits, 0 stale-epoch hijacks** (virtual page 24,532 ms, native 11,341 ms).
+- WebContent recoveries: 50 recoveries (38 interrupted mid-recovery by tab switch, deep link with verified reconnect/selection, or background + second termination) — **0 duplicate commits, 0 stale-epoch hijacks, 0 lost committed drafts**.
 - 5 post-warmup batches (3 warmup batches, 200 shared + 200 per-tab transitions per batch, `--expose-gc`):
-  - RSS 76,948 → 76,948 KiB (**0.00%** growth, limit ≤ 10%), `heapUsed` 5,430 → 5,337 KiB (**-1.72%**), post-teardown `activeViewCount === 0`, `activeObserverCount === 0`.
-  - Default GC (no `--expose-gc`): RSS 76,240 → 76,240 KiB (**0.00%** growth), `heapUsed` 8,556 → 8,250 KiB (**-3.57%**).
+  - RSS 75,244 → 75,244 KiB (**0.00%** growth, limit ≤ 10%), `heapUsed` 5,402 → 5,344 KiB (**-1.06%**), post-teardown `activeViewCount === 0`, `activeObserverCount === 0`.
+  - Default GC (no `--expose-gc`): RSS 76,620 → 76,620 KiB (**0.00%** growth), `heapUsed` 7,420 → 7,110 KiB (**-4.17%**).
 
 ### Benchmark (`bench.mjs`, seed `20261222`, warmup 4, 11 alternating pairs, against `18f5d20`)
 

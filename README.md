@@ -38,7 +38,7 @@ To use the package in another project, follow the [local package and Xcode setup
 <a id="run-the-two-tab-example"></a>
 ## Run the offline 5-destination example
 
-`Example/` contains a zero-account, zero-network, 5-destination offline field workspace (`Home`, `Guide`, `Notes`, `Tasks`, `Settings`) with `Example/web/shell-demo.js` and `Example/App/Demo.swift`.
+`Example/` contains a zero-account, self-contained 5-destination field workspace (`Home`, `Guide`, `Notes`, `Tasks`, `Settings`) with no external network dependencies (`Example/web/shell-demo.js` and `Example/App/Demo.swift`). In Xcode Simulator it runs over local loopback (`127.0.0.1:8080`, requiring no internet access). On a physical iPhone, `127.0.0.1` refers to the phone itself rather than your Mac — serve `Example/web` over an app-controlled HTTPS origin reachable from the phone with `allowLoopback: false`.
 
 1. Run `swift test` with Swift 6 from this directory to verify the URL, navigation, protocol, and coordinator policies.
 2. On macOS with Xcode 16+ and XcodeGen installed, serve `Example/web` locally over loopback HTTP:
@@ -48,12 +48,12 @@ To use the package in another project, follow the [local package and Xcode setup
 3. In another terminal, run `cd Example && xcodegen generate && open Demo.xcodeproj`. Run `Demo` in Debug on an iPhone simulator.
 4. Exercise:
    - Per-tab vs. shared `WKWebView` mode toggle and opt-in bridge/haptic/sheet providers in `Demo`.
-   - Draft editors (preserved in page memory), same-origin links, `#fragment` jumps, and deep-link preview links.
+   - Draft editors (preserved in page memory during normal tab switching; **page-only drafts cannot survive a real WebContent process termination** unless persisted by the host), same-origin links, `#fragment` jumps, and deep-link preview links.
    - Blocked external link (`https://foreign.example`) and `target="_blank"` popups.
    - Native sheet & haptic buttons, `--webshell-keyboard` safe-area padding, and the web tab bar visibility indicator (hidden **only** when native confirms v2 `chrome` takeover).
    - Simulated stale-epoch / duplicate-sequence / recovery controls, plus real Retry by stopping and restarting the local server.
 
-`Example/App/Demo.swift` enables loopback HTTP only under `#if DEBUG`; Release builds fall back to a canonical HTTPS origin (`https://example.org`, `allowLoopback: false`).
+`Example/App/Demo.swift` enables loopback HTTP and the demo bridge toggle only under `#if DEBUG`; Release builds fall back to the `https://example.org` placeholder with `allowLoopback: false` and the demo bridge disabled (never enable a bridge on an origin you do not control).
 
 ## Compatibility matrix
 
@@ -155,15 +155,25 @@ if (result.mode === "native") {
     snapshotCapabilities: true,
   })
 
-  const events = readNavigationBatch(incomingBurst, read, {
-    coalesceInsets: true,
-    coalesceViewport: true,
-  })
-  for (const event of events) {
-    if (event.type === "chrome") hideWebTabBar = event.status === "confirmed"
-    if (event.type === "viewport") syncViewportCSS(document.documentElement.style, event)
-    if (event.type === "navigate") controller.acknowledgeNavigation(event.tab, event.seq)
+  function handleBurst(burst: unknown[]) {
+    const events = readNavigationBatch(burst, read, {
+      coalesceInsets: true,
+      coalesceViewport: true,
+    })
+    for (const event of events) {
+      if (event.type === "chrome") hideWebTabBar = event.status === "confirmed"
+      if (event.type === "viewport") syncViewportCSS(document.documentElement.style, event)
+      if (event.type === "navigate") {
+        // Render/route to the destination BEFORE sending the "navigated" acknowledgement.
+        routeToTab(event.tab)
+        controller.acknowledgeNavigation(event.tab, event.seq)
+      }
+    }
   }
+
+  window.addEventListener("webshell:message", (e) => {
+    handleBurst([(e as CustomEvent).detail])
+  })
 }
 ```
 
@@ -288,7 +298,7 @@ All new capabilities and shared-WebView mode are **strictly opt-in**:
 | Surface | Inputs | Outputs | Errors / Rejections | Caller recovery |
 | --- | --- | --- | --- | --- |
 | `ShellConfig.init` | Canonical origin string, optional `allowedOrigins`, 1–5 `Destination`s, `allowLoopback` | Validated `ShellConfig` (`origin`, `webOrigin`, `destinations`) | Throws `ShellConfig.Invalid.origin` or `.destinations` (conforms to `LocalizedError`) | Catch error, display fallback UI or fix config; never use `try!` in production. |
-| `NavigationPolicy` | URL / redirect hops / popup / deep link / HTTP status / MIME / `isMainFrame` | `.allow` or `.cancel(Reason)` (or resolved deep link / popup decision) | Cancelled actions leave current page intact; cancelled main-frame responses trigger Retry UI; subframe cancellations do not hide the main page. | Ignore `NSURLErrorDomain`/`NSURLErrorCancelled` and `WebKitErrorDomain`/`102`; tap Retry to reload `currentURL` → `lastCommittedURL` → `startURL`. |
+| `NavigationPolicy` | URL / redirect hops / popup / deep link / HTTP status / MIME / `isMainFrame` | `.allow` or `.cancel(Reason)` (or resolved deep link / popup decision) | Cancelled actions leave the current page intact. Cancelled main-frame responses leave an existing committed page and session intact; when the tab has no surviving committed page yet (e.g. initial load), Retry UI is shown. Network failures (offline/DNS) also show Retry UI. Subframe cancellations do not hide the main page. | Ignore `NSURLErrorDomain`/`NSURLErrorCancelled` and `WebKitErrorDomain`/`102`; tap Retry to reload `currentURL` → `lastCommittedURL` → `startURL`. |
 | `readIOSBridge` / `negotiateIOSBridge` | Unknown bridge object + optional `supportedVersions` / `requiredCapabilities` | Validated bridge (and negotiated version `1 \| 2`) or `null` | Returns `null` on wrong platform, empty epoch, non-string/missing capability, missing `postMessage`, or unsupported version. | Fall back to plain web navigation without native chrome assumptions. |
 | `readNavigationEvent` / `createNavigationEventReader` | Unknown message, active `epoch`, `acceptsTab`, optional `{ capabilities, version, requireSeq, structured }` | Typed `NavigationEvent<T>` (or `BridgeEvent<T>`) or `null` | Returns `null` on stale epoch, mismatched version, unknown tab, missing capability, unsafe theme tokens, non-finite/out-of-range insets, or stale/duplicate `seq` (without advancing `lastSeq`). | Drop rejected messages safely; call `reader.reset(nextEpoch)` after document reload or process termination. |
 | `createHandshakeController` / `waitForBridgeHandshake` | Bridge value or getter, `timeoutMs`, `supportedVersions`, `signal` | `Promise<HandshakeResult>` (`mode: "native"` or `mode: "web"`) | Falls back deterministically with `reason`: `"timeout"`, `"missing-bridge"`, `"unsupported-version"`, or `"aborted"` (safe across reentrant `dispose()`/`fallback()` inside `postMessage`). | Continue in plain web mode when `mode === "web"`; call `dispose()` on unmount. |

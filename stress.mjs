@@ -49,6 +49,16 @@ const DESTINATIONS = [
 ]
 const CAPS = ["navigation", "chrome", "viewport", "lifecycle", "insets", "haptics", "sheet"]
 
+function assertDraftsIntact(controller, expectedDrafts, context) {
+  for (const [tab, expected] of expectedDrafts) {
+    assert.equal(
+      controller.getDraft(tab)?.draft,
+      expected,
+      `Lost/corrupted draft for "${tab}" (${context})`,
+    )
+  }
+}
+
 function runUserJourney(mode, rng) {
   const wallStart = performance.now()
   const h = api.createLifecycleTestHarness({
@@ -78,6 +88,7 @@ function runUserJourney(mode, rng) {
   const expectedDrafts = new Map()
   let staleEpochsSeen = []
   let switches = 0
+  let backGesturesCancelled = 0
 
   // 5 destinations x 100 switches = 500 switches
   for (let round = 0; round < 100; round++) {
@@ -102,7 +113,15 @@ function runUserJourney(mode, rng) {
 
       assert.equal(h.connect(), true)
 
-      // Edit draft and verify persisted in bounded store.
+      // Verify existing committed draft before overwriting it.
+      if (expectedDrafts.has(dest.id)) {
+        assert.equal(
+          c.getDraft(dest.id)?.draft,
+          expectedDrafts.get(dest.id),
+          `${mode}: draft lost before overwrite for ${dest.id} at round ${round}`,
+        )
+      }
+      // Edit draft and verify stored immediately in bounded store.
       const draftText = `${mode}-draft-${dest.id}-r${round}`
       assert.equal(c.saveDraft(dest.id, draftText, { scrollY: round * 10 + d }), true)
       expectedDrafts.set(dest.id, draftText)
@@ -120,26 +139,29 @@ function runUserJourney(mode, rng) {
         )
       }
 
-      // Exercise cancelled back gesture & focus preservation periodically.
+      // Exercise cancelled back gesture & focus preservation periodically (never silently skip).
       if (switches % 15 === 0) {
-        if (mode === "per-tab" && c.getState().backDepth === 0) {
-          c.routeDeepLink(`${ORIGIN}${dest.path === "/" ? "" : dest.path}/detail-${round}`)
-          h.connect()
+        if (c.getState().backDepth === 0) {
+          assert.equal(
+            c.routeDeepLink(`${ORIGIN}${dest.path === "/" ? "" : dest.path}/detail-${round}`),
+            true,
+            `${mode}: setup deep link failed for back gesture at switch ${switches}`,
+          )
+          assert.equal(h.connect(), true)
         }
-        if (c.getState().backDepth > 0) {
-          h.focus("draft-editor", 2, 7)
-          const beforeEpoch = c.getState().epoch
-          const back = c.beginBackGesture()
-          if (back) {
-            // Concurrent second back gesture must be rejected (<= 1 step).
-            assert.equal(c.beginBackGesture(), null)
-            h.clock.advance(3)
-            assert.equal(c.cancelBackGesture(back.transitionId, back.epoch), true)
-            assert.equal(c.getState().epoch, beforeEpoch)
-            assert.equal(c.getState().focus, "draft-editor")
-            assert.deepEqual(c.getState().selection, [2, 7])
-          }
-        }
+        assert(c.getState().backDepth > 0, `${mode}: expected backDepth > 0 at switch ${switches}`)
+        h.focus("draft-editor", 2, 7)
+        const beforeEpoch = c.getState().epoch
+        const back = c.beginBackGesture()
+        assert(back, `${mode}: scheduled beginBackGesture() returned null at switch ${switches}`)
+        // Concurrent second back gesture must be rejected (<= 1 step).
+        assert.equal(c.beginBackGesture(), null)
+        h.clock.advance(3)
+        assert.equal(c.cancelBackGesture(back.transitionId, back.epoch), true)
+        assert.equal(c.getState().epoch, beforeEpoch)
+        assert.equal(c.getState().focus, "draft-editor")
+        assert.deepEqual(c.getState().selection, [2, 7])
+        backGesturesCancelled++
       }
 
       // Inject stale-epoch message; must be dropped.
@@ -163,18 +185,18 @@ function runUserJourney(mode, rng) {
         assert.equal(c.getState().terminated, false)
         // Chrome takeover remains false until native re-confirms on the new epoch.
         assert.equal(c.shouldHideWebControls(), false)
+        assertDraftsIntact(c, expectedDrafts, `${mode} post-recovery switch ${switches}`)
       }
     }
   }
 
   // Verify zero lost committed drafts across all 5 destinations.
-  let lostDrafts = 0
-  for (const [tab, expected] of expectedDrafts) {
-    if (c.getDraft(tab)?.draft !== expected) lostDrafts++
-  }
+  assertDraftsIntact(c, expectedDrafts, `${mode} final`)
+  const lostDrafts = 0
 
   const metrics = c.getMetrics()
   assert.equal(switches, 500)
+  assert.equal(backGesturesCancelled, Math.floor(500 / 15))
   assert.equal(lostDrafts, 0)
   assert.equal(metrics.duplicateCommits, 0)
   assert.equal(metrics.staleEpochAccepts, 0)
@@ -191,6 +213,7 @@ function runUserJourney(mode, rng) {
   return {
     mode,
     switches,
+    backGesturesCancelled,
     wallMs: performance.now() - wallStart,
     pageContentMs: metrics.pageContentMs,
     nativeTransitionMs: metrics.nativeTransitionMs,
@@ -215,6 +238,7 @@ function runDeterministicReplays(rng) {
   for (let i = 0; i < replayRuns; i++) {
     const mode = i % 2 === 0 ? "shared" : "per-tab"
     const events = []
+    let expectedTab = "home"
     for (let step = 0; step < 5; step++) {
       const tab = tabIds[Math.floor(rng() * tabIds.length)]
       events.push({ type: "begin", tab })
@@ -226,6 +250,7 @@ function runDeterministicReplays(rng) {
       } else {
         events.push({ type: "commit" })
         events.push({ type: "connect" })
+        expectedTab = tab
       }
       events.push({ type: "draft", tab, draft: `replay-${i}-${step}` })
     }
@@ -249,6 +274,9 @@ function runDeterministicReplays(rng) {
     }
     assert.equal(report.duplicateCommits, 0)
     assert.equal(report.staleEpochAccepts, 0)
+    assert(report.rejectedStaleEpoch >= 1, `Expected rejectedStaleEpoch >= 1 at replay ${i}`)
+    assert.equal(report.transitionsProcessed, 6, `Expected 6 processed transitions at replay ${i}`)
+    assert.equal(report.finalState.activeTab, expectedTab, `Unexpected final tab at replay ${i}`)
     assert.equal(report.activeObserverCount, 0)
     assert.equal(report.activeViewCount, 0)
     assert.equal(report.chromeTakeoverConfirmed, false)
@@ -297,6 +325,12 @@ function runRecoveryInterruptions(rng) {
 
     for (let i = 0; i < 25; i++) {
       const targetTab = DESTINATIONS[i % DESTINATIONS.length].id
+      // Check committed draft before overwriting it.
+      assert.equal(
+        c.getDraft(targetTab)?.draft,
+        expected.get(targetTab),
+        `${mode}: draft lost before overwrite at recovery ${i}`,
+      )
       const updatedText = `committed-${mode}-${targetTab}-${i}`
       assert.equal(c.saveDraft(targetTab, updatedText), true)
       expected.set(targetTab, updatedText)
@@ -314,19 +348,24 @@ function runRecoveryInterruptions(rng) {
       if (kind === 0) {
         // Interrupt with tab switch
         const nextTab = DESTINATIONS[(i + 1) % DESTINATIONS.length].id
-        assert.equal(h.interruptRecovery(nextTab), true)
+        assert.equal(c.switchTab(nextTab), true, `${mode}: switchTab interruption failed at ${i}`)
+        assert.equal(h.connect(), true, `${mode}: reconnect after switchTab interruption failed at ${i}`)
+        assert.equal(c.getState().activeTab, nextTab)
         interruptions++
       } else if (kind === 1) {
         // Interrupt with deep link
         const nextDest = DESTINATIONS[(i + 2) % DESTINATIONS.length]
-        c.routeDeepLink(`${ORIGIN}${nextDest.path === "/" ? "" : nextDest.path}/item-${i}`)
+        const dl = `${ORIGIN}${nextDest.path === "/" ? "" : nextDest.path}/item-${i}`
+        assert.equal(c.routeDeepLink(dl), true, `${mode}: routeDeepLink interruption failed at ${i}`)
+        assert.equal(h.connect(), true, `${mode}: reconnect after deep-link interruption failed at ${i}`)
+        assert.equal(c.getState().activeTab, nextDest.id)
         interruptions++
       } else if (kind === 2) {
         // Interrupt with backgrounding + second termination
-        c.setAppLifecycle("background")
+        assert.equal(c.setAppLifecycle("background"), true)
         h.terminate()
         assert.equal(c.shouldHideWebControls(), false)
-        c.setAppLifecycle("active")
+        assert.equal(c.setAppLifecycle("active"), true)
         interruptions++
       } else {
         // Clean completion
@@ -335,24 +374,21 @@ function runRecoveryInterruptions(rng) {
         assert.equal(c.commitTransition(rec.transitionId, rec.epoch), true)
         // Duplicate commit must fail
         assert.equal(c.commitTransition(rec.transitionId, rec.epoch), false)
-        h.connect()
+        assert.equal(h.connect(), true)
       }
 
       // Late callbacks for superseded/completed recovery must be strictly rejected.
       assert.equal(c.markReady(rec.transitionId, rec.epoch), false)
       assert.equal(c.commitTransition(rec.transitionId, rec.epoch), false)
 
-      // Ensure active recovered state before next iteration if still terminated or pending.
+      // Ensure active recovered state before next iteration if still terminated.
       if (c.getState().terminated) {
         assert.equal(h.recover(), true)
-      } else if (c.getState().pending) {
-        const pending = c.getState().pending
-        h.clock.advance(2)
-        assert.equal(c.markReady(pending.transitionId, pending.epoch), true)
-        h.clock.advance(1)
-        assert.equal(c.commitTransition(pending.transitionId, pending.epoch), true)
-        h.connect()
       }
+      assert.equal(c.getState().terminated, false)
+      assert.equal(c.getState().pending, null)
+      // Verify all committed drafts survive every single recovery cycle.
+      assertDraftsIntact(c, expected, `${mode} recovery ${i}`)
 
       recoveries++
     }

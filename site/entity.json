@@ -29,7 +29,7 @@
       ["What you ship", "A Swift app and your web pages", "A Swift or Objective-C app and your web pages", "A web address"]
     ],
     "faq": [
-      ["Do I need a JavaScript bridge?", "No. The two-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page."],
+      ["Do I need a JavaScript bridge?", "No. The five-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page."],
       ["Should I share one web view?", "Start with separate views for independent back stacks. Share one if your web router can handle tab changes and restore state. Test focus, drafts and memory use on an iPhone before deciding."],
       ["Can a TypeScript check make a page trusted?", "No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities."],
       ["What happens to an unfinished note?", "A tab can keep an open page in memory. A process restart can lose it. Save approved drafts separately, scope them to the account and origin, and clear them on sign-out."],

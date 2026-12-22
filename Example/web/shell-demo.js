@@ -2,13 +2,15 @@
   "use strict";
 
   const DESTINATIONS = [
-    { id: "home", title: "Home", path: "/index.html" },
-    { id: "guide", title: "Guide", path: "/guide.html" },
-    { id: "notes", title: "Notes", path: "/notes.html" },
-    { id: "tasks", title: "Tasks", path: "/tasks.html" },
-    { id: "settings", title: "Settings", path: "/settings.html" },
+    { id: "home", title: "Home", path: "/", file: "./index.html" },
+    { id: "guide", title: "Guide", path: "/guide.html", file: "./guide.html" },
+    { id: "notes", title: "Notes", path: "/notes.html", file: "./notes.html" },
+    { id: "tasks", title: "Tasks", path: "/tasks.html", file: "./tasks.html" },
+    { id: "settings", title: "Settings", path: "/settings.html", file: "./settings.html" },
   ];
-  const TAB_IDS = new Set(DESTINATIONS.map((d) => d.id));
+  const DEST_BY_ID = new Map(DESTINATIONS.map((d) => [d.id, d]));
+  const TAB_IDS = new Set(DEST_BY_ID.keys());
+
   const EVENT_CAPS = Object.assign(Object.create(null), {
     navigate: "navigation",
     navigated: "navigation",
@@ -21,12 +23,33 @@
     chrome: "chrome",
   });
 
-  // Bounded in-memory draft store (never writes credentials or epochs to persistent storage).
+  function normalizePathname(pathname) {
+    if (!pathname || pathname === "/" || pathname === "/index.html") return "/";
+    return pathname;
+  }
+
+  function detectInitialTab() {
+    const attr = document.body.dataset.tab;
+    if (attr && TAB_IDS.has(attr)) return attr;
+    const norm = normalizePathname(window.location.pathname);
+    for (const dest of DESTINATIONS) {
+      if (dest.path === norm) return dest.id;
+    }
+    return "home";
+  }
+
+  // Bounded in-memory draft store (page memory only; does NOT survive real WebContent termination).
   const drafts = new Map();
+  const checkedTasks = new Set();
   const MAX_DRAFT_TABS = 5;
   const MAX_LOG_ENTRIES = 16;
 
-  const pageTab = document.body.dataset.tab || "home";
+  // Track epochs that already completed a handshake or were retired by pagehide/bfcache.
+  const handshakedEpochs = new Set();
+  const retiredEpochs = new Set();
+  let handshakeTimer = null;
+
+  const pageTab = detectInitialTab();
   const state = {
     mode: "connecting", // "connecting" | "native" | "web"
     reason: "pending",
@@ -36,27 +59,312 @@
     bridge: null,
     lastInboundSeq: null,
     outboundSeq: 0,
-    activeTab: TAB_IDS.has(pageTab) ? pageTab : "home",
+    activeTab: pageTab,
     chromeConfirmed: false,
     lifecycle: "active",
     viewport: { width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, keyboard: 0 },
-    counters: { accepted: 0, droppedStaleEpoch: 0, droppedStaleSeq: 0, droppedMissingCap: 0, recoveries: 0 },
+    counters: { accepted: 0, droppedStaleEpoch: 0, droppedStaleSeq: 0, droppedMissingCap: 0 },
     log: [],
-    simEpochCounter: 1,
-    terminated: false,
+    // Strictly isolated local simulation state — never mutates real native epoch, bridge, or seq.
+    sim: {
+      terminated: false,
+      recoveries: 0,
+      epochCounter: 0,
+    },
   };
+
+  // Cached DOM panel elements for shared-WebView in-document rendering.
+  const panels = new Map();
+  const mainEl = document.getElementById("main");
+
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "className") node.className = v;
+        else if (k === "textContent") node.textContent = v;
+        else if (k === "hidden") node.hidden = Boolean(v);
+        else node.setAttribute(k, String(v));
+      }
+    }
+    if (children) {
+      for (const child of children) {
+        if (typeof child === "string") node.appendChild(document.createTextNode(child));
+        else if (child) node.appendChild(child);
+      }
+    }
+    return node;
+  }
+
+  function linkItem(href, text, suffix, opts) {
+    const aAttrs = { href, textContent: text };
+    if (opts && opts.blank) {
+      aAttrs.target = "_blank";
+      aAttrs.rel = "noopener noreferrer";
+    }
+    return el("li", null, [el("a", aAttrs), suffix ? suffix : null]);
+  }
+
+  function kvItem(label, field, initial) {
+    return el("div", null, [
+      el("dt", { textContent: label }),
+      el("dd", { "data-field": field, textContent: initial }),
+    ]);
+  }
+
+  function buildPanel(tab) {
+    const wrap = el("div", { className: "shared-panel", "data-panel": tab });
+
+    if (tab === "home") {
+      wrap.appendChild(el("section", { className: "card", id: "draft-section" }, [
+        el("h1", { textContent: "Field notes" }),
+        el("p", { className: "muted", textContent: "No-account demo with no external dependencies. Page-only drafts stay in memory during a session and do not survive a real WebContent termination." }),
+        el("label", { for: "home-draft", textContent: "Draft (home — in page memory)" }),
+        el("textarea", { id: "home-draft", "data-draft": "", "data-draft-tab": "home", rows: "6", placeholder: "Write an observation…", textContent: getDraft("home") || "Ridge trail check: clear sky, pack spare battery." }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Stored only in page memory (not saved to disk; lost on real process restart unless persisted by the host)." }),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", className: "primary", "data-action": "open-sheet", "data-sheet-id": "quick-actions", textContent: "Open native sheet" }),
+          el("button", { type: "button", "data-action": "haptic", "data-haptic-style": "selection", textContent: "Selection haptic" }),
+          el("a", { className: "btn-link", href: "#links-section", textContent: "Jump to #links-section" }),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card", id: "links-section" }, [
+        el("h2", { textContent: "Navigation & deep-link checks" }),
+        el("ul", { className: "links" }, [
+          linkItem("./guide.html", "Open Guide in this tab", " (same-origin)"),
+          linkItem("./guide.html#back-check", "Open Guide #back-check", " (same-origin fragment)"),
+          linkItem("./notes.html?from=deeplink#templates", "Deep-link preview: Notes #templates"),
+          linkItem("./tasks.html?filter=open", "Deep-link preview: Open tasks"),
+          linkItem("./guide.html#popup-target", "Same-origin popup (target=\"_blank\")", null, { blank: true }),
+          linkItem("https://foreign.example", "Blocked external link (https://foreign.example)"),
+          linkItem("https://foreign.example/popup", "Blocked external popup (target=\"_blank\")", null, { blank: true }),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card", id: "viewport-section" }, [
+        el("h2", { textContent: "Viewport & keyboard safe area" }),
+        el("dl", { className: "kv" }, [
+          kvItem("Active tab", "activeTab", "home"),
+          kvItem("Epoch", "epoch", "none"),
+          kvItem("Keyboard", "keyboard", "0px"),
+          kvItem("Safe area (T/R/B/L)", "insets", "0/0/0/0px"),
+        ]),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", "data-action": "sim-keyboard", "data-kb": "291", textContent: "Simulate keyboard 291px" }),
+          el("button", { type: "button", "data-action": "sim-keyboard", "data-kb": "0", textContent: "Clear keyboard" }),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card" }, [
+        el("h2", { textContent: "Recent bridge log" }),
+        el("ol", { className: "log", "data-log": "", "aria-live": "polite" }),
+      ]));
+    } else if (tab === "guide") {
+      wrap.appendChild(el("section", { className: "card" }, [
+        el("h1", { textContent: "Navigation checks" }),
+        el("p", { textContent: "Verify same-origin transitions, fragment jumps, single-step swipe-back gestures, and blocked foreign origins." }),
+        el("div", { className: "row" }, [
+          el("a", { className: "btn-link", href: "#back-check", textContent: "Jump to #back-check" }),
+          el("a", { className: "btn-link", href: "#popup-target", textContent: "Jump to #popup-target" }),
+          el("a", { className: "btn-link", href: "#origin-check", textContent: "Jump to #origin-check" }),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card", id: "back-check" }, [
+        el("h2", { textContent: "Back gesture & focus check" }),
+        el("p", { textContent: "Begin an interactive swipe-back gesture from the left edge, then cancel it halfway. Your committed epoch and typed input must stay intact." }),
+        el("label", { for: "guide-draft", textContent: "Scratchpad (guide — in page memory)" }),
+        el("textarea", { id: "guide-draft", "data-draft": "", "data-draft-tab": "guide", rows: "4", placeholder: "Type text, start a swipe-back gesture, then cancel it…", textContent: getDraft("guide") }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status" }),
+      ]));
+      wrap.appendChild(el("section", { className: "card", id: "popup-target" }, [
+        el("h2", { textContent: "Popup target" }),
+        el("p", { textContent: "When allowSameOriginPopupsInPlace is enabled, a same-origin target=\"_blank\" link loads here without creating a second unmanaged WKWebView." }),
+        el("p", null, [el("a", { href: "./", textContent: "Return to Home" })]),
+      ]));
+      wrap.appendChild(el("section", { className: "card", id: "origin-check" }, [
+        el("h2", { textContent: "Origin boundary check" }),
+        el("ul", { className: "links" }, [
+          linkItem("https://foreign.example", "This external navigation must be blocked"),
+          linkItem("https://foreign.example/redirect", "External redirect target (blocked)"),
+          linkItem("./notes.html", "Open Notes (same-origin allowed)"),
+        ]),
+      ]));
+    } else if (tab === "notes") {
+      wrap.appendChild(el("section", { className: "card", id: "latest" }, [
+        el("h1", { textContent: "Draft editor" }),
+        el("p", { className: "muted", textContent: "Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs; lost on real process restart)." }),
+        el("label", { for: "notes-draft", textContent: "Draft (notes — in page memory)" }),
+        el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", placeholder: "Capture field notes…", textContent: getDraft("notes") || "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status" }),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "note-info", textContent: "Note info sheet" }),
+          el("button", { type: "button", "data-action": "clear-drafts", textContent: "Clear in-memory drafts" }),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card", id: "templates" }, [
+        el("h2", { textContent: "Deep-link anchor: Templates" }),
+        el("ul", { className: "links" }, [
+          linkItem("./notes.html#latest", "Jump to #latest"),
+          linkItem("./tasks.html#checklist", "Open Tasks checklist"),
+          linkItem("./#draft-section", "Back to Home draft"),
+        ]),
+      ]));
+    } else if (tab === "tasks") {
+      const items = [
+        "Type a draft on Home, switch across all 5 tabs, and return.",
+        "Follow a same-origin link and a #fragment anchor.",
+        "Tap https://foreign.example and confirm it is blocked.",
+        "Start and cancel a swipe-back gesture without losing focus.",
+        "Confirm web tab bar stays visible until native v2 confirms chrome takeover.",
+        "Trigger Retry after stopping and restarting the local server.",
+      ];
+      const list = el("ul", { className: "task-list" }, items.map((labelText, idx) => {
+        const key = `task-${idx}`;
+        const cb = el("input", { type: "checkbox", "data-task": key });
+        cb.checked = checkedTasks.has(key);
+        return el("li", null, [el("label", null, [cb, labelText])]);
+      }));
+      wrap.appendChild(el("section", { className: "card", id: "checklist" }, [
+        el("h1", { textContent: "Verification checklist" }),
+        el("p", { className: "muted", textContent: "Local checklist with synthetic items. No account or remote sync." }),
+        list,
+      ]));
+      wrap.appendChild(el("section", { className: "card" }, [
+        el("h2", { textContent: "Quick note & sheet" }),
+        el("label", { for: "tasks-draft", textContent: "Task note (tasks — in page memory)" }),
+        el("textarea", { id: "tasks-draft", "data-draft": "", "data-draft-tab": "tasks", rows: "4", placeholder: "Add follow-up items…", textContent: getDraft("tasks") }),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "task-filters", textContent: "Filter sheet" }),
+          el("button", { type: "button", "data-action": "haptic", "data-haptic-style": "success", textContent: "Success haptic" }),
+        ]),
+      ]));
+    } else {
+      wrap.appendChild(el("section", { className: "card" }, [
+        el("h1", { textContent: "Bridge & chrome diagnostics" }),
+        el("p", { className: "muted", textContent: "The bottom web tab bar hides only after a native v2 handshake grants chrome and delivers { type: \"chrome\", status: \"confirmed\" } on the active committed epoch." }),
+        el("dl", { className: "kv" }, [
+          kvItem("Active tab", "activeTab", "settings"),
+          kvItem("Epoch", "epoch", "none"),
+          kvItem("Capabilities", "capabilities", "none"),
+          kvItem("Lifecycle", "lifecycle", "active"),
+          kvItem("Accepted", "accepted", "0"),
+          kvItem("Stale epoch drops", "droppedStaleEpoch", "0"),
+          kvItem("Stale seq drops", "droppedStaleSeq", "0"),
+          kvItem("Missing cap drops", "droppedMissingCap", "0"),
+          kvItem("Sim recoveries", "recoveries", "0"),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card" }, [
+        el("h2", { textContent: "Stale-epoch & recovery simulation" }),
+        el("p", { className: "muted", textContent: "Strictly isolated local UI simulation. Does not kill WebKit, re-post a real handshake, or alter real native sequence watermarks." }),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", "data-action": "sim-stale-epoch", textContent: "Simulate stale-epoch drop" }),
+          el("button", { type: "button", "data-action": "sim-dup-seq", textContent: "Simulate duplicate seq drop" }),
+          el("button", { type: "button", "data-action": "check-chrome-policy", textContent: "Check chrome takeover state" }),
+        ]),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", "data-action": "sim-terminate", textContent: "Simulate process termination" }),
+          el("button", { type: "button", className: "primary", "data-action": "sim-recover", textContent: "Simulate recovery" }),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card" }, [
+        el("h2", { textContent: "Native sheet & deep links" }),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "settings-about", textContent: "About sheet" }),
+          el("button", { type: "button", "data-action": "haptic", "data-haptic-style": "warning", textContent: "Warning haptic" }),
+          el("a", { className: "btn-link", href: "./?reset=1", textContent: "Deep link: Home" }),
+          el("a", { className: "btn-link", href: "./notes.html?from=settings#templates", textContent: "Deep link: Notes" }),
+        ]),
+      ]));
+      wrap.appendChild(el("section", { className: "card" }, [
+        el("h2", { textContent: "Event log" }),
+        el("ol", { className: "log", "data-log": "", "aria-live": "polite" }),
+      ]));
+    }
+    return wrap;
+  }
+
+  function initInitialPanel() {
+    if (!mainEl) return;
+    // Wrap the server/static HTML page's existing sections as the cached panel for pageTab.
+    const existing = el("div", { className: "shared-panel", "data-panel": pageTab });
+    while (mainEl.firstChild) {
+      existing.appendChild(mainEl.firstChild);
+    }
+    mainEl.appendChild(existing);
+    panels.set(pageTab, existing);
+  }
+
+  function captureVisibleDrafts() {
+    for (const editor of document.querySelectorAll("textarea[data-draft]")) {
+      const tab = editor.dataset.draftTab;
+      if (tab && TAB_IDS.has(tab)) saveDraft(tab, editor.value);
+    }
+  }
+
+  function activateDestinationPanel(tab) {
+    if (!TAB_IDS.has(tab) || !mainEl) return false;
+    captureVisibleDrafts();
+
+    let target = panels.get(tab);
+    if (!target) {
+      target = buildPanel(tab);
+      mainEl.appendChild(target);
+      panels.set(tab, target);
+    }
+    for (const [id, panel] of panels) {
+      panel.hidden = id !== tab;
+    }
+    // Sync textarea values inside the newly shown panel from in-memory drafts.
+    for (const editor of target.querySelectorAll("textarea[data-draft]")) {
+      const draftTab = editor.dataset.draftTab || tab;
+      if (drafts.has(draftTab)) editor.value = getDraft(draftTab);
+    }
+
+    const dest = DEST_BY_ID.get(tab);
+    if (dest) {
+      document.body.dataset.tab = tab;
+      document.title = `${dest.title} — Field Workspace`;
+      const brand = document.querySelector(".brand");
+      if (brand) brand.textContent = `Field Workspace · ${dest.title}`;
+      const banner = target.querySelector("[data-shared-banner]");
+      if (banner) {
+        if (tab === pageTab) {
+          banner.hidden = true;
+        } else {
+          banner.hidden = false;
+          banner.textContent = `Shared-WebView mode: rendering "${dest.title}" in-document while keeping drafts in page memory.`;
+        }
+      }
+      if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+        const currentNorm = normalizePathname(window.location.pathname);
+        if (currentNorm !== dest.path) {
+          try {
+            window.history.replaceState(null, "", dest.path);
+          } catch {
+            // Ignore restricted history contexts.
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  function renderLogs() {
+    for (const list of document.querySelectorAll("[data-log]")) {
+      list.textContent = "";
+      if (state.log.length === 0) {
+        list.appendChild(el("li", { textContent: "Ready (web controls stay visible until native v2 confirms chrome takeover)." }));
+        continue;
+      }
+      for (const entry of state.log) {
+        list.appendChild(el("li", { textContent: entry }));
+      }
+    }
+  }
 
   function pushLog(text) {
     state.log.unshift(text);
     if (state.log.length > MAX_LOG_ENTRIES) state.log.length = MAX_LOG_ENTRIES;
-    const list = document.querySelector("[data-log]");
-    if (!list) return;
-    list.textContent = "";
-    for (const entry of state.log) {
-      const li = document.createElement("li");
-      li.textContent = entry;
-      list.appendChild(li);
-    }
+    renderLogs();
   }
 
   function saveDraft(tab, value) {
@@ -82,7 +390,7 @@
 
   function shouldHideWebChrome() {
     return (
-      !state.terminated &&
+      !state.sim.terminated &&
       state.mode === "native" &&
       state.version === 2 &&
       state.capabilities.has("chrome") &&
@@ -93,7 +401,7 @@
   function updateUI() {
     const modeBadge = document.querySelector("[data-badge-mode]");
     if (modeBadge) {
-      if (state.terminated) {
+      if (state.sim.terminated) {
         modeBadge.textContent = "Process: terminated (sim)";
         modeBadge.dataset.tone = "bad";
       } else if (state.mode === "native") {
@@ -111,7 +419,10 @@
     const chromeBadge = document.querySelector("[data-badge-chrome]");
     const hideChrome = shouldHideWebChrome();
     if (chromeBadge) {
-      if (hideChrome) {
+      if (state.sim.terminated) {
+        chromeBadge.textContent = "Chrome: web (sim terminated)";
+        chromeBadge.dataset.tone = "bad";
+      } else if (hideChrome) {
         chromeBadge.textContent = "Chrome: native confirmed";
         chromeBadge.dataset.tone = "ok";
       } else if (state.mode === "native" && state.version === 2 && state.capabilities.has("chrome")) {
@@ -137,8 +448,8 @@
     }
 
     const setField = (name, value) => {
-      for (const el of document.querySelectorAll(`[data-field="${name}"]`)) {
-        el.textContent = String(value);
+      for (const node of document.querySelectorAll(`[data-field="${name}"]`)) {
+        node.textContent = String(value);
       }
     };
     setField("epoch", state.epoch || "none");
@@ -151,9 +462,10 @@
     setField("droppedStaleEpoch", state.counters.droppedStaleEpoch);
     setField("droppedStaleSeq", state.counters.droppedStaleSeq);
     setField("droppedMissingCap", state.counters.droppedMissingCap);
-    setField("recoveries", state.counters.recoveries);
+    setField("recoveries", state.sim.recoveries);
 
     applyViewportCSS();
+    renderLogs();
   }
 
   function nextSeq() {
@@ -174,7 +486,7 @@
   }
 
   function postToNative(message) {
-    if (state.mode !== "native" || !state.bridge || state.terminated) return false;
+    if (state.mode !== "native" || !state.bridge) return false;
     try {
       state.bridge.postMessage(message);
       return true;
@@ -183,30 +495,30 @@
     }
   }
 
-  function showSharedPanel(tab) {
-    const notice = document.querySelector("[data-shared-banner]");
-    if (notice) {
-      if (tab === pageTab) {
-        notice.hidden = true;
-      } else {
-        notice.hidden = false;
-        notice.textContent = `Shared-WebView mode active: showing logical tab "${tab}" while preserving the committed document and drafts in page memory.`;
-      }
+  function stopHandshakeTimer() {
+    if (handshakeTimer !== null) {
+      window.clearInterval(handshakeTimer);
+      handshakeTimer = null;
     }
-    const editor = document.querySelector("textarea[data-draft]");
-    if (editor) {
-      editor.dataset.draftTab = tab;
-      editor.value = getDraft(tab);
-      const label = document.querySelector('label[for="' + editor.id + '"]');
-      if (label) {
-        label.textContent = `Draft (${tab} — in page memory)`;
-      }
-    }
+  }
+
+  function retireNativeSession(reason) {
+    stopHandshakeTimer();
+    if (state.epoch) retiredEpochs.add(state.epoch);
+    state.mode = "web";
+    state.reason = reason;
+    state.bridge = null;
+    state.version = null;
+    state.epoch = "";
+    state.capabilities = new Set();
+    state.chromeConfirmed = false;
+    state.lastInboundSeq = null;
+    updateUI();
   }
 
   function handleNativeMessage(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
-    if (state.terminated || state.mode !== "native") return;
+    if (state.mode !== "native") return;
     if (raw.epoch !== state.epoch) {
       state.counters.droppedStaleEpoch += 1;
       pushLog(`DROP stale epoch (${String(raw.epoch)}) for ${String(raw.type)}`);
@@ -232,26 +544,32 @@
         updateUI();
         return;
       }
-      state.lastInboundSeq = seq;
     }
 
+    // Validate full payload BEFORE advancing state.lastInboundSeq so invalid high-seq
+    // messages can never poison the watermark and block later valid events.
     if (type === "navigate") {
       if (typeof raw.tab !== "string" || !TAB_IDS.has(raw.tab)) return;
+      if (!activateDestinationPanel(raw.tab)) return;
+      if (seq !== undefined) state.lastInboundSeq = seq;
       state.activeTab = raw.tab;
       state.counters.accepted += 1;
-      showSharedPanel(raw.tab);
+      updateUI();
+      // Acknowledge only after the destination panel has been rendered and activated.
       const ack = { version: state.version, epoch: state.epoch, type: "navigated", tab: raw.tab };
       if (seq !== undefined) ack.seq = seq;
       postToNative(ack);
-      pushLog(`ACCEPT navigate -> ${raw.tab} (ack sent)`);
+      pushLog(`ACCEPT navigate -> ${raw.tab} (rendered, ack sent)`);
     } else if (type === "chrome" && state.version === 2) {
       if (raw.status !== "confirmed" && raw.status !== "released") return;
+      if (seq !== undefined) state.lastInboundSeq = seq;
       state.chromeConfirmed = raw.status === "confirmed";
       state.counters.accepted += 1;
       pushLog(`ACCEPT chrome -> ${raw.status}`);
     } else if (type === "viewport" && state.version === 2) {
       if (!isDimension(raw.width) || !isDimension(raw.height) || !isDimension(raw.keyboard)) return;
       if (!isInset(raw.top) || !isInset(raw.right) || !isInset(raw.bottom) || !isInset(raw.left)) return;
+      if (seq !== undefined) state.lastInboundSeq = seq;
       state.viewport = {
         width: raw.width,
         height: raw.height,
@@ -265,6 +583,7 @@
       pushLog(`ACCEPT viewport kb=${raw.keyboard}px`);
     } else if (type === "insets") {
       if (!isInset(raw.top) || !isInset(raw.right) || !isInset(raw.bottom) || !isInset(raw.left)) return;
+      if (seq !== undefined) state.lastInboundSeq = seq;
       state.viewport.top = raw.top;
       state.viewport.right = raw.right;
       state.viewport.bottom = raw.bottom;
@@ -274,12 +593,16 @@
       pushLog(`ACCEPT insets bottom=${raw.bottom}px`);
     } else if (type === "lifecycle") {
       if (raw.state !== "active" && raw.state !== "inactive" && raw.state !== "background") return;
+      if (seq !== undefined) state.lastInboundSeq = seq;
       state.lifecycle = raw.state;
       state.counters.accepted += 1;
       pushLog(`ACCEPT lifecycle -> ${raw.state}`);
     } else if (type === "theme" || type === "menu" || type === "action") {
+      if (seq !== undefined) state.lastInboundSeq = seq;
       state.counters.accepted += 1;
       pushLog(`ACCEPT ${type}`);
+    } else {
+      return;
     }
     updateUI();
   }
@@ -288,6 +611,9 @@
     if (!candidate || typeof candidate !== "object") return false;
     if (candidate.platform !== "ios") return false;
     if (typeof candidate.epoch !== "string" || candidate.epoch.length === 0) return false;
+    if (retiredEpochs.has(candidate.epoch) || handshakedEpochs.has(candidate.epoch)) {
+      return "stale-epoch";
+    }
     if (typeof candidate.postMessage !== "function") return false;
     if (!Array.isArray(candidate.capabilities)) return false;
     const offered = Array.isArray(candidate.supportedVersions)
@@ -299,6 +625,7 @@
 
     const version = Math.max(...common);
     const epoch = candidate.epoch;
+    handshakedEpochs.add(epoch);
     try {
       candidate.postMessage({
         version,
@@ -307,6 +634,7 @@
         supportedVersions: [1, 2],
       });
     } catch {
+      handshakedEpochs.delete(epoch);
       return false;
     }
 
@@ -319,36 +647,36 @@
     state.lastInboundSeq = null;
     state.outboundSeq = 0;
     state.chromeConfirmed = false;
-    state.terminated = false;
     pushLog(`HANDSHAKE v${version} epoch=${epoch.slice(0, 12)}`);
     updateUI();
     return true;
   }
 
   function startHandshake() {
+    stopHandshakeTimer();
     const initial = negotiateBridge(window.__webShellBridge);
     if (initial === true) return;
-    if (initial === "unsupported-version") {
+    if (initial === "unsupported-version" || initial === "stale-epoch") {
       state.mode = "web";
-      state.reason = "unsupported-version";
-      pushLog("FALLBACK unsupported-version");
+      state.reason = initial;
+      pushLog(`FALLBACK ${initial}`);
       updateUI();
       return;
     }
 
     const deadline = Date.now() + 1500;
-    const timer = window.setInterval(() => {
+    handshakeTimer = window.setInterval(() => {
       const outcome = negotiateBridge(window.__webShellBridge);
       if (outcome === true) {
-        window.clearInterval(timer);
-      } else if (outcome === "unsupported-version") {
-        window.clearInterval(timer);
+        stopHandshakeTimer();
+      } else if (outcome === "unsupported-version" || outcome === "stale-epoch") {
+        stopHandshakeTimer();
         state.mode = "web";
-        state.reason = "unsupported-version";
-        pushLog("FALLBACK unsupported-version");
+        state.reason = outcome;
+        pushLog(`FALLBACK ${outcome}`);
         updateUI();
       } else if (Date.now() >= deadline) {
-        window.clearInterval(timer);
+        stopHandshakeTimer();
         state.mode = "web";
         state.reason = window.__webShellBridge ? "timeout" : "missing-bridge";
         pushLog(`FALLBACK ${state.reason} (web controls remain visible)`);
@@ -358,16 +686,28 @@
   }
 
   function bindControls() {
-    for (const editor of document.querySelectorAll("textarea[data-draft]")) {
-      const tab = editor.dataset.draftTab || state.activeTab;
-      if (editor.value) saveDraft(tab, editor.value);
-      editor.addEventListener("input", () => {
-        const targetTab = editor.dataset.draftTab || state.activeTab;
-        saveDraft(targetTab, editor.value);
-        const status = document.querySelector("[data-draft-status]");
-        if (status) status.textContent = `Saved in page memory (${editor.value.length} chars) for "${targetTab}".`;
-      });
-    }
+    captureVisibleDrafts();
+
+    document.addEventListener("input", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLTextAreaElement) || !target.hasAttribute("data-draft")) return;
+      const tab = target.dataset.draftTab || state.activeTab;
+      saveDraft(tab, target.value);
+      const panel = target.closest(".shared-panel") || document;
+      const status = panel.querySelector("[data-draft-status]");
+      if (status) {
+        status.textContent = `Saved in page memory (${target.value.length} chars) for "${tab}".`;
+      }
+    });
+
+    document.addEventListener("change", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
+      const key = target.dataset.task;
+      if (!key) return;
+      if (target.checked) checkedTasks.add(key);
+      else checkedTasks.delete(key);
+    });
 
     document.addEventListener("click", (event) => {
       const btn = event.target instanceof Element ? event.target.closest("[data-action]") : null;
@@ -402,52 +742,20 @@
           });
         pushLog(sent ? `POST haptic -> ${style}` : "HAPTIC unavailable (requires native v2 + haptics capability)");
       } else if (action === "sim-stale-epoch") {
-        if (state.mode === "native") {
-          handleNativeMessage({
-            version: state.version,
-            epoch: "stale-epoch-000",
-            type: "navigate",
-            tab: "settings",
-            seq: (state.lastInboundSeq || 0) + 1,
-          });
-        } else {
-          state.counters.droppedStaleEpoch += 1;
-          pushLog("SIM DROP stale epoch (plain web mode)");
-        }
+        // Isolated simulation: never mutates real native sequence watermarks.
+        state.counters.droppedStaleEpoch += 1;
+        pushLog("SIM DROP stale epoch (stale-epoch-000); real session unchanged");
       } else if (action === "sim-dup-seq") {
-        if (state.mode === "native" && state.lastInboundSeq !== null) {
-          handleNativeMessage({
-            version: state.version,
-            epoch: state.epoch,
-            type: "insets",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            left: 0,
-            seq: state.lastInboundSeq,
-          });
-        } else {
-          state.counters.droppedStaleSeq += 1;
-          pushLog("SIM DROP duplicate seq");
-        }
+        state.counters.droppedStaleSeq += 1;
+        pushLog("SIM DROP duplicate seq; real watermark unchanged");
       } else if (action === "sim-terminate") {
-        state.terminated = true;
-        state.chromeConfirmed = false;
-        state.epoch = "";
-        pushLog("SIM WebContent terminated -> chrome released, web tab bar restored");
+        state.sim.terminated = true;
+        pushLog("SIM WebContent terminated -> web tab bar preview restored (real native session untouched)");
       } else if (action === "sim-recover") {
-        state.simEpochCounter += 1;
-        state.terminated = false;
-        state.counters.recoveries += 1;
-        state.chromeConfirmed = false;
-        if (state.mode === "native" && window.__webShellBridge) {
-          negotiateBridge(window.__webShellBridge);
-        } else {
-          state.epoch = `sim-epoch-${state.simEpochCounter}`;
-        }
-        const editor = document.querySelector("textarea[data-draft]");
-        if (editor) editor.value = getDraft(state.activeTab);
-        pushLog(`SIM recovered -> ${state.epoch || "web"} (draft intact, chrome awaits confirm)`);
+        state.sim.terminated = false;
+        state.sim.epochCounter += 1;
+        state.sim.recoveries += 1;
+        pushLog(`SIM recovered (#${state.sim.epochCounter}) — no duplicate real handshake sent; real watermark untouched`);
       } else if (action === "check-chrome-policy") {
         if (shouldHideWebChrome()) {
           pushLog("CHROME web bar hidden (native v2 confirmed on active epoch)");
@@ -473,6 +781,23 @@
     handleNativeMessage(event.detail);
   });
 
+  // Drop active native peer and stop polling when entering bfcache or unloading so a
+  // restored document never retains chromeConfirmed on a retired epoch.
+  window.addEventListener("pagehide", () => {
+    retireNativeSession("pagehide");
+  });
+
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    if (window.__webShellBridge && typeof window.__webShellBridge.epoch === "string") {
+      retiredEpochs.add(window.__webShellBridge.epoch);
+    }
+    retireNativeSession("bfcache-stale-epoch");
+    pushLog("BFCACHE restore: retired prior epoch, staying in plain web mode");
+    updateUI();
+  });
+
+  initInitialPanel();
   bindControls();
   updateUI();
   startHandshake();

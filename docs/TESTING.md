@@ -42,12 +42,12 @@ node bench.mjs --candidate /absolute/path/to/candidate/dist/index.js
 npm run stress
 ```
 
-- **`bench.mjs`** preserves the original 100,000-input workloads (`originChecks`, `dispatch`, `coalesce`) and adds workloads covering the new lifecycle/store/batch paths. It uses fixed seed `20261222`, alternating independent runs, configurable warmup and sample counts, checksum parity assertions, median and P95 timings, peak RSS, heap used, `dist/index.js` and `dist/index.d.ts` artifact sizes, and separate **native transition time** (`ready -> commit`) vs. **page content time** (`begin -> ready`).
+- **`bench.mjs`** preserves the original 100,000-input workloads (`originChecks`, `dispatch`, `coalesce`) and adds workloads covering the new lifecycle/store/batch paths. It uses fixed seed `20261222`, alternating independent runs, configurable warmup and sample counts, checksum parity assertions, median and P95 timings (note: with the default 11 samples, `ceil(0.95 * 11) - 1` equals the sample maximum), post-sample snapshot peak RSS and heap used (not continuous allocator watermarks), `dist/index.js` and `dist/index.d.ts` artifact sizes, and separate **native transition time** (`ready -> commit`) vs. **page content time** (`begin -> ready`).
 - **`stress.mjs`** uses fixed seed `20261222`, warmup, and 5 post-warmup measurement batches:
-  1. 5 destinations × 100 switches with draft edits, viewport rotation, cancelled back gestures, backgrounding, WebContent termination, and recovery (both `shared` and `per-tab` modes).
-  2. 1,000 deterministic event replays.
+  1. 5 destinations × 100 switches with draft edits (verified before each overwrite and after every recovery), viewport rotation, cancelled back gestures, backgrounding, WebContent termination, and recovery (both `shared` and `per-tab` modes).
+  2. 1,000 deterministic event replays (asserting exact transition counts, final selection, `rejectedStaleEpoch >= 1`, and zero duplicate commits / stale-epoch accepts).
   3. 50 WebContent recoveries including mid-recovery interruptions (tab switch, deep link, background, second termination) — asserts **0 duplicate commits**, **0 stale-epoch hijacks**, and **0 lost committed drafts**.
-  4. 5 post-warmup batches recording RSS, `heapUsed`, `activeViewCount`, and `activeObserverCount` — asserts batch-5 steady memory growth `<= 10%` vs. batch 1 (and post-teardown `activeObserverCount === 0` and `activeViewCount === 0`).
+  4. 5 post-warmup batches recording RSS, `heapUsed`, `activeViewCount`, and `activeObserverCount` — asserts batch-5 steady RSS growth `<= 10%` vs. batch 1 by default; when run with `node --expose-gc stress.mjs`, `heapUsed` growth `<= 10%` is also asserted (plus post-teardown `activeObserverCount === 0` and `activeViewCount === 0`).
   5. Reports native transition ms vs. page content ms separately (virtual clock / Node runtime) and explicitly marks iOS hardware targets (hot-tab P95 `<= 150 ms`, offline cold-start P95 `<= 1.5 s`, real WebContent RSS) as **unverified on Linux**.
 
 ## Site & AEO checks (Linux / macOS)
@@ -119,9 +119,11 @@ Record skipped or platform-unavailable checks separately from successful checks 
 
 Execute these checks on a real iPhone running iOS 16+ (record exact device model, iOS version, build SHA, and pass/fail in [HANDOFF.md](HANDOFF.md)).
 
+> **Serving `Example/web` to a physical iPhone:** `Example/web` has no external network dependencies and runs on local loopback (`http://127.0.0.1:8080`) in the macOS Simulator (no internet needed). On a physical iPhone, `127.0.0.1` refers to the phone itself, not your Mac. To test on a physical device, serve `Example/web` from an app-controlled HTTPS origin reachable from the phone (with `allowLoopback: false`), and point `Demo.swift` at that origin before enabling the bridge.
+
 ### 1. Keyboard & IME composition
 
-1. Launch `Demo` in both **per-tab** and **shared-WebView** modes against `Example/web`.
+1. Launch `Demo` in both **per-tab** and **shared-WebView** modes against `Example/web` served from your app-controlled HTTPS origin.
 2. Enable a CJK/Japanese/Korean IME (e.g. Pinyin or Romaji) and focus the `Home` draft `<textarea>`.
 3. Begin an uncommitted composition (marked text visible).
 4. Verify `--webshell-keyboard` matches the keyboard overlap above the `WKWebView` bounds (including with QuickType bar toggled and after rotating portrait ↔ landscape).
@@ -139,11 +141,11 @@ Execute these checks on a real iPhone running iOS 16+ (record exact device model
 
 ### 3. Low-memory & WebContent termination recovery
 
-1. Type distinct drafts on `Home` and `Notes`.
-2. Switch to `Guide`, `Tasks`, and `Settings`, then simulate a memory warning (Xcode → Debug → Simulate Memory Warning).
+1. Type distinct drafts on `Home` and `Notes`. (Note: **page-only JavaScript in-memory drafts cannot survive a real `WebContent` process termination**; only drafts saved outside the `WebContent` process — e.g. via `WebShellController.saveDraft(_:for:)` or app-owned storage — survive a real crash.)
+2. Switch to `Guide`, `Tasks`, and `Settings`, then trigger a memory warning on the connected iPhone via Xcode's debugger (**Debug → Simulate Memory Warning** while debugging on the device) or background the app under memory pressure.
 3. In per-tab mode, confirm clean inactive tabs can evict and reload cleanly when revisited, while the active tab and its draft remain intact.
-4. Terminate the `WebContent` process (via Activity Monitor / Instruments or Safari Web Inspector kill, or heavy background pressure) while on `Home`.
-5. Confirm `webViewWebContentProcessDidTerminate` fires, the bridge session is invalidated, native chrome takeover is revoked (web controls reappear if rendered), and no stale pre-crash message mutates the selected tab.
+4. Terminate the `WebContent` process on the physical iPhone via **Safari Web Inspector** (Develop → *[your iPhone]* → *[page]*, e.g. forcing memory pressure) or by backgrounding the app while opening memory-heavy apps on the device until iOS jetsams the `WebContent` process (note: Mac Activity Monitor lists Mac/Simulator processes, not physical iPhone processes).
+5. Confirm `webViewWebContentProcessDidTerminate` fires, the bridge session is invalidated, native chrome takeover is revoked (web controls reappear), and no stale pre-crash message mutates the selected tab.
 6. Tap Retry; confirm a fresh epoch is negotiated, the last committed URL reloads, and interrupting recovery by tapping another tab mid-load prevents the superseded tab's recovery callback from hijacking the active tab.
 
 ### 4. Instruments leak, observer & RSS profiling

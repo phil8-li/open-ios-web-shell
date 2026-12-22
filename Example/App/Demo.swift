@@ -97,11 +97,13 @@ private struct DemoRootView: View {
   @State private var sharedWebView = false
   @State private var enableBridge = false
 
-  private var originConfig: (origin: String, allowLoopback: Bool) {
+  private var originConfig: (origin: String, allowLoopback: Bool, allowsDemoBridge: Bool) {
     #if DEBUG
-      return ("http://127.0.0.1:8080", true)
+      return ("http://127.0.0.1:8080", true, true)
     #else
-      return ("https://example.org", false)
+      // https://example.org is a placeholder, not a host-controlled origin.
+      // Keep the demo bridge disabled until replaced with an origin you control.
+      return ("https://example.org", false, false)
     #endif
   }
 
@@ -122,6 +124,7 @@ private struct DemoRootView: View {
 
         Toggle("Bridge", isOn: $enableBridge)
           .labelsHidden()
+          .disabled(!config.allowsDemoBridge)
           .accessibilityLabel("Enable opt-in bridge")
         Text("Bridge")
           .font(.subheadline)
@@ -137,10 +140,10 @@ private struct DemoRootView: View {
         origin: config.origin,
         allowLoopback: config.allowLoopback,
         sharedWebView: sharedWebView,
-        enableBridge: enableBridge,
+        enableBridge: enableBridge && config.allowsDemoBridge,
         holder: holder
       )
-      .id("\(sharedWebView)-\(enableBridge)")
+      .id("\(sharedWebView)-\(enableBridge && config.allowsDemoBridge)")
       .ignoresSafeArea(edges: .bottom)
     }
     .onOpenURL { url in
@@ -179,11 +182,12 @@ private struct DemoRootView: View {
   }
 
   private func resolveIncomingURL(_ url: URL, origin: String) -> URL? {
-    if url.scheme == "http" || url.scheme == "https" {
+    let scheme = url.scheme?.lowercased()
+    if scheme == "http" || scheme == "https" {
       return url
     }
     #if DEBUG
-      guard url.scheme == "webshell-demo",
+      guard scheme == "webshell-demo",
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
         components.host == "open"
       else { return nil }

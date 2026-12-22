@@ -21,10 +21,10 @@
 
     <section class="card" id="draft-section">
       <h1>Field notes</h1>
-      <p class="muted">Offline, zero-account, zero-network demo. Type a note, switch tabs, then return.</p>
+      <p class="muted">No-account demo with no external dependencies. Type a note, switch tabs, then return.</p>
       <label for="home-draft">Draft (home — in page memory)</label>
-      <textarea id="home-draft" data-draft data-draft-tab="home" rows="6" placeholder="Write an observation while offline…">Ridge trail check: clear sky, pack spare battery.</textarea>
-      <p class="muted" data-draft-status role="status">Stored only in page memory (never saved to disk or accounts).</p>
+      <textarea id="home-draft" data-draft data-draft-tab="home" rows="6" placeholder="Write an observation…">Ridge trail check: clear sky, pack spare battery.</textarea>
+      <p class="muted" data-draft-status role="status">Stored only in page memory (lost on a real WebContent process restart unless persisted by the host).</p>
       <div class="row">
         <button type="button" class="primary" data-action="open-sheet" data-sheet-id="quick-actions">Open native sheet</button>
         <button type="button" data-action="haptic" data-haptic-style="selection">Selection haptic</button>
@@ -70,7 +70,7 @@
   </main>
 
   <nav class="web-tabs" data-web-chrome aria-label="Workspace destinations">
-    <a href="./index.html" data-dest="home" aria-current="page">Home</a>
+    <a href="./" data-dest="home" aria-current="page">Home</a>
     <a href="./guide.html" data-dest="guide">Guide</a>
     <a href="./notes.html" data-dest="notes">Notes</a>
     <a href="./tasks.html" data-dest="tasks">Tasks</a>
