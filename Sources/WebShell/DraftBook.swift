@@ -88,6 +88,12 @@ struct DraftBook: Equatable, Sendable {
 
   private func revision(_ id: DraftID) -> Int { entries[id]?.revision ?? removed[id] ?? floor }
 
+  /// This draft is here, or it was removed and its own number is still remembered.
+  func isKnown(destinationID: String, key: String) -> Bool {
+    let id = DraftID(destinationID: destinationID, key: key)
+    return entries[id] != nil || removed[id] != nil
+  }
+
   /// `base` is the revision that the writer saw last. `nil` is the host app's own save, which always
   /// replaces what is stored. Nothing changes unless the outcome is `saved`.
   mutating func save(
@@ -120,15 +126,17 @@ struct DraftBook: Equatable, Sendable {
     return .saved(record)
   }
 
-  /// Returns the revision after the remove. A draft that never existed keeps its number.
+  /// Returns the revision after the remove, the right base for the next save. A draft that never
+  /// existed keeps its number.
   @discardableResult
   mutating func remove(destinationID: String, key: String) -> Int {
     let id = DraftID(destinationID: destinationID, key: key)
     guard let number = entries[id]?.revision ?? removed[id] else { return floor }
     totalBytes -= entries[id]?.text.utf8.count ?? 0
     entries[id] = nil
-    retire(id, at: number + 1)
-    return number + 1
+    // `floor` can be higher than the number of a draft that did not change for a long time.
+    retire(id, at: max(number + 1, floor))
+    return revision(id)
   }
 
   /// Every number that any draft had is now in the past.
@@ -141,10 +149,11 @@ struct DraftBook: Equatable, Sendable {
   }
 
   /// Takes over what a storage held, newest first, inside the limits. What the host saved or removed
-  /// before this call wins. The caller deletes the `expired` records from the storage; the refused
+  /// before this call wins. `gone` names what it removed: this book did not know those drafts yet, and
+  /// their numbers stay used. The caller deletes the `expired` records from the storage; the refused
   /// ones stay there.
   mutating func restore(
-    _ records: [DraftRecord], now: Date, expiresAfter: TimeInterval?
+    _ records: [DraftRecord], now: Date, expiresAfter: TimeInterval?, removed gone: Set<DraftID> = []
   ) -> (kept: Int, expired: [DraftRecord], refused: Int) {
     let own = Set(entries.keys).union(removed.keys)
     var seen = Set<DraftID>()
@@ -158,7 +167,9 @@ struct DraftBook: Equatable, Sendable {
         continue
       }
       let size = record.text.utf8.count
-      if own.contains(id) {
+      if gone.contains(id) {
+        retire(id, at: max(revision(id), record.revision + 1))
+      } else if own.contains(id) {
         raise(id, above: record.revision)
       } else if let expiresAfter, now.timeIntervalSince(record.savedAt) > expiresAfter {
         expired.append(record)

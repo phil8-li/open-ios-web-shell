@@ -66,7 +66,7 @@ function showStatus(status, detail) {
 }
 ```
 
-The number of a removed draft is remembered for the last 1,000 removes. After that, and after `removeAllDrafts()`, a new draft can start with a higher number than 0. `load` returns the right one.
+The app remembers the numbers of 1,000 removed drafts. With more, and after `removeAllDrafts()`, a new draft can start with a higher number than 0. `load` and `remove` return the right one.
 
 ## Limits
 
@@ -132,7 +132,7 @@ The files are not in a backup, and they are encrypted until the first unlock aft
 
 `storageFailed` gets the operation, the tab, the key and a message. It never gets the text.
 
-- **`load`, the storage threw or took more than 2 seconds.** The storage stays off until the shell is created again, so files that nobody read are not overwritten. Drafts work in memory. A `load` of the page fails with `failed` or `timeout`, because "nothing is stored" would be a guess.
+- **`load`, the storage threw or took more than 2 seconds.** The storage stays off until the shell is created again, so files that nobody read are not overwritten. Drafts work in memory. A `load` of the page for any other draft fails with `failed` or `timeout`, because "nothing is stored" would be a guess.
 - **`load`, with a count.** Damaged files were renamed, files of a newer version were left alone, or drafts did not fit the limits. The other drafts work. A draft that did not fit stays in its file until the page saves the same draft again.
 - **`save`.** The text is in memory. The next save tries again. A write that takes more than 10 seconds is reported here; if it ends later, it counts.
 - **`remove`.** The old text can come back at the next start.

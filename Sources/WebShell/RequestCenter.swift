@@ -330,8 +330,9 @@ import Foundation
         "found": true, "revision": record.revision, "text": record.text,
         "savedAt": Self.iso8601(record.savedAt),
       ])
-    } else if hasUnreadDrafts, revision == 0 {
-      // "Nothing is stored" would be a guess.
+    } else if hasUnreadDrafts, !book.isKnown(destinationID: draft.destinationID, key: draft.key) {
+      // "Nothing is stored" would be a guess. The revision does not tell: it can be the number that
+      // many other removed drafts left behind.
       open[key] = nil
       gate.fail(
         storageProblem ?? .failed,
@@ -547,11 +548,11 @@ import Foundation
 
   private func restore(_ archive: DraftArchive) {
     // A draft that the host removed in the meantime must not come back.
-    let records = archive.records.filter { record in
-      !changedByHost.contains(record.id)
-        || book.record(destinationID: record.destinationID, key: record.key) != nil
+    let gone = changedByHost.filter {
+      book.record(destinationID: $0.destinationID, key: $0.key) == nil
     }
-    let result = book.restore(records, now: now(), expiresAfter: options?.expiresAfter)
+    let result = book.restore(
+      archive.records, now: now(), expiresAfter: options?.expiresAfter, removed: gone)
     // `draftChanged` stays silent: neither the page nor the host app changed anything.
     for record in book.records where !changedByHost.contains(record.id) {
       writer?.markStored(record)

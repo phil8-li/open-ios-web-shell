@@ -111,6 +111,68 @@ final class DraftBookTests: XCTestCase {
     XCTAssertEqual(book.count, 0)
   }
 
+  /// A draft that did not change for a long time has a low number. By then the numbers of other
+  /// removed drafts are higher and forgotten.
+  func testTheNumberOfARemoveIsTheBaseOfTheNextSave() {
+    var book = DraftBook(limits: DraftLimits())
+    _ = book.save("old", destinationID: "notes", key: "a", base: 0, now: start)
+    for i in 0..<(DraftBook.maxRemoved + 5) {
+      for text in ["1", "2", "3", "4", "5"] {
+        _ = book.save(text, destinationID: "notes", key: "k\(i)", base: nil, now: start)
+      }
+      book.remove(destinationID: "notes", key: "k\(i)")
+    }
+    let number = book.remove(destinationID: "notes", key: "a")
+    XCTAssertEqual(number, book.revision(destinationID: "notes", key: "a"))
+    XCTAssertEqual(
+      saved(book.save("next", destinationID: "notes", key: "a", base: number, now: start))?.revision,
+      number + 1)
+  }
+
+  /// More names than remembered numbers, so numbers are forgotten all the time.
+  func testRandomOperationsWithForgottenNumbers() {
+    var random = Seeded(20_261_223)
+    var book = DraftBook(limits: DraftLimits(entryBytes: 64, totalBytes: 4_096, entries: 50))
+    var newest: [String: Int] = [:]
+    var here: [String] = []
+    var forgotten = 0
+    for step in 0..<25_000 {
+      let roll = random.below(100)
+      let isRemove = here.count > 40 || (roll < 40 && !here.isEmpty)
+      let key = isRemove ? here[random.below(here.count)] : "k\(random.below(1_500))"
+      let old = newest[key] ?? 0
+      let revision = book.revision(destinationID: "notes", key: key)
+      XCTAssertGreaterThanOrEqual(revision, old)
+      if old > 0, !book.isKnown(destinationID: "notes", key: key) { forgotten += 1 }
+      if isRemove {
+        let number = book.remove(destinationID: "notes", key: key)
+        XCTAssertEqual(number, book.revision(destinationID: "notes", key: key))
+        XCTAssertGreaterThan(number, old)
+        newest[key] = number
+        here.removeAll { $0 == key }
+      } else {
+        let record = saved(
+          book.save(
+            "\(step)", destinationID: "notes", key: key, base: roll < 80 ? revision : nil, now: start))
+        XCTAssertGreaterThan(record?.revision ?? 0, old)
+        newest[key] = record?.revision
+        if !here.contains(key) { here.append(key) }
+      }
+      if step == 9_000 {
+        book.removeAll()
+        here = []
+      }
+      // One draft that changes rarely, so its number falls behind the forgotten ones.
+      if step % 6_000 == 0 {
+        let number = book.remove(destinationID: "notes", key: "rare")
+        XCTAssertEqual(number, book.revision(destinationID: "notes", key: "rare"), "step \(step)")
+        XCTAssertNotNil(
+          saved(book.save("\(step)", destinationID: "notes", key: "rare", base: number, now: start)))
+      }
+    }
+    XCTAssertGreaterThan(forgotten, 1_000)
+  }
+
   func testRemoveAllLeavesNoNumberThatAnOldPageCouldUse() {
     var book = DraftBook(limits: DraftLimits())
     for text in ["1", "2", "3"] {
@@ -172,6 +234,24 @@ final class DraftBookTests: XCTestCase {
     XCTAssertEqual(book.revision(destinationID: "notes", key: "b"), 10)
   }
 
+  func testRestoreKeepsTheNumbersOfDraftsThatTheHostRemoved() {
+    var book = DraftBook(limits: DraftLimits())
+    let result = book.restore(
+      [record("a", "file", revision: 9, age: 200), record("b", "file", revision: 9)], now: start,
+      expiresAfter: 100, removed: [record("a", "").id])
+    XCTAssertEqual(result.kept, 1)
+    XCTAssertEqual(result.refused, 0)
+    // The caller removes "a" anyway, because the host said so.
+    XCTAssertTrue(result.expired.isEmpty)
+    XCTAssertNil(book.record(destinationID: "notes", key: "a"))
+    XCTAssertEqual(book.totalBytes, 4)
+    for base in [0, 9] {
+      XCTAssertEqual(
+        book.save("late", destinationID: "notes", key: "a", base: base, now: start),
+        .conflict(revision: 10, current: nil))
+    }
+  }
+
   /// 100,000 random operations against a plain dictionary that keeps every number it ever saw.
   func testRandomOperationsAgainstANaiveModel() {
     struct Naive {
@@ -230,6 +310,7 @@ final class DraftBookTests: XCTestCase {
       } else if roll < 99 || step % 7 != 0 {
         outcomes["remove", default: 0] += 1
         let number = book.remove(destinationID: "notes", key: key)
+        XCTAssertEqual(number, book.revision(destinationID: "notes", key: key))
         if let old = naive.newest[name] {
           // Only a second remove in a row may repeat a number, and only after a remove of all drafts.
           XCTAssertGreaterThanOrEqual(number, naive.texts[name] == nil ? old : old + 1)
