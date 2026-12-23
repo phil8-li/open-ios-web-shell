@@ -1755,3 +1755,138 @@ test("per-tab hidden load cannot take over selection and shared getRecoveryState
   assert.equal(homeState.recoveryUrl, `${origin}/home/42`)
   sc.dispose()
 })
+
+test("staleEpochAccepts rises on a mutated copy with epoch guards removed", async () => {
+  const source = readFileSync(new URL("./dist/index.js", import.meta.url), "utf8")
+  const mutant = source
+    .replace("message.epoch !== current", "false")
+    .replace("incoming !== epoch) {", "false) {")
+  assert.equal(
+    mutant.split("false").length,
+    source.split("false").length + 2,
+    "expected both epoch guard expressions in dist/index.js",
+  )
+  const mutated = await import(`data:text/javascript;base64,${Buffer.from(mutant).toString("base64")}`)
+  const h = mutated.createLifecycleTestHarness({
+    origin: "https://example.org",
+    mode: "shared",
+    destinations: [{ id: "home", path: "/" }, { id: "guide", path: "/guide" }],
+  })
+  const accepted = h.send({ type: "navigate", tab: "guide", epoch: "forged" })
+  assert.equal(accepted, true)
+  assert.ok(h.controller.getMetrics().staleEpochAccepts >= 1)
+  h.controller.dispose()
+})
+
+test("setAppLifecycle discards only recovery loads in background and beginRecovery returns null in background", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode })
+    const c = h.controller
+
+    // Normal navigation stays pending across inactive and background.
+    const nav = c.beginTransition("guide")
+    assert.ok(nav)
+    assert.equal(c.setAppLifecycle("inactive"), true)
+    assert.equal(c.getState().pending?.transitionId, nav.transitionId)
+    assert.equal(c.setAppLifecycle("background"), true)
+    assert.equal(c.getState().pending?.transitionId, nav.transitionId)
+    assert.equal(c.markReady(nav.transitionId, nav.epoch), true)
+    assert.equal(c.commitTransition(nav.transitionId, nav.epoch), true)
+    assert.equal(c.getState().activeTab, "guide")
+
+    // Recovery cannot begin in background, can begin in inactive, and is discarded on background.
+    h.terminate()
+    assert.equal(c.beginRecovery(), null)
+    assert.equal(c.setAppLifecycle("inactive"), true)
+    const rec = c.beginRecovery()
+    assert.ok(rec)
+    assert.equal(c.setAppLifecycle("background"), true)
+    assert.equal(c.getState().pending, null)
+    assert.equal(c.markReady(rec.transitionId, rec.epoch), false)
+    assert.equal(c.commitTransition(rec.transitionId, rec.epoch), false)
+
+    // Recovery completes when returning to inactive or active.
+    assert.equal(c.setAppLifecycle("inactive"), true)
+    const rec2 = c.beginRecovery()
+    assert.ok(rec2)
+    assert.equal(c.markReady(rec2.transitionId, rec2.epoch), true)
+    assert.equal(c.commitTransition(rec2.transitionId, rec2.epoch), true)
+    assert.equal(c.getState().terminated, false)
+    c.dispose()
+  }
+})
+
+test("a load that commits while inactive applies in both shared and per-tab modes", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode })
+    const c = h.controller
+    const tr = c.beginTransition("guide")
+    assert.ok(tr)
+    assert.equal(c.setAppLifecycle("inactive"), true)
+    assert.equal(c.markReady(tr.transitionId, tr.epoch), true)
+    assert.equal(c.commitTransition(tr.transitionId, tr.epoch), true)
+    assert.equal(c.getState().activeTab, "guide")
+    assert.equal(c.getState().epoch, tr.epoch)
+    assert.equal(c.getState().url, `${origin}/guide`)
+    c.dispose()
+  }
+})
+
+test("200 seeded event sequences match Swift ShellCoordinator across tab, epoch order, commit results and recovery reasons", () => {
+  const table = JSON.parse(readFileSync(new URL("./fixtures/model-events.json", import.meta.url), "utf8"))
+  assert.equal(table.seed, 20261223)
+  assert.equal(table.cases.length, 200)
+
+  for (const item of table.cases) {
+    const h = api.createLifecycleTestHarness({
+      origin: table.origin,
+      mode: item.mode,
+      destinations: table.destinations,
+    })
+    const c = h.controller
+    const handles = []
+    const commitResults = []
+    const epochOrder = []
+    const epochRank = new Map()
+    let nextRank = 0
+    const recordEpoch = (ep) => {
+      if (!ep) return
+      if (!epochRank.has(ep)) epochRank.set(ep, ++nextRank)
+      const tag = `E${epochRank.get(ep)}`
+      if (epochOrder.at(-1) !== tag) epochOrder.push(tag)
+    }
+    recordEpoch(c.getState().epoch)
+
+    for (const ev of item.events) {
+      switch (ev.type) {
+        case "begin": handles.push(c.beginTransition(ev.tab, ev.url)); break
+        case "ready": { const t = handles[ev.ref]; if (t) c.markReady(t.transitionId, t.epoch); break }
+        case "commit": {
+          const t = handles[ev.ref]
+          commitResults.push(t ? c.commitTransition(t.transitionId, t.epoch) : false)
+          recordEpoch(c.getState().epoch)
+          break
+        }
+        case "cancel": { const t = handles[ev.ref]; if (t) c.cancelTransition(t.transitionId, t.epoch); break }
+        case "lifecycle": c.setAppLifecycle(ev.state); break
+        case "terminate": c.handleWebContentTermination(); break
+        case "recover": handles.push(c.beginRecovery()); break
+        case "focus": c.setFocus("editor"); break
+        case "saveDraft": c.saveDraft(ev.tab, ev.text); break
+        case "clearDraft": c.clearDraft(ev.tab); break
+        case "evict": c.evictCleanInactive(ev.keeping); break
+      }
+    }
+
+    const tab = c.getState().activeTab
+    const recoveryReasons = Object.fromEntries(
+      table.destinations.map((d) => [d.id, c.getRecoveryState(d.id).reason]),
+    )
+    assert.equal(tab, item.expected.tab, `case ${item.id} (${item.mode}): activeTab`)
+    assert.deepEqual(epochOrder, item.expected.epochOrder, `case ${item.id} (${item.mode}): epochOrder`)
+    assert.deepEqual(commitResults, item.expected.commitResults, `case ${item.id} (${item.mode}): commitResults`)
+    assert.equal(recoveryReasons[tab], item.expected.recoveryReason, `case ${item.id} (${item.mode}): recoveryReason`)
+    assert.deepEqual(recoveryReasons, item.expected.recoveryReasons, `case ${item.id} (${item.mode}): recoveryReasons`)
+    c.dispose()
+  }
+})

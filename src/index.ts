@@ -1597,7 +1597,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     return null
   }
   function begin(tab: string, target: string | undefined, kind: ShellTransition["kind"]): ShellTransition | null {
-    if (disposed || lifecycle !== "active") return null
+    if (disposed || (kind === "recovery" && lifecycle === "background")) return null
     if (!acceptsTab(tab)) { metrics.rejectedUnknownTab++; return null }
     const next = target ?? last.get(tab) ?? start.get(tab)!
     if (!trusted(next)) { metrics.rejectedOrigin++; return null }
@@ -1659,7 +1659,9 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (!sameDocument) {
       invalidateSlot(slot)
       slot.epoch = item.epoch
-      if (item.kind !== "recovery") { slot.focus = null; slot.selection = null; slot.mayHoldDraft = false }
+      slot.focus = null
+      slot.selection = null
+      slot.mayHoldDraft = false
       slot.sheet = null
       beginSlotSession(slot)
     }
@@ -1736,15 +1738,17 @@ export function createShellLifecycleController(config: ShellConfig) {
   }
   function beginRecovery() {
     const slot = activeSlot()
-    if (!slot.terminated) return null
+    if (!slot.terminated || lifecycle === "background") return null
     const target = recoveryUrlFor(activeTab)
     return target ? begin(activeTab, target, "recovery") : null
   }
   function setAppLifecycle(state: ShellLifecycle) {
     if (disposed || (state !== "active" && state !== "inactive" && state !== "background")) return false
     lifecycle = state
-    if (state !== "active") {
-      for (const slot of slots.values()) discardSlotPending(slot)
+    if (state === "background") {
+      for (const slot of slots.values()) {
+        if (slot.pending?.kind === "recovery") discardSlotPending(slot)
+      }
     }
     notify()
     return true
@@ -1822,7 +1826,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (slot.sheet && message.type === "sheet") return false
     const event = slot.reader(message)
     if (!event || current !== slot.epoch || disposed || slot.terminated || !slot.version) return false
-    if (slot.reader.getEpoch() !== current) metrics.staleEpochAccepts++
+    if (message.epoch !== slot.epoch) metrics.staleEpochAccepts++
     switch (event.type) {
       case "navigate": return switchTab(event.tab)
       case "chrome":
