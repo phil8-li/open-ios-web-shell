@@ -1,4 +1,4 @@
-import { type BridgeEvent } from "./index.ts";
+import { type BridgeEvent } from "./index.js";
 /** "connecting": no answer yet. "web": work as a plain web page. A late answer from the app still changes "web" to "native". */
 export type ShellMode = "connecting" | "native" | "web";
 export type ShellErrorCode = "stale-document" | "not-connected" | "unsupported" | "invalid" | "too-large" | "busy" | "inactive" | "cancelled" | "timeout" | "failed" | "closed" | "no-shell" | "left-page";

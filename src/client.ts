@@ -5,7 +5,7 @@ import {
   type BridgeEvent,
   type BridgeProtocolVersion,
   type IOSBridge,
-} from "./index.ts"
+} from "./index.js"
 
 /** "connecting": no answer yet. "web": work as a plain web page. A late answer from the app still changes "web" to "native". */
 export type ShellMode = "connecting" | "native" | "web"
