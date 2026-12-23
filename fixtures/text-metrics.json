@@ -1,0 +1,114 @@
+[
+ {
+  "name": "empty",
+  "text": "",
+  "utf8Bytes": 0,
+  "utf16Units": 0,
+  "codePoints": 0,
+  "graphemes": 0
+ },
+ {
+  "name": "ascii",
+  "text": "hello",
+  "utf8Bytes": 5,
+  "utf16Units": 5,
+  "codePoints": 5,
+  "graphemes": 5
+ },
+ {
+  "name": "accentComposed",
+  "text": "café",
+  "utf8Bytes": 5,
+  "utf16Units": 4,
+  "codePoints": 4,
+  "graphemes": 4
+ },
+ {
+  "name": "accentCombining",
+  "text": "café",
+  "utf8Bytes": 6,
+  "utf16Units": 5,
+  "codePoints": 5,
+  "graphemes": 4
+ },
+ {
+  "name": "chinese",
+  "text": "草稿内容",
+  "utf8Bytes": 12,
+  "utf16Units": 4,
+  "codePoints": 4,
+  "graphemes": 4
+ },
+ {
+  "name": "hangulJamo",
+  "text": "한",
+  "utf8Bytes": 9,
+  "utf16Units": 3,
+  "codePoints": 3,
+  "graphemes": 1
+ },
+ {
+  "name": "emoji",
+  "text": "🧭",
+  "utf8Bytes": 4,
+  "utf16Units": 2,
+  "codePoints": 1,
+  "graphemes": 1
+ },
+ {
+  "name": "family",
+  "text": "👨‍👩‍👧",
+  "utf8Bytes": 18,
+  "utf16Units": 8,
+  "codePoints": 5,
+  "graphemes": 1
+ },
+ {
+  "name": "flags",
+  "text": "🇯🇵🇨🇳",
+  "utf8Bytes": 16,
+  "utf16Units": 8,
+  "codePoints": 4,
+  "graphemes": 2
+ },
+ {
+  "name": "skin",
+  "text": "👍🏽",
+  "utf8Bytes": 8,
+  "utf16Units": 4,
+  "codePoints": 2,
+  "graphemes": 1
+ },
+ {
+  "name": "crlf",
+  "text": "a\r\nb",
+  "utf8Bytes": 4,
+  "utf16Units": 4,
+  "codePoints": 4,
+  "graphemes": 3
+ },
+ {
+  "name": "devanagari",
+  "text": "क्षि",
+  "utf8Bytes": 12,
+  "utf16Units": 4,
+  "codePoints": 4,
+  "graphemes": 1
+ },
+ {
+  "name": "keycap",
+  "text": "1️⃣",
+  "utf8Bytes": 7,
+  "utf16Units": 3,
+  "codePoints": 3,
+  "graphemes": 1
+ },
+ {
+  "name": "mixed",
+  "text": "Hi 草 👨‍👩‍👧 é\n",
+  "utf8Bytes": 30,
+  "utf16Units": 17,
+  "codePoints": 14,
+  "graphemes": 9
+ }
+]
