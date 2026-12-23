@@ -29,12 +29,28 @@
   /// Owns the coordinator and the web views, and carries out the coordinator's answers.
   @MainActor
   final class ShellRuntime {
+    /// What brings a released tab back: WebKit's own record of its pages and scroll positions.
+    /// It stays in memory, because it contains addresses and has no stable format.
+    private struct TabSnapshot {
+      static let maximumBytes = 524_288
+      let state: Any
+      let url: URL
+    }
+
+    private static let maximumAutomaticRecoveries = 3
+    private static let automaticRecoveryWindow: UInt64 = 60_000_000_000
+    private static let busyPageLimit: UInt64 = 10_000_000_000
+
     let config: ShellConfig
     let options: ShellOptions
-    let storage = WKWebsiteDataStore.nonPersistent()
+    let storage: WKWebsiteDataStore
     var coordinator: ShellCoordinator
     weak var stage: (any ShellStage)?
     private var hosts: [String: WebViewHost] = [:]
+    private var center: RequestCenter!
+    private var snapshots: [String: TabSnapshot] = [:]
+    /// Start times of recoveries without a tap, for each tab.
+    private var automaticRecoveries: [String: [UInt64]] = [:]
     private var backObservations: [String: NSKeyValueObservation] = [:]
     /// Observers that the stage installed. It removes them itself.
     var stageObserverCount = 0 {
@@ -49,13 +65,23 @@
     init(config: ShellConfig, options: ShellOptions) {
       self.config = config
       self.options = options
+      storage = options.websiteDataStore?() ?? .nonPersistent()
+      let extra = RequestCenter.capabilities(
+        provider: options.requestProvider, drafts: options.drafts)
+      var capabilities = options.enabledCapabilities
+      if options.bridgeProvider != nil {
+        capabilities += extra.filter { !capabilities.contains($0) }
+      }
       coordinator = ShellCoordinator(
         config: config,
         mode: options.sharedWebView ? .sharedWebView : .perTab,
         supportedVersions: options.bridgeProvider?.supportedVersions
           ?? BridgeProtocol.supportedVersions,
-        capabilities: options.enabledCapabilities
+        capabilities: capabilities,
+        drafts: ShellDraftStore(maxEntryBytes: options.drafts?.limits.entryBytes ?? 65_536)
       )
+      center = RequestCenter(
+        config: config, provider: options.requestProvider, drafts: options.drafts, host: self)
     }
 
     /// `nil` when the host supplied no bridge or an unusable handler name.
@@ -77,8 +103,10 @@
       backObservations.removeAll()
       for host in hosts.values { host.teardown() }
       hosts.removeAll()
+      snapshots.removeAll()
       recoveryToResume = nil
       coordinator.teardown()
+      center.teardown()
     }
 
     // MARK: Web views
@@ -105,12 +133,32 @@
     }
 
     func evictCleanInactive(keeping limit: Int) {
+      adoptStoredDrafts()
+      if !options.sharedWebView {
+        // A hidden page can change its own address.
+        for (id, host) in hosts { coordinator.noteCurrentURL(host.web.url, for: id) }
+      }
       for id in coordinator.evictCleanInactive(keeping: limit) {
         let key = coordinator.slotKey(for: id)
         backObservations.removeValue(forKey: key)?.invalidate()
-        hosts.removeValue(forKey: key)?.teardown()
+        guard let host = hosts.removeValue(forKey: key) else { continue }
+        snapshots[id] = snapshot(of: host, url: coordinator.lastCommittedURL(for: id))
+        if let epoch = host.documentDidChange(to: "") { center.endDocument(epoch: epoch) }
+        host.teardown()
       }
       coordinator.setActiveObserverCount(activeObserverCount)
+    }
+
+    private func snapshot(of host: WebViewHost, url: URL?) -> TabSnapshot? {
+      guard let url, let state = host.web.interactionState else { return nil }
+      if let data = state as? Data, data.count > TabSnapshot.maximumBytes { return nil }
+      return TabSnapshot(state: state, url: url)
+    }
+
+    /// Tells the request center when a document leaves the screen, so its open requests end.
+    private func documentChanged(on host: WebViewHost) {
+      let epoch = coordinator.session(for: host.destinationID)?.epoch ?? ""
+      if let previous = host.documentDidChange(to: epoch) { center.endDocument(epoch: previous) }
     }
 
     private func stopLoading(_ destinationID: String) {
@@ -196,7 +244,7 @@
         start(transition, on: host)
       } else {
         showWeb(on: host)
-        host.web.load(URLRequest(url: url))
+        if !link.keepsPage { host.web.load(URLRequest(url: url)) }
       }
       // The load has begun, so the page appearing now does not begin another.
       showActiveTab()
@@ -231,9 +279,44 @@
         }
       case .externalToHost(let url):
         options.navigationProvider?.didRequestExternalURL(url, destinationID: id)
+      case .cancel(.untrustedOrigin):
+        // For example a `mailto:` link that asks for a new window.
+        refused(
+          request.url, because: NavigationRefusal.Reason(.untrustedOrigin, url: request.url),
+          isUserTap: false, on: host)
       case .cancel:
         break
       }
+    }
+
+    /// Why this load may not start, or `nil`.
+    func refusal(
+      of action: WKNavigationAction, isMainFrame: Bool, on host: WebViewHost
+    ) -> NavigationRefusal.Reason? {
+      let url = action.request.url
+      if isMainFrame, action.shouldPerformDownload { return .download }
+      var decision = NavigationPolicy.action(
+        url: url, targetFrameIsNil: false, isMainFrame: isMainFrame,
+        destinationID: host.destinationID, config: config, provider: options.navigationProvider)
+      if !isMainFrame, case .cancel(.untrustedOrigin) = decision, let url,
+        NavigationPolicy.subframe(url: url, config: config).isAllowed
+      {
+        let context = NavigationContext(
+          destinationID: host.destinationID, url: url, isMainFrame: false)
+        let isPermitted = options.navigationProvider?.shouldAllowNavigation(context) ?? true
+        decision = isPermitted ? .allow : .cancel(.providerDenied)
+      }
+      guard case .cancel(let reason) = decision else { return nil }
+      return NavigationRefusal.Reason(reason, url: url)
+    }
+
+    func refused(
+      _ url: URL?, because reason: NavigationRefusal.Reason, isUserTap: Bool, on host: WebViewHost
+    ) {
+      coordinator.noteRefusedNavigation()
+      options.navigationProvider?.didRefuseNavigation(
+        NavigationRefusal(
+          url: url, destinationID: host.destinationID, reason: reason, isUserTap: isUserTap))
     }
 
     // MARK: Loads
@@ -245,12 +328,8 @@
     /// Uses the host's epoch unless it is empty or already in use for this web view.
     private func makeEpoch(for destinationID: String) -> String {
       let epoch = options.bridgeProvider?.makeEpoch() ?? ""
-      if epoch.isEmpty || epoch == coordinator.session(for: destinationID)?.epoch
-        || epoch == coordinator.provisionalTransition(for: destinationID)?.epoch
-      {
-        return UUID().uuidString
-      }
-      return epoch
+      let isUnusable = epoch.isEmpty || coordinator.isEpochInUse(epoch, for: destinationID)
+      return isUnusable ? UUID().uuidString : epoch
     }
 
     private func load(_ url: URL, kind: ShellTransitionKind, for destinationID: String) {
@@ -270,10 +349,31 @@
       host.cancelAck()
       showWeb(on: host)
       host.stage(coordinator.handshake(for: transition))
+      // Any other load makes the old history useless.
+      let snapshot = snapshots.removeValue(forKey: transition.destinationID)
+      if let snapshot, transition.kind == .recovery, snapshot.url == transition.url,
+        host.web.backForwardList.currentItem == nil
+      {
+        host.restore(transition, from: snapshot.state)
+        return
+      }
       if !host.load(transition) { cancel(transition, on: host) }
     }
 
+    /// Recovers without a tap, unless the tab failed too often in the last minute.
+    private func recoverAutomatically(_ destinationID: String) {
+      let now = DispatchTime.now().uptimeNanoseconds
+      var starts = automaticRecoveries[destinationID, default: []]
+      starts.removeAll { now - $0 > Self.automaticRecoveryWindow }
+      if starts.count < Self.maximumAutomaticRecoveries {
+        starts.append(now)
+        recover(destinationID)
+      }
+      automaticRecoveries[destinationID] = starts
+    }
+
     func recover(_ destinationID: String) {
+      adoptStoredDrafts()
       let epoch = makeEpoch(for: destinationID)
       tick()
       guard let transition = coordinator.beginRecovery(for: destinationID, epoch: epoch)
@@ -320,6 +420,10 @@
       }
 
       let id = host.destinationID
+      if let transition, transition.id == host.restoredTransitionID {
+        coordinator.noteRestoredTab()
+      }
+      documentChanged(on: host)
       host.keepStagedHandshake()
       showWeb(on: host)
       if let url = coordinator.lastCommittedURL(for: id) {
@@ -329,10 +433,48 @@
       // Going back in a shared web view can return to a page that belongs to another tab.
       if id != transition?.destinationID { showActiveTab() }
       updateBackButton(of: host)
-      if handlerName != nil, let session = coordinator.session(for: id), session.isActive {
-        host.scheduleHandshakeTimeout(
-          epoch: session.epoch, nanoseconds: options.handshakeTimeoutNanoseconds)
+      if coordinator.session(for: id)?.epoch == transition?.epoch {
+        waitForHandshake(on: host)
+      } else {
+        documentResumed(on: host)
       }
+    }
+
+    private func waitForHandshake(on host: WebViewHost) {
+      guard handlerName != nil, let session = coordinator.session(for: host.destinationID),
+        session.isActive, !session.didCompleteHandshake
+      else { return }
+      host.scheduleHandshakeTimeout(
+        epoch: session.epoch, nanoseconds: options.handshakeTimeoutNanoseconds)
+    }
+
+    func didFinish(on host: WebViewHost) {
+      updateBackButton(of: host)
+      guard coordinator.provisionalTransition(for: host.destinationID) == nil else { return }
+      coordinator.documentFinished(for: host.destinationID)
+    }
+
+    /// A report of the shell's own script, which page code cannot send.
+    func receiveReport(_ message: WKScriptMessage, on host: WebViewHost) {
+      guard frameInfo(of: message).isTrusted(by: config),
+        let report = DocumentScripts.report(from: message.body),
+        coordinator.documentReported(report, for: host.destinationID)
+      else { return }
+      documentResumed(on: host)
+    }
+
+    /// Back or Forward returned to a document that still knows its epoch and its last messages, so
+    /// tell it what changed while it was away.
+    private func documentResumed(on host: WebViewHost) {
+      host.cancelHandshake()
+      documentChanged(on: host)
+      if options.sharedWebView, host.shownID != coordinator.activeDestinationID { showActiveTab() }
+      waitForHandshake(on: host)
+      if let payload = coordinator.lifecyclePayload(for: host.destinationID) {
+        host.dispatch(payload)
+      }
+      publishGeometry(on: host)
+      updateChrome(on: host)
     }
 
     /// WebKit committed a load that was already replaced or cancelled. Its page must not use
@@ -341,6 +483,7 @@
       let id = host.destinationID
       let isLoading = coordinator.provisionalTransition(for: id) != nil
       coordinator.invalidateDocument(for: id)
+      documentChanged(on: host)
       guard !isLoading else { return }
       host.loseDocument()
       showRetry(on: host)
@@ -354,7 +497,8 @@
       // The previous page is still there. Only a tab left without its own page needs Retry.
       let id = transition.destinationID
       if id == coordinator.activeDestinationID, !coordinator.isDocumentCurrent(for: id) {
-        coordinator.invalidateDocument(for: id)
+        coordinator.hideDocument(for: id)
+        documentChanged(on: host)
         host.loseDocument()
         showRetry(on: host)
       }
@@ -364,6 +508,7 @@
     func fail(_ transition: ShellTransition, on host: WebViewHost) {
       guard coordinator.fail(transitionID: transition.id, epoch: transition.epoch) == .applied
       else { return }
+      documentChanged(on: host)
       host.loseDocument()
       showRetry(on: host)
     }
@@ -371,6 +516,7 @@
     func documentFailed(on host: WebViewHost) {
       guard coordinator.provisionalTransition(for: host.destinationID) == nil else { return }
       coordinator.invalidateDocument(for: host.destinationID)
+      documentChanged(on: host)
       host.loseDocument()
       showRetry(on: host)
     }
@@ -379,8 +525,15 @@
       let id = host.destinationID
       coordinator.noteCurrentURL(host.web.url, for: id)
       coordinator.handleWebContentProcessTerminated(for: id)
+      documentChanged(on: host)
       host.loseDocument()
       showRetry(on: host)
+      guard options.recoversAutomatically, id == coordinator.activeDestinationID else { return }
+      if coordinator.lifecycleState == .active {
+        recoverAutomatically(id)
+      } else {
+        recoveryToResume = id
+      }
     }
 
     // MARK: Bridge
@@ -391,39 +544,93 @@
       options.bridgeProvider?.didFallbackToWeb(destinationID: id, epoch: epoch)
     }
 
-    func ackTimedOut(_ request: PendingNavigationRequest) {
-      guard coordinator.handleNavigationAckTimeout(for: request),
-        let destination = config.destination(id: request.tab)
-      else { return }
-      load(config.startURL(for: destination), kind: .tabSwitch, for: request.tab)
+    func ackTimedOut(_ request: PendingNavigationRequest, on host: WebViewHost) {
+      guard coordinator.shouldKeepPage(for: request) else {
+        guard coordinator.handleNavigationAckTimeout(for: request),
+          let url = lastURL(for: request.tab)
+        else { return }
+        load(url, kind: .tabSwitch, for: request.tab)
+        return
+      }
+      // The page may hold unsaved text. Find out whether it is only busy, and then give it one more
+      // timeout to answer.
+      let wait = host.scheduleAck(nanoseconds: Self.busyPageLimit) { [weak self, weak host] in
+        if let host { self?.giveUpNavigation(request, on: host) }
+      }
+      host.whenResponsive { [weak self, weak host] in
+        guard let self, let host, host.isCurrentAck(wait) else { return }
+        host.scheduleAck(nanoseconds: self.options.ackTimeoutNanoseconds) {
+          [weak self, weak host] in
+          if let host { self?.giveUpNavigation(request, on: host) }
+        }
+      }
     }
 
-    func receive(_ message: WKScriptMessage, on host: WebViewHost) {
-      guard let provider = options.bridgeProvider, message.name == handlerName,
-        let body = message.body as? [String: Any]
-      else { return }
+    /// Keeps the page that did not answer, and selects the tab it still shows.
+    private func giveUpNavigation(_ request: PendingNavigationRequest, on host: WebViewHost) {
+      guard let back = coordinator.giveUpNavigation(request) else { return }
+      showActiveTab()
+      if let payload = coordinator.navigatePayload(for: back) { host.dispatch(payload) }
+      coordinator.noteRefusedNavigation()
+      options.navigationProvider?.didRefuseNavigation(
+        NavigationRefusal(
+          url: lastURL(for: request.tab), destinationID: request.tab,
+          reason: .unansweredTabChange, isUserTap: false))
+    }
+
+    private func lastURL(for destinationID: String) -> URL? {
+      coordinator.lastCommittedURL(for: destinationID)
+        ?? config.destination(id: destinationID).map { config.startURL(for: $0) }
+    }
+
+    private func frameInfo(of message: WKScriptMessage) -> BridgeFrameInfo {
       let origin = message.frameInfo.securityOrigin
-      let frame = BridgeFrameInfo(
+      return BridgeFrameInfo(
         isMainFrame: message.frameInfo.isMainFrame,
         requestURL: message.frameInfo.request.url,
         securityOrigin: WebOrigin(scheme: origin.protocol, host: origin.host, port: origin.port)
       )
+    }
+
+    func receive(_ message: WKScriptMessage, on host: WebViewHost) {
+      guard message.name == handlerName, let body = message.body as? [String: Any]
+      else { return }
+      accept(body, frame: frameInfo(of: message), on: host)
+    }
+
+    private func refuse(_ body: [String: Any], because reason: MessageRefusal, on host: WebViewHost)
+    {
+      let payload = coordinator.rejectedPayload(for: body, reason: reason, from: host.destinationID)
+      if let payload { host.dispatchNotice(payload) }
+    }
+
+    private func accept(_ body: [String: Any], frame: BridgeFrameInfo, on host: WebViewHost) {
+      guard let provider = options.bridgeProvider else { return }
       let id = host.destinationID
+      if frame.isTrusted(by: config), BridgeProtocol.isTooLarge(body) {
+        refuse(body, because: .tooLarge, on: host)
+        return
+      }
       let previousURL = host.web.url
       let previousID = coordinator.activeDestinationID
       let result = coordinator.receive(body, frame: frame, from: id)
-      guard case .accepted(let delivery, let selection) = result else { return }
+      guard case .accepted(let delivery, let selection) = result else {
+        if let reason = coordinator.refusal(of: body, result: result) {
+          refuse(body, because: reason, on: host)
+        }
+        return
+      }
 
       let validated: ValidatedBridgeMessage
       switch delivery {
       case .rejected:
         return
       case .haptic(let style, _):
-        guard isOnScreen(host) else { return }
+        guard isOnScreen(host) else { return refuse(body, because: .hidden, on: host) }
         options.hapticProvider?.requestHaptic(style, destinationID: id)
         return
       case .sheet(let sheetID, let detents, _):
-        guard isOnScreen(host) else { return }
+        guard isOnScreen(host) else { return refuse(body, because: .hidden, on: host) }
         options.sheetProvider?.requestSheet(id: sheetID, detents: detents, destinationID: id)
         return
       case .message(let message):
@@ -436,6 +643,12 @@
       switch validated {
       case .handshake:
         host.cancelHandshake()
+        // A page assumes that the app is active until it hears otherwise.
+        if coordinator.lifecycleState != .active,
+          let payload = coordinator.lifecyclePayload(for: host.destinationID)
+        {
+          host.dispatch(payload)
+        }
         publishGeometry(on: host)
         updateChrome(on: host)
       case .navigate:
@@ -512,12 +725,123 @@
       guard state == .active else { return }
       if let id = recoveryToResume {
         recoveryToResume = nil
-        if id == active { recover(id) }
+        if id == active {
+          if options.recoversAutomatically { recoverAutomatically(id) } else { recover(id) }
+        }
       }
       if let host = activeHost {
         publishGeometry(on: host)
         updateChrome(on: host)
       }
     }
+  }
+
+  // MARK: Requests and drafts
+
+  extension ShellRuntime: RequestHost {
+    func receiveRequest(
+      _ message: WKScriptMessage, on host: WebViewHost,
+      reply: @escaping @MainActor ([String: Any]) -> Void
+    ) {
+      let frame = frameInfo(of: message)
+      guard frame.isTrusted(by: config) else {
+        let error = ["code": ShellRequestError.Code.invalid.rawValue,
+          "message": "Only the main frame of a trusted page can send requests."]
+        return reply(["ok": false, "error": error])
+      }
+      host.requestFrame = frame
+      center.receive(message.body, from: requestDocument(on: host), reply: reply)
+    }
+
+    private func requestDocument(on host: WebViewHost) -> RequestDocument? {
+      let id = coordinator.shownDestinationID(for: host.destinationID)
+      guard let session = coordinator.session(for: id), !session.epoch.isEmpty,
+        let frame = host.requestFrame
+      else { return nil }
+      // During a load the web view already names the next page.
+      let isLoading = coordinator.provisionalTransition(for: id) != nil
+      guard let url = (isLoading ? nil : host.web.url) ?? frame.requestURL else { return nil }
+      return RequestDocument(
+        epoch: session.epoch, url: url, destinationID: id, isShared: options.sharedWebView,
+        isConnected: session.isActive && session.negotiatedVersion == .v2,
+        isVisible: id == coordinator.activeDestinationID && coordinator.isDocumentCurrent(for: id),
+        lifecycle: coordinator.lifecycleState)
+    }
+
+    func connect(epoch: String) -> RequestDocument? {
+      guard !epoch.isEmpty, let host = hosts.values.first(where: { $0.documentEpoch == epoch }),
+        let frame = host.requestFrame, let session = coordinator.session(for: host.destinationID),
+        session.epoch == epoch, session.supportedVersions.contains(.v2)
+      else { return nil }
+      if !session.didCompleteHandshake {
+        accept(
+          ["version": 2, "epoch": epoch, "type": "handshake", "supportedVersions": [2]],
+          frame: frame, on: host)
+      }
+      guard let document = requestDocument(on: host), document.epoch == epoch, document.isConnected
+      else { return nil }
+      return document
+    }
+
+    func draftChanged(
+      _ record: DraftRecord?, destinationID: String, key: String, coversPage: Bool, epoch: String?
+    ) {
+      if let epoch {
+        if key.isEmpty { coordinator.adoptDraft(record?.text, for: destinationID) }
+        coordinator.pageDraftChanged(
+          isRemoved: record == nil, for: destinationID, coversPage: coversPage, epoch: epoch)
+      } else if !key.isEmpty {
+        if record == nil { coordinator.uncoverText(for: destinationID) }
+      } else if let record {
+        _ = coordinator.saveDraft(record.text, for: destinationID)
+      } else {
+        coordinator.clearDraft(for: destinationID)
+      }
+    }
+
+    /// The storage may have loaded drafts since the last look.
+    private func adoptStoredDrafts() {
+      guard options.drafts != nil, !coordinator.isTornDown else { return }
+      for destination in config.destinations {
+        coordinator.adoptDraft(
+          center.draft(destinationID: destination.id, key: "")?.text, for: destination.id)
+      }
+    }
+
+    // MARK: For the host app
+
+    var storedDrafts: [DraftRecord] { coordinator.isTornDown ? [] : center.records }
+
+    func draft(for destinationID: String, key: String) -> DraftRecord? {
+      coordinator.isTornDown ? nil : center.draft(destinationID: destinationID, key: key)
+    }
+
+    func saveDraft(_ text: String, for destinationID: String) -> ShellDraftSaveResult {
+      guard !coordinator.isTornDown, config.acceptsDestination(destinationID) else {
+        return coordinator.saveDraftResult(text, for: destinationID)
+      }
+      let result = center.saveFromHost(text, destinationID: destinationID, key: "")
+      // The coordinator remembers the refusal for `recoveryState`.
+      if result.failure == .oversize { _ = coordinator.saveDraftResult(text, for: destinationID) }
+      return result
+    }
+
+    func clearDraft(for destinationID: String, key: String) {
+      guard !coordinator.isTornDown, config.acceptsDestination(destinationID) else { return }
+      center.removeFromHost(destinationID: destinationID, key: key)
+    }
+
+    func removeAllDrafts() async throws {
+      for destination in config.destinations { coordinator.clearDraft(for: destination.id) }
+      try await center.removeAll()
+    }
+
+    func recoveryState(for destinationID: String) -> ShellRecoveryState {
+      adoptStoredDrafts()
+      return coordinator.recoveryState(for: destinationID)
+    }
+
+    /// Returns when no draft waits for the storage, or after `seconds`.
+    func finishDraftWrites(seconds: Double) async { await center.drain(seconds: seconds) }
   }
 #endif

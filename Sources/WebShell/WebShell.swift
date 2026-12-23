@@ -41,7 +41,7 @@
         let nav = UINavigationController(rootViewController: page)
         nav.tabBarItem = UITabBarItem(
           title: tab.title,
-          image: UIImage(systemName: "globe"),
+          image: tab.symbolName.flatMap { UIImage(systemName: $0) } ?? UIImage(systemName: "globe"),
           tag: index
         )
         return nav
@@ -75,32 +75,51 @@
     public var activeViewCount: Int { runtime.activeViewCount }
     public var chromeTakeoverConfirmed: Bool { runtime.coordinator.chromeTakeoverConfirmed }
 
-    /// Keeps a draft in memory across web process restarts. Returns `false` if the
-    /// destination is unknown, the shell is torn down, or the text is over 64 KiB (UTF-8).
+    /// Keeps a draft across web process restarts, and across app restarts with
+    /// `ShellOptions.drafts.storage`. Returns `false` if the destination is unknown, the shell is
+    /// torn down, or the text is over the limit (64 KiB of UTF-8 by default).
     @discardableResult
     public func saveDraft(_ text: String, for destinationID: String) -> Bool {
-      runtime.coordinator.saveDraft(text, for: destinationID)
+      runtime.saveDraft(text, for: destinationID).saved
     }
 
     /// Host-identifiable draft save outcome reporting UTF-8 byte count, failure reason,
     /// eviction, and whether a previous draft was preserved on failure.
     @discardableResult
     public func saveDraftResult(_ text: String, for destinationID: String) -> ShellDraftSaveResult {
-      runtime.coordinator.saveDraftResult(text, for: destinationID)
+      runtime.saveDraft(text, for: destinationID)
     }
 
     public func draft(for destinationID: String) -> String? {
-      runtime.coordinator.drafts.draft(for: destinationID)
+      runtime.draft(for: destinationID, key: "")?.text
     }
 
     public func clearDraft(for destinationID: String) {
-      runtime.coordinator.clearDraft(for: destinationID)
+      runtime.clearDraft(for: destinationID, key: "")
     }
+
+    /// Every draft the app holds, newest first, for example to list unsent messages.
+    public var storedDrafts: [DraftRecord] { runtime.storedDrafts }
+
+    /// The draft that a page saved under `key`. The empty key is the tab's own draft.
+    public func draft(for destinationID: String, key: String) -> DraftRecord? {
+      runtime.draft(for: destinationID, key: key)
+    }
+
+    public func clearDraft(for destinationID: String, key: String) {
+      runtime.clearDraft(for: destinationID, key: key)
+    }
+
+    /// Deletes every draft in memory and in the storage. Call it when the user signs out. If it
+    /// throws, the memory is empty but the storage may still hold files.
+    public func removeAllDrafts() async throws { try await runtime.removeAllDrafts() }
+
+    public var metrics: ShellMetrics { runtime.coordinator.metrics }
 
     /// Reports whether a destination is healthy, in a recoverable WebContent process state,
     /// or in an unrecoverable memory state (e.g. teardown, unsaved edits lost, or draft limit).
     public func recoveryState(for destinationID: String) -> ShellRecoveryState {
-      runtime.coordinator.recoveryState(for: destinationID)
+      runtime.recoveryState(for: destinationID)
     }
 
     public override func didReceiveMemoryWarning() {
@@ -128,11 +147,29 @@
       }
       observers.add(UIApplication.didEnterBackgroundNotification) { [weak runtime] in
         runtime?.lifecycleChanged(to: .background)
+        if let runtime, runtime.options.drafts?.storage != nil { finishDraftWrites(of: runtime) }
       }
       observers.add(UIApplication.willEnterForegroundNotification) { [weak runtime] in
         runtime?.lifecycleChanged(to: .inactive)
       }
       runtime.stageObserverCount = observers.count
+    }
+  }
+
+  /// Asks the system for time to finish the draft files, because it may suspend the app at once.
+  @MainActor
+  private func finishDraftWrites(of runtime: ShellRuntime) {
+    let app = UIApplication.shared
+    var task = UIBackgroundTaskIdentifier.invalid
+    func end() {
+      guard task != .invalid else { return }
+      app.endBackgroundTask(task)
+      task = .invalid
+    }
+    task = app.beginBackgroundTask(withName: "Save drafts") { end() }
+    Task { @MainActor in
+      await runtime.finishDraftWrites(seconds: 5)
+      end()
     }
   }
 
@@ -188,14 +225,15 @@
       guard let page = pages[destinationID], page.presentedViewController == nil,
         questionGate == nil
       else { return false }
+      let texts = runtime.options.texts
       let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
       return await withCheckedContinuation { continuation in
         let gate = DialogGate(continuation)
         if offersCancel {
           alert.addAction(
-            UIAlertAction(title: "Cancel", style: .cancel) { _ in gate.finish(false) })
+            UIAlertAction(title: texts.cancel, style: .cancel) { _ in gate.finish(false) })
         }
-        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in gate.finish(true) })
+        alert.addAction(UIAlertAction(title: texts.ok, style: .default) { _ in gate.finish(true) })
         questionGate = gate
         question = alert
         page.present(alert, animated: true)
@@ -284,7 +322,8 @@
     let destination: Destination
     private let runtime: ShellRuntime
     private weak var web: WKWebView?
-    private let retry = UIButton(type: .system)
+    /// The configuration wraps the text and follows the user's text size.
+    private let retry = UIButton(configuration: .plain())
 
     init(runtime: ShellRuntime, destination: Destination) {
       self.runtime = runtime
@@ -298,10 +337,11 @@
       super.viewDidLoad()
       applyTheme()
       navigationItem.leftBarButtonItem = UIBarButtonItem(
-        title: "Back", style: .plain, target: self, action: #selector(back))
+        title: runtime.options.texts.back, style: .plain, target: self, action: #selector(back))
       navigationItem.leftBarButtonItem?.isEnabled = false
 
-      retry.setTitle("Page unavailable. Retry", for: .normal)
+      retry.configuration?.title = runtime.options.texts.retry
+      retry.configuration?.titleAlignment = .center
       retry.addTarget(self, action: #selector(retryLoad), for: .touchUpInside)
       retry.translatesAutoresizingMaskIntoConstraints = false
       retry.isHidden = true
@@ -312,6 +352,9 @@
         retry.centerYAnchor.constraint(equalTo: area.centerYAnchor),
         retry.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 16),
         retry.trailingAnchor.constraint(lessThanOrEqualTo: area.trailingAnchor, constant: -16),
+        retry.topAnchor.constraint(greaterThanOrEqualTo: area.topAnchor),
+        retry.bottomAnchor.constraint(lessThanOrEqualTo: area.bottomAnchor),
+        retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       ])
     }
 
@@ -373,9 +416,14 @@
     }
 
     func showRetry() {
+      let isNew = retry.isHidden
       web?.isHidden = true
       retry.isHidden = false
       setCanGoBack(web?.canGoBack ?? false)
+      // VoiceOver would otherwise stay on an element of the hidden page.
+      if isNew, viewIfLoaded?.window != nil {
+        UIAccessibility.post(notification: .screenChanged, argument: retry)
+      }
     }
 
     func setCanGoBack(_ canGoBack: Bool) {
