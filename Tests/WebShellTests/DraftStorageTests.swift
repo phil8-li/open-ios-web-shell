@@ -93,6 +93,32 @@ final class DraftWriterTests: XCTestCase {
     }
   }
 
+  /// The answer to a save that was replaced can lead to a newer save before the call returns.
+  @MainActor
+  func testASaveInsideAnAnswerIsNotWrittenOver() {
+    runOnMain {
+      let changes: [(String, (DraftWriter) -> Void)] = [
+        ("save", { $0.save(self.record("a", 3)) }), ("remove", { $0.remove(self.record("a", 3).id) }),
+        ("clear", { $0.clear { _ in } }),
+      ]
+      for (name, change) in changes {
+        let storage = ScriptedStorage()
+        let writer = self.writer(storage, Box())
+        storage.holds = { $0 == "save a 1" }
+        writer.save(self.record("a", 1))
+        writer.save(self.record("a", 2)) { outcome in
+          XCTAssertEqual(outcome, .replaced, name)
+          writer.save(self.record("a", 4))
+        }
+        change(writer)
+        try await until("the save starts") { storage.waitingNames == ["save a 1"] }
+        storage.release()
+        await writer.drain(seconds: 5)
+        XCTAssertEqual(storage.held.values.map(\.revision), [4], name)
+      }
+    }
+  }
+
   @MainActor
   func testAFailedSaveIsReportedOnceAndTheNextSaveTriesAgain() {
     runOnMain {

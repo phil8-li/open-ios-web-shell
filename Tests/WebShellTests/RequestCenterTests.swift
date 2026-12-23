@@ -105,6 +105,8 @@ private struct TestProvider: RequestProvider {
   }
   var connected: RequestDocument?
   var changes: [Change] = []
+  /// What the host app does inside the next `draftChanged`. It runs once.
+  var reaction: (@MainActor () -> Void)?
   func connect(epoch: String) -> RequestDocument? { connected?.epoch == epoch ? connected : nil }
   func draftChanged(
     _ record: DraftRecord?, destinationID: String, key: String, coversPage: Bool, epoch: String?
@@ -113,6 +115,9 @@ private struct TestProvider: RequestProvider {
       Change(
         text: record?.text, destinationID: destinationID, key: key, coversPage: coversPage,
         epoch: epoch))
+    let react = reaction
+    reaction = nil
+    react?()
   }
 }
 
@@ -699,6 +704,96 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
+  /// The host app may change the draft while it hears about a change of the page.
+  @MainActor
+  func testAChangeOfTheHostInsideDraftChangedIsTheOneThatStays() throws {
+    let storage = ScriptedStorage()
+    let page = try Page(storage: storage)
+    let center = page.center!
+    runOnMain {
+      @MainActor func react(_ change: @escaping @MainActor () -> Void) { page.host.reaction = change }
+      @MainActor func saveHost(_ text: String) {
+        _ = center.saveFromHost(text, destinationID: "notes", key: "a")
+      }
+      @MainActor func inStorage() async -> [String] {
+        await center.drain(seconds: 5)
+        return storage.held.values.map(\.text)
+      }
+      let ready = page.send("draft.load", ["key": "a"])
+      try await until("the load") { page.hasReply(ready) }
+
+      react { saveHost("host") }
+      XCTAssertEqual(page.summary(page.save("page", base: 0)), "conflict 2 host")
+      var held = await inStorage()
+      XCTAssertEqual(held, ["host"])
+
+      react { center.removeFromHost(destinationID: "notes", key: "a") }
+      XCTAssertEqual(page.summary(page.save("page", base: 2)), "conflict 4 null")
+      held = await inStorage()
+      XCTAssertEqual(held, [])
+
+      let next = page.save("page", base: 4)
+      try await until("disk") { page.hasReply(next) }
+      react { saveHost("replacement") }
+      XCTAssertEqual(page.summary(page.send("draft.remove", ["key": "a"])), "ok 6")
+      XCTAssertEqual(center.draft(destinationID: "notes", key: "a")?.revision, 7)
+      held = await inStorage()
+      XCTAssertEqual(held, ["replacement"])
+      // The number of the remove is old now, so the page hears about the new text.
+      XCTAssertEqual(page.summary(page.save("late", base: 6)), "conflict 7 replacement")
+
+      // The same text again, saved by both.
+      react { saveHost("same") }
+      let same = page.save("same", base: 7)
+      try await until("disk") { page.hasReply(same) }
+      XCTAssertEqual(page.summary(same), "saved 8 disk")
+
+      // The host ends the shell. The page hears that once, and the accepted text is written.
+      react { center.teardown() }
+      let last = page.save("last", base: 8)
+      XCTAssertEqual(page.summary(last), "error closed")
+      held = await inStorage()
+      XCTAssertEqual(held, ["last"])
+      XCTAssertTrue(page.replies.values.allSatisfy { $0.count == 1 })
+    }
+
+    // Without a storage, "memory" is only true for the text that is there.
+    let plain = try Page()
+    plain.host.reaction = {
+      _ = plain.center.saveFromHost("host", destinationID: "notes", key: "a")
+    }
+    XCTAssertEqual(plain.summary(plain.save("page", base: 0)), "conflict 2 host")
+  }
+
+  @MainActor
+  func testADraftThatTheHostRemovedDuringTheLoadKeepsItsNumber() throws {
+    let storage = ScriptedStorage()
+    storage.archive = DraftArchive(
+      records: ["a", "b"].map {
+        DraftRecord(destinationID: "notes", key: $0, text: "from disk", revision: 7, savedAt: Date())
+      })
+    storage.holds = { $0 == "load" }
+    let page = try Page(storage: storage)
+    runOnMain {
+      page.center.removeFromHost(destinationID: "notes", key: "a")
+      // The host saved this one first, so its own number was 2 after the remove.
+      _ = page.center.saveFromHost("host", destinationID: "notes", key: "b")
+      page.center.removeFromHost(destinationID: "notes", key: "b")
+      let late = page.save("late", base: 0)
+      let load = page.send("draft.load", ["key": "b"])
+      try await until("the load starts") { storage.waitingNames == ["load"] }
+      storage.release()
+      try await until("the answers") { page.hasReply(late) && page.hasReply(load) }
+      XCTAssertEqual(page.summary(late), "conflict 8 null")
+      XCTAssertEqual(page.summary(load), "ok 8")
+      XCTAssertEqual(page.value(load)?["found"] as? Bool, false)
+      let next = page.save("next", base: 8)
+      try await until("disk") { page.hasReply(next) }
+      XCTAssertEqual(page.summary(next), "saved 9 disk")
+      XCTAssertEqual(page.failures, [])
+    }
+  }
+
   @MainActor
   func testDraftsWaitForTheStorageAndTheHostWins() throws {
     let storage = ScriptedStorage()
@@ -770,6 +865,62 @@ final class RequestCenterTests: XCTestCase {
         try await until("the load ends") { storage.log.count == 2 }
         XCTAssertEqual(storage.log.filter { !$0.contains("load") }, [])
         XCTAssertEqual(page.center.records.map(\.text), ["host"])
+      }
+    }
+  }
+
+  /// The number that thousands of other removed drafts leave behind says nothing about an unread one.
+  @MainActor
+  func testAnUnreadDraftStaysUnreadAfterManyOtherRemoves() throws {
+    let storage = ScriptedStorage()
+    storage.fails = { $0 == "load" }
+    let page = try Page(storage: storage)
+    runOnMain {
+      let first = page.send("draft.load", ["key": "unread"])
+      try await until("an answer") { page.hasReply(first) }
+      XCTAssertEqual(page.code(first), "failed")
+      for i in 0..<(DraftBook.maxRemoved + 5) {
+        _ = page.center.saveFromHost("x", destinationID: "notes", key: "k\(i)")
+        page.center.removeFromHost(destinationID: "notes", key: "k\(i)")
+      }
+      XCTAssertEqual(page.code(page.send("draft.load", ["key": "unread"])), "failed")
+      // This one was removed a moment ago. Nothing is there, and the app knows it.
+      let known = page.send("draft.load", ["key": "k\(DraftBook.maxRemoved + 4)"])
+      XCTAssertEqual(page.value(known)?["found"] as? Bool, false)
+    }
+  }
+
+  @MainActor
+  func testRemoveAllKeepsATextThatTheHostSavesInsideDraftChanged() throws {
+    for isLoading in [false, true] {
+      let storage = ScriptedStorage()
+      storage.holds = { $0 == "load" }
+      let page = try Page(storage: storage)
+      runOnMain {
+        try await until("the load starts") { storage.waitingNames == ["load"] }
+        if !isLoading {
+          storage.release()
+          let ready = page.send("draft.load", ["key": "a"])
+          try await until("the load") { page.hasReply(ready) }
+        }
+        for key in ["a", "b"] {
+          _ = page.center.saveFromHost("account 1", destinationID: "notes", key: key)
+        }
+        await page.center.drain(seconds: isLoading ? 0 : 5)
+        page.host.changes = []
+        page.host.reaction = {
+          for key in ["a", "b"] {
+            _ = page.center.saveFromHost("account 2", destinationID: "notes", key: key)
+          }
+        }
+        // This runs when `removeAll` waits.
+        Task { storage.release() }
+        try await page.center.removeAll()
+        await page.center.drain(seconds: 5)
+        XCTAssertEqual(page.center.records.map(\.text), ["account 2", "account 2"])
+        XCTAssertEqual(storage.held.values.map(\.text), ["account 2", "account 2"])
+        // The second draft is there again, so nobody says that it is gone.
+        XCTAssertEqual(page.host.changes.map(\.text), [nil, "account 2", "account 2"])
       }
     }
   }

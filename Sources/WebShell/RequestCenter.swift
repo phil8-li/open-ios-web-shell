@@ -352,6 +352,10 @@ import Foundation
       host?.draftChanged(
         record, destinationID: draft.destinationID, key: draft.key, coversPage: covers,
         epoch: key.epoch)
+      // The host may save or remove this draft inside that call. Then its change is on the way to the
+      // storage already, and this text must not land after it.
+      guard book.record(destinationID: draft.destinationID, key: draft.key)?.revision == record.revision
+      else { return finish(key, gate, answer(record, .replaced)) }
       guard let writer, storageProblem == nil else {
         var value: [String: Any] = [
           "status": "saved", "revision": record.revision, "stored": "memory",
@@ -388,7 +392,9 @@ import Foundation
     let revision = book.remove(destinationID: draft.destinationID, key: draft.key)
     host?.draftChanged(
       nil, destinationID: draft.destinationID, key: draft.key, coversPage: covers, epoch: key.epoch)
-    guard let writer, storageProblem == nil else {
+    // If the host saved a new text inside that call, that save replaces the old one in the storage.
+    let isGone = book.record(destinationID: draft.destinationID, key: draft.key) == nil
+    guard let writer, storageProblem == nil, isGone else {
       return finish(key, gate, ["revision": revision])
     }
     writer.remove(draft) { _ in self.finish(key, gate, ["revision": revision]) }
@@ -460,21 +466,26 @@ import Foundation
     generation += 1
     changedByHost = []
     hasUnreadDrafts = false
-    if !isClosed {
-      for record in gone {
-        host?.draftChanged(
-          nil, destinationID: record.destinationID, key: record.key, coversPage: false, epoch: nil)
-      }
-    }
-    guard let writer else { return }
+    guard let writer else { return tellHost(removed: gone) }
     let result: Result<Void, any Error> = await withCheckedContinuation { continuation in
       if isLoading {
         clearAfterLoad.append { continuation.resume(returning: $0) }
       } else {
         writer.clear { continuation.resume(returning: $0) }
       }
+      // After the clear, so that a text that the host saves inside this call stays in the storage.
+      tellHost(removed: gone)
     }
     try result.get()
+  }
+
+  private func tellHost(removed records: [DraftRecord]) {
+    for record in records {
+      guard !isClosed, book.record(destinationID: record.destinationID, key: record.key) == nil
+      else { continue }
+      host?.draftChanged(
+        nil, destinationID: record.destinationID, key: record.key, coversPage: false, epoch: nil)
+    }
   }
 
   /// Returns when no write is waiting, or after `seconds`.

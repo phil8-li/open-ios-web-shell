@@ -108,14 +108,16 @@ import Foundation
       answer?(.memory(.failed))
       return
     }
-    dropWaitingSave(id)
+    let old = takeWaitingSave(id)
     enqueue(Operation(id, record), answer)
+    old?.finish(.replaced)
   }
 
   /// `answer` comes when the draft is out of the storage, or after the time limit.
   func remove(_ id: DraftID, then answer: (@MainActor (Outcome) -> Void)? = nil) {
     confirmed[id] = nil
-    dropWaitingSave(id)
+    let old = takeWaitingSave(id)
+    defer { old?.finish(.replaced) }
     let last = lanes[id]?.waiting.last ?? lanes[id]?.running
     if let last, last.record == nil {
       wait(for: last, answer)
@@ -132,8 +134,8 @@ import Foundation
   /// Drops every save that waits, lets the running ones end, and then empties the storage. Later
   /// saves wait until that is done.
   func clear(then answer: @escaping @MainActor (Result<Void, any Error>) -> Void) {
+    let old = lanes.values.flatMap(\.waiting)
     for (id, lane) in lanes {
-      for operation in lane.waiting { operation.finish(.replaced) }
       lanes[id]?.waiting = []
       if lane.running == nil { lanes[id] = nil }
     }
@@ -147,6 +149,7 @@ import Foundation
             .timeout, "The storage did not remove the drafts in time. Remove its files, or try again.")),
         answer))
     startAll()
+    for operation in old { operation.finish(.replaced) }
   }
 
   /// Returns when no work is left, or after `seconds`.
@@ -159,10 +162,11 @@ import Foundation
 
   private func hasRoom(for id: DraftID) -> Bool { lanes[id] != nil || lanes.count < Self.maxLanes }
 
-  private func dropWaitingSave(_ id: DraftID) {
-    guard let last = lanes[id]?.waiting.last, last.record != nil else { return }
-    lanes[id]?.waiting.removeLast()
-    last.finish(.replaced)
+  /// The caller answers it as its last step, because an answer can lead to the next save at once, and
+  /// that one must find its place after this change.
+  private func takeWaitingSave(_ id: DraftID) -> Operation? {
+    guard let last = lanes[id]?.waiting.last, last.record != nil else { return nil }
+    return lanes[id]?.waiting.removeLast()
   }
 
   private func enqueue(_ operation: Operation, _ answer: (@MainActor (Outcome) -> Void)?) {
