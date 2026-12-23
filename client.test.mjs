@@ -3,7 +3,8 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { gzipSync } from "node:zlib"
 import {
   ShellRequestError,
   createShellClient,
@@ -551,7 +552,9 @@ test("connect: events before hello answer, rejected messages, navigate sequencin
   // Events arrive BEFORE hello answers!
   target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "menu", seq: 1 } })
   target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "rejected", of: "action", reason: "inactive", ref: 7 } })
-  // Invalid rejected messages are ignored
+  // Invalid rejected messages are ignored (wrong version, wrong epoch, empty of, negative ref)
+  target.dispatch("webshell:message", { detail: { version: 1, epoch: "e1", type: "rejected", of: "action", reason: "inactive" } })
+  target.dispatch("webshell:message", { detail: { version: 3, epoch: "e1", type: "rejected", of: "action", reason: "inactive" } })
   target.dispatch("webshell:message", { detail: { version: 2, epoch: "wrong", type: "rejected", of: "action", reason: "inactive" } })
   target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "rejected", of: "", reason: "inactive" } })
   target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "rejected", of: "action", reason: "inactive", ref: -1 } })
@@ -573,6 +576,51 @@ test("connect: events before hello answer, rejected messages, navigate sequencin
   hold.resolve()
   assert.equal(await client.ready, "native")
   client.dispose()
+
+  // Callback errors are reported via queueMicrotask and never stop the client.
+  const reported = []
+  const origQM = globalThis.queueMicrotask
+  globalThis.queueMicrotask = (fn) => {
+    origQM(() => {
+      try { fn() } catch (e) { reported.push(e) }
+    })
+  }
+  try {
+    const appErr = new FakeApp()
+    let modeCalls = 0
+    let eventCalls = 0
+    const errClient = createShellClient({
+      bridge: () => appErr.bridge(),
+      target,
+      tabs: ["home", "notes"],
+      onMode: () => { modeCalls++; throw new Error("mode-boom") },
+      onEvent: () => { eventCalls++; throw new Error("event-boom") },
+      onRejected: () => { throw new Error("rejected-boom") },
+      onNavigate: (tab) => tab === "home" ? (() => { throw new Error("nav-sync-boom") })() : Promise.reject(new Error("nav-async-boom")),
+    })
+    assert.equal(await errClient.ready, "native")
+    target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "menu", seq: 1 } })
+    target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "rejected", of: "action", reason: "inactive" } })
+    target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "navigate", tab: "home", seq: 2 } })
+    target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "navigate", tab: "notes", seq: 3 } })
+    const edErr = errClient.draft("err", { onStatus: () => { throw new Error("status-boom") } })
+    edErr.update("ok")
+    assert.equal(await edErr.flush(), "memory")
+    // Client still processes later events and requests cleanly.
+    target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "menu", seq: 4 } })
+    assert.deepEqual(await errClient.request("echo", { stillAlive: true }), { stillAlive: true })
+    await new Promise((r) => origQM(() => origQM(r)))
+    assert.equal(modeCalls, 1)
+    assert.equal(eventCalls, 2)
+    assert.equal(appErr.posted.length, 0) // throwing onNavigate never acknowledges
+    const msgs = reported.map((e) => e.message)
+    for (const expected of ["mode-boom", "event-boom", "rejected-boom", "nav-sync-boom", "nav-async-boom", "status-boom"]) {
+      assert.ok(msgs.includes(expected), `expected reported error ${expected}, saw ${JSON.stringify(msgs)}`)
+    }
+    errClient.dispose()
+  } finally {
+    globalThis.queueMicrotask = origQM
+  }
   assert.equal(target.listenerCount(), 0)
 })
 
@@ -728,6 +776,33 @@ test("requests: every error code, abort before/during/after, 16 open, late answe
   client.dispose()
   await assert.rejects(() => pOpen, (e) => e instanceof ShellRequestError && e.code === "closed")
   await assert.rejects(() => client.request("echo"), (e) => e instanceof ShellRequestError && e.code === "closed")
+
+  // True late answer after abort and timeout: bridge resolves the original promise AFTER cancel.
+  const rawGates = []
+  const rawCancels = []
+  const appLate = new FakeApp({
+    intercept: (msg) => {
+      if (msg.type === "cancel") { rawCancels.push(msg.id); return Promise.resolve({ ok: true, value: { cancelled: true } }) }
+      if (msg.method === "echo") { const g = deferred(); rawGates.push(g); return g.promise }
+      return undefined
+    },
+  })
+  const cLate = createShellClient({ bridge: () => appLate.bridge(), target })
+  await cLate.ready
+  const acLate = new AbortController()
+  const settledLate = []
+  const pLateAbort = cLate.request("echo", {}, { signal: acLate.signal }).then(() => settledLate.push("ok"), (e) => settledLate.push(e.code))
+  const pLateTime = cLate.request("echo", {}, { timeoutMs: 50 }).then(() => settledLate.push("ok"), (e) => settledLate.push(e.code))
+  acLate.abort()
+  t.mock.timers.tick(50)
+  await Promise.all([pLateAbort, pLateTime])
+  assert.equal(rawGates.length, 2)
+  assert.equal(rawCancels.length, 2)
+  rawGates[0].resolve({ ok: true, value: { late: 1 } })
+  rawGates[1].resolve({ ok: false, error: { code: "failed", message: "late" } })
+  await Promise.resolve(); await Promise.resolve()
+  assert.deepEqual(settledLate, ["cancelled", "timeout"])
+  cLate.dispose()
   assert.equal(target.listenerCount(), 0)
 })
 
@@ -803,6 +878,25 @@ test("drafts: fast typing during slow save has at most 1 in flight and stores ne
 
   saveGates[1].g.resolve(await saveGates[1].next())
   assert.equal(await ed.flush(), "disk")
+  // coversPage omitted / false must NEVER send clean: true on save or remove
+  const seenParams = []
+  const origInt = app.intercept
+  app.intercept = (msg) => {
+    if (msg.method === "draft.save" || msg.method === "draft.remove") seenParams.push({ method: msg.method, clean: msg.params.clean })
+    return undefined
+  }
+  const edNoCov = client.draft("no-cov")
+  edNoCov.update("partial")
+  assert.equal(await edNoCov.flush(), "disk")
+  assert.equal(app.lastClean, false)
+  await edNoCov.clear()
+  assert.equal(app.lastClean, false)
+  assert.deepEqual(seenParams, [
+    { method: "draft.save", clean: undefined },
+    { method: "draft.remove", clean: undefined },
+  ])
+  app.intercept = origInt
+
   assert.equal(maxInFlight, 1)
   assert.equal(app.getDraft("notes", "chat")?.text, "t8")
   client.dispose()
@@ -1015,6 +1109,10 @@ test("property (seed 20261223): 10,000 random sequences preserve draft truth inv
   let hostOverwroteAfterConfirm = false
   let everSaved = false
   let memoryOrDiskChecks = 0
+  let loadCalls = 0
+  let lastLoaded = null
+  let staleBeforeLoad = new Set()
+  const allTyped = new Set()
 
   const checkInvariant = () => {
     assert.ok(maxActiveSaves <= 1, `at most 1 save in flight, saw ${maxActiveSaves}`)
@@ -1027,19 +1125,25 @@ test("property (seed 20261223): 10,000 random sequences preserve draft truth inv
   }
 
   for (let step = 0; step < 10_000; step++) {
-    const op = pick(8)
+    const op = pick(9)
     if (op === 0 || op === 1) {
       // update
       const txt = `txt-${++seqNum}`
       newestText = txt
+      allTyped.add(txt)
       ed.update(txt)
       if (pick(2) === 0) void ed.flush()
     } else if (op === 2 || op === 3) {
       // answer pending save (disk or memory)
       if (pendingSaves.length > 0) {
         const item = pendingSaves.shift()
+        const before = app.getDraft("notes", "prop")?.text ?? null
         app.storedMode = pick(2) === 0 ? "disk" : "memory"
         const res = await item.next()
+        const after = app.getDraft("notes", "prop")?.text ?? null
+        if (before !== after && before !== null && before === lastLoaded && staleBeforeLoad.has(after)) {
+          assert.fail(`text "${after}" typed before load() replaced loaded draft "${before}"`)
+        }
         if (res.ok && res.value.status === "saved") hostOverwroteAfterConfirm = false
         item.d.resolve(res)
         everSaved = true
@@ -1048,7 +1152,12 @@ test("property (seed 20261223): 10,000 random sequences preserve draft truth inv
       // lose the answer (app commits it, page receives timeout)
       if (pendingSaves.length > 0) {
         const item = pendingSaves.shift()
+        const before = app.getDraft("notes", "prop")?.text ?? null
         await item.next()
+        const after = app.getDraft("notes", "prop")?.text ?? null
+        if (before !== after && before !== null && before === lastLoaded && staleBeforeLoad.has(after)) {
+          assert.fail(`text "${after}" typed before load() replaced loaded draft "${before}"`)
+        }
         item.d.resolve({ ok: false, error: { code: "timeout", message: "lost" } })
       }
     } else if (op === 5) {
@@ -1057,10 +1166,14 @@ test("property (seed 20261223): 10,000 random sequences preserve draft truth inv
         if (pick(2) === 0) {
           const txt = `ov-${++seqNum}`
           newestText = txt
+          allTyped.add(txt)
           hostOverwroteAfterConfirm = false
           void ed.overwrite(txt)
         } else {
+          loadCalls++
           const loaded = await ed.load()
+          lastLoaded = loaded?.text ?? null
+          staleBeforeLoad = new Set(allTyped)
           hostOverwroteAfterConfirm = false
           if (loaded) newestText = loaded.text
         }
@@ -1076,6 +1189,15 @@ test("property (seed 20261223): 10,000 random sequences preserve draft truth inv
         item.d.resolve({ ok: false, error: { code: "cancelled", message: "left" } })
       }
       target.dispatch("pageshow", { persisted: true })
+    } else if (op === 7) {
+      // call load() in any state (not only conflict)
+      if (pendingSaves.length === 0) {
+        loadCalls++
+        const loaded = await ed.load()
+        lastLoaded = loaded?.text ?? null
+        staleBeforeLoad = new Set(allTyped)
+        hostOverwroteAfterConfirm = false
+      }
     } else {
       // drain microtasks
       await Promise.resolve()
@@ -1088,12 +1210,19 @@ test("property (seed 20261223): 10,000 random sequences preserve draft truth inv
   // Drain any remaining saves cleanly
   while (pendingSaves.length > 0) {
     const item = pendingSaves.shift()
-    item.d.resolve(await item.next())
+    const before = app.getDraft("notes", "prop")?.text ?? null
+    const res = await item.next()
+    const after = app.getDraft("notes", "prop")?.text ?? null
+    if (before !== after && before !== null && before === lastLoaded && staleBeforeLoad.has(after)) {
+      assert.fail(`text "${after}" typed before load() replaced loaded draft "${before}"`)
+    }
+    item.d.resolve(res)
     await Promise.resolve()
     await Promise.resolve()
     checkInvariant()
   }
   assert.ok(everSaved, "expected saves to occur")
+  assert.ok(loadCalls > 100, `expected load() in many states, got ${loadCalls}`)
   assert.ok(memoryOrDiskChecks > 200, `expected many memory/disk checks, got ${memoryOrDiskChecks}`)
   client.dispose()
   assert.equal(target.listenerCount(), 0)
@@ -1157,7 +1286,7 @@ test("drafts disabled (draftBytes: 0), visibilitychange hidden saves synchronous
   assert.equal(target.listenerCount(), 0)
 })
 
-test("source check: dist/client.js has no unload, eval, innerHTML, console, or external imports", () => {
+test("source check: dist/client.js has no unload, eval, innerHTML, console, external imports, and stays within +3% size guard", () => {
   const src = readFileSync(join(HERE, "src/client.ts"), "utf8")
   const dist = readFileSync(join(HERE, "dist/client.js"), "utf8")
   const forbidden = /\bunload\b|\beval\b|\binnerHTML\b|\bconsole\b/
@@ -1165,6 +1294,416 @@ test("source check: dist/client.js has no unload, eval, innerHTML, console, or e
   assert.doesNotMatch(dist, forbidden)
   const imports = [...dist.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1])
   assert.deepEqual(imports, ["./index.js"])
+  const gz = gzipSync(Buffer.from(dist, "utf8")).length
+  assert.ok(gz <= 6435, `dist/client.js gzip ${gz} B exceeded +3% size guard (6435 B)`)
+})
+
+// 8. Regression tests for review findings
+test("regression (P0-1): load() drops older saved text and conflicts with unsaved text before Back or delayed save", async () => {
+  // Case 1: saved "old text", app updates to "newer text", load() returns "newer text", Back must not overwrite it.
+  const target = new MockTarget()
+  const app = new FakeApp()
+  const c = createShellClient({ bridge: () => app.bridge(), target })
+  await c.ready
+  const ed = c.draft("k")
+  ed.update("old text of this page")
+  assert.equal(await ed.flush(), "memory")
+  app.hostSave("notes", "k", "newer text from app")
+  const shown = await ed.load()
+  assert.equal(shown?.text, "newer text from app")
+  assert.equal(ed.status, "idle")
+  target.dispatch("pagehide", { persisted: true })
+  target.dispatch("pageshow", { persisted: true })
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(app.getDraft("notes", "k")?.text, "newer text from app")
+  c.dispose()
+
+  // Case 2: typing before load() answers conflicts instead of overwriting stored draft.
+  const app2 = new FakeApp()
+  app2.hostSave("notes", "k", "stored yesterday")
+  const c2 = createShellClient({ bridge: () => app2.bridge(), target })
+  const ed2 = c2.draft("k", { delayMs: 10 })
+  const loading = ed2.load()
+  ed2.update("h")
+  const loaded2 = await loading
+  assert.equal(loaded2?.text, "stored yesterday")
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(app2.getDraft("notes", "k")?.text, "stored yesterday")
+  assert.equal(ed2.status, "conflict")
+  c2.dispose()
+})
+
+test("regression (P1-1): silent shell.hello after Back times out to web mode and late ok reconnects", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const target = new MockTarget()
+  let hellos = 0
+  const lateGate = deferred()
+  const app = new FakeApp({
+    intercept: (msg, next) => {
+      if (msg.method === "shell.hello" && ++hellos > 1) return lateGate.promise.then(() => next())
+      return undefined
+    },
+  })
+  const modes = []
+  const c = createShellClient({ bridge: () => app.bridge(), target, timeoutMs: 100, onMode: (m) => modes.push(m) })
+  await c.ready
+  const ed = c.draft("k", { delayMs: 10 })
+  target.dispatch("pagehide", { persisted: true })
+  target.dispatch("pageshow", { persisted: true })
+  ed.update("typed after Back")
+  t.mock.timers.tick(100)
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+  assert.equal(c.mode, "web")
+  assert.equal(await ed.flush(), "unsaved")
+  await assert.rejects(() => ed.load(), (e) => e instanceof ShellRequestError && e.code === "no-shell")
+  await ed.clear()
+
+  // Late ok for the second hello switches back to native and flushes pending clear.
+  lateGate.resolve()
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  assert.equal(c.mode, "native")
+  assert.deepEqual(modes, ["native", "web", "native"])
+  assert.equal(ed.status, "idle")
+  c.dispose()
+})
+
+test("regression (P1-2): clear() reports failed remove, retries, sends after late hello, and recovers lost remove reply", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const target = new MockTarget()
+
+  // Failed remove (busy/timeout/failed) sets status failed with detail.error and retries once after 2s.
+  for (const code of ["busy", "timeout", "failed"]) {
+    const app = new FakeApp()
+    const seen = []
+    const c = createShellClient({ bridge: () => app.bridge(), target })
+    await c.ready
+    const ed = c.draft("k", { onStatus: (s, d) => seen.push([s, d.error]) })
+    ed.update("sent message")
+    assert.equal(await ed.flush(), "memory")
+    let failOnce = true
+    app.intercept = (m) => {
+      if (m.method === "draft.remove" && failOnce) {
+        failOnce = false
+        return Promise.resolve({ ok: false, error: { code, message: `${code}.` } })
+      }
+      return undefined
+    }
+    seen.length = 0
+    await ed.clear()
+    assert.equal(ed.status, "failed")
+    assert.deepEqual(seen.at(-1), ["failed", code])
+    assert.equal(app.getDraft("notes", "k")?.text, "sent message")
+    // 2s retry removes it cleanly.
+    t.mock.timers.tick(2000)
+    await new Promise((r) => queueMicrotask(() => queueMicrotask(() => queueMicrotask(r))))
+    assert.equal(app.getDraft("notes", "k"), null)
+    assert.equal(ed.status, "idle")
+    c.dispose()
+  }
+
+  // clear() during slow start sends draft.remove once late hello answers.
+  const helloGate = deferred()
+  const appLate = new FakeApp({
+    intercept: (m, next) => m.method === "shell.hello" ? helloGate.promise.then(() => next()) : undefined,
+  })
+  appLate.hostSave("notes", "k", "sent message")
+  const cLate = createShellClient({ bridge: () => appLate.bridge(), target, timeoutMs: 20 })
+  t.mock.timers.tick(20)
+  assert.equal(await cLate.ready, "web")
+  const edLate = cLate.draft("k")
+  await edLate.clear()
+  assert.equal(edLate.status, "unsaved")
+  helloGate.resolve()
+  for (let i = 0; i < 10; i++) await Promise.resolve()
+  assert.equal(cLate.mode, "native")
+  assert.equal(appLate.getDraft("notes", "k"), null)
+  assert.equal(edLate.status, "idle")
+  cLate.dispose()
+
+  // Own remove whose reply was lost does not cause a conflict on the next message.
+  const appLost = new FakeApp()
+  const cLost = createShellClient({ bridge: () => appLost.bridge(), target })
+  await cLost.ready
+  const edLost = cLost.draft("k")
+  edLost.update("one")
+  assert.equal(await edLost.flush(), "memory")
+  appLost.intercept = (m, next) => {
+    if (m.method === "draft.remove") return next().then(() => ({ ok: false, error: { code: "timeout", message: "lost" } }))
+    return undefined
+  }
+  await edLost.clear()
+  assert.equal(appLost.getDraft("notes", "k"), null)
+  appLost.intercept = null
+  edLost.update("next message")
+  assert.equal(await edLost.flush(), "memory")
+  assert.equal(appLost.getDraft("notes", "k")?.text, "next message")
+  cLost.dispose()
+})
+
+test("regression (P1-3, P1-6): docs/CLIENT.md quick-start runs in browser, 0.1.0, and 0.2.0, and entries limit has separate copy", async () => {
+  const md = readFileSync(join(HERE, "docs/CLIENT.md"), "utf8")
+  const code = md.match(/```js\n([\s\S]*?)```/)[1]
+  assert.match(md, /Too many saved drafts/i)
+
+  const runSnippet = async (bridgeVal) => {
+    const dir = mkdtempSync(join(HERE, ".doc-"))
+    const prevBridge = globalThis.__webShellBridge
+    const prevEditor = globalThis.editor
+    const prevForm = globalThis.form
+    const prevShow = globalThis.showStatus
+    const prevSend = globalThis.send
+    try {
+      globalThis.__webShellBridge = bridgeVal
+      globalThis.editor = { value: "" }
+      globalThis.form = {}
+      globalThis.showStatus = () => {}
+      globalThis.send = async () => {}
+      const file = join(dir, "example.mjs")
+      writeFileSync(file, code.replace("@phil8-li/open-ios-web-shell/client", pathToFileURL(join(HERE, "dist/client.js")).href))
+      await import(pathToFileURL(file).href)
+      assert.equal(typeof globalThis.editor.oninput, "function")
+      assert.equal(typeof globalThis.form.onsubmit, "function")
+    } finally {
+      globalThis.__webShellBridge = prevBridge
+      globalThis.editor = prevEditor
+      globalThis.form = prevForm
+      globalThis.showStatus = prevShow
+      globalThis.send = prevSend
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  await runSnippet(undefined)
+  const oldBridge = { platform: "ios", version: 2, supportedVersions: [1, 2], epoch: "e-old", capabilities: ["navigation"], postMessage() {} }
+  await runSnippet(oldBridge)
+  const app = new FakeApp()
+  await runSnippet(app.bridge())
+})
+
+test("regression (P1-4): shared web view flushes before navigated and binds un-tabbed edits to last navigated tab", async () => {
+  const target = new MockTarget()
+  // Case 1: Host switches shownDestinationID on navigated (matching ShellRuntime/ShellCoordinator).
+  const app1 = new FakeApp({ tab: "notes", tabs: ["home", "notes"], isShared: true })
+  const baseBridge1 = app1.bridge()
+  const bridge1 = {
+    ...baseBridge1,
+    postMessage: (m) => {
+      app1.posted.push(m)
+      if (m.type === "navigated") app1.tab = m.tab
+    },
+  }
+  const c1 = createShellClient({ bridge: () => bridge1, target, tabs: ["home", "notes"], onNavigate() {} })
+  await c1.ready
+  const ed1 = c1.draft("main", { delayMs: 500 })
+  ed1.update("typed in notes")
+  target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "navigate", tab: "home", seq: 1 } })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(app1.getDraft("notes", "main")?.text, "typed in notes")
+  assert.equal(app1.getDraft("home", "main"), null)
+  assert.equal(app1.tab, "home")
+  c1.dispose()
+
+  // Case 2: After a navigate("notes") event, update() binds to "notes" even if host changes app.tab early.
+  const app2 = new FakeApp({ tab: "notes", tabs: ["home", "notes"], isShared: true })
+  const c2 = createShellClient({ bridge: () => app2.bridge(), target, tabs: ["home", "notes"], onNavigate() {} })
+  await c2.ready
+  target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "navigate", tab: "notes", seq: 1 } })
+  await Promise.resolve()
+  const ed2 = c2.draft("main", { delayMs: 500 })
+  ed2.update("bound to notes")
+  app2.tab = "home"
+  target.dispatch("webshell:message", { detail: { version: 2, epoch: "e1", type: "navigate", tab: "home", seq: 2 } })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(app2.getDraft("notes", "main")?.text, "bound to notes")
+  assert.equal(app2.getDraft("home", "main"), null)
+  c2.dispose()
+})
+
+test("regression (P1-5): flush() and overwrite() always resolve to a final status", async () => {
+  const isFinal = (s) => s !== "saving" && s !== "waiting"
+  const mk = async () => {
+    const target = new MockTarget()
+    const app = new FakeApp({
+      intercept: (m, next) =>
+        m.method === "draft.save" || m.method === "draft.remove"
+          ? new Promise((r) => setTimeout(() => r(next()), 15))
+          : undefined,
+    })
+    const c = createShellClient({ bridge: () => app.bridge(), target })
+    await c.ready
+    return { app, c, ed: c.draft("k") }
+  }
+
+  // flush() then dispose()
+  {
+    const { c, ed } = await mk()
+    ed.update("a")
+    const f = ed.flush()
+    c.dispose()
+    const s = await f
+    assert.ok(isFinal(s), `expected final status, got ${s}`)
+    assert.equal(s, "unsaved")
+  }
+  // flush() then clear()
+  {
+    const { c, ed } = await mk()
+    ed.update("a")
+    const f = ed.flush()
+    const cl = ed.clear()
+    const s = await f
+    await cl
+    assert.ok(isFinal(s), `expected final status, got ${s}`)
+    assert.equal(s, "idle")
+    c.dispose()
+  }
+  // flush() of new text while clear() runs
+  {
+    const { app, c, ed } = await mk()
+    ed.update("a")
+    await ed.flush()
+    const cl = ed.clear()
+    ed.update("b")
+    const s = await ed.flush()
+    await cl
+    assert.equal(s, "memory")
+    assert.equal(app.getDraft("notes", "k")?.text, "b")
+    c.dispose()
+  }
+  // overwrite("b") while clear() runs
+  {
+    const { app, c, ed } = await mk()
+    ed.update("a")
+    await ed.flush()
+    const cl = ed.clear()
+    const s = await ed.overwrite("b")
+    await cl
+    assert.equal(s, "memory")
+    assert.equal(app.getDraft("notes", "k")?.text, "b")
+    c.dispose()
+  }
+})
+
+test("regression (P2-1): reentrant flush/update from onStatus('saving') keeps at most 1 save in flight", async () => {
+  for (const mode of ["flush", "update-hidden"]) {
+    const target = new MockTarget()
+    let inFlight = 0
+    let maxInFlight = 0
+    const cleanFlags = []
+    const app = new FakeApp({
+      intercept: (m, next) => {
+        if (m.method !== "draft.save") return undefined
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        cleanFlags.push({ text: m.params.text, clean: m.params.clean })
+        return new Promise((r) => setTimeout(() => { inFlight--; r(next()) }, 5))
+      },
+    })
+    const c = createShellClient({ bridge: () => app.bridge(), target })
+    await c.ready
+    if (mode === "update-hidden") target.visibilityState = "hidden"
+    let n = 0
+    let ed
+    ed = c.draft("k", {
+      coversPage: true,
+      onStatus: (s) => {
+        if (s !== "saving") return
+        if (mode === "flush") void ed.flush()
+        else if (++n < 3) ed.update(`v${n}`)
+      },
+    })
+    ed.update("x")
+    await ed.flush()
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(maxInFlight, 1)
+    if (mode === "update-hidden") {
+      assert.equal(app.getDraft("notes", "k")?.text, "v2")
+      assert.equal(cleanFlags[0].clean, undefined) // stale "x" must not send clean: true
+      assert.equal(cleanFlags.at(-1).clean, true)  // newest "v2" sends clean: true
+    }
+    c.dispose()
+  }
+})
+
+test("regression (P2-2): timeouts above 2^31-1 ms clamp instead of firing immediately", async () => {
+  const target = new MockTarget()
+  const app = new FakeApp({
+    intercept: (m, next) => m.method === "echo" ? new Promise((r) => setTimeout(() => r(next()), 25)) : undefined,
+  })
+  const c = createShellClient({ bridge: () => app.bridge(), target })
+  await c.ready
+  for (const timeoutMs of [2 ** 31 - 1, 2 ** 31, Number.MAX_SAFE_INTEGER]) {
+    const res = await c.request("echo", { ok: 1 }, { timeoutMs })
+    assert.deepEqual(res, { ok: 1 })
+  }
+  c.dispose()
+})
+
+test("regression (P2-3): confirmed drafts drop retained text and editor table is bounded", async () => {
+  const target = new MockTarget()
+  const app = new FakeApp()
+  const c = createShellClient({ bridge: () => app.bridge(), target })
+  await c.ready
+  const first = c.draft("chat-0")
+  first.update("hello")
+  assert.equal(await first.flush(), "memory")
+  for (let i = 1; i <= 1050; i++) {
+    const ed = c.draft(`chat-${i}`)
+    ed.update(`v-${i}`)
+    await ed.flush()
+  }
+  // Oldest settled editor ("chat-0") was evicted once table reached 1,000 entries.
+  const firstAgain = c.draft("chat-0")
+  assert.notEqual(firstAgain, first)
+  c.dispose()
+})
+
+test("regression (P2-5, P2-6): error messages name cause+repair; throwing getter and invalid save replies fail safely", async () => {
+  const target = new MockTarget()
+  const appHang = new FakeApp({
+    intercept: (m) => m.method === "shell.hello" ? new Promise(() => {}) : undefined,
+  })
+  const cHang = createShellClient({ bridge: () => appHang.bridge(), target, timeoutMs: 10 })
+  await cHang.ready
+  const eNoShell = await cHang.request("echo").catch((e) => e)
+  assert.ok(eNoShell instanceof ShellRequestError && eNoShell.code === "no-shell")
+  assert.doesNotMatch(eNoShell.message, /^No bridge/)
+  assert.match(eNoShell.message, /;/)
+
+  cHang.draft("k", { delayMs: 1 })
+  assert.throws(
+    () => cHang.draft("k", { delayMs: 2 }),
+    (e) => e instanceof TypeError && e.message !== "Draft options" && /different options/i.test(e.message),
+  )
+  cHang.dispose()
+
+  const app = new FakeApp()
+  const c = createShellClient({ bridge: () => app.bridge(), target })
+  await c.ready
+
+  // left-page message names navigation cause and repair
+  app.intercept = (m) => m.method === "echo" ? Promise.resolve({ ok: false, error: { code: "cancelled", message: "ended" } }) : undefined
+  const eLeft = await c.request("echo").catch((e) => e)
+  assert.equal(eLeft.code, "left-page")
+  assert.match(eLeft.message, /navigation/i)
+  app.intercept = null
+
+  // Throwing getter in params -> ShellRequestError("invalid"), not raw Error
+  const hostile = { get x() { throw new Error("boom-getter") } }
+  await assert.rejects(() => c.request("echo", hostile), (e) => e instanceof ShellRequestError && e.code === "invalid")
+
+  // Malformed draft.save replies -> failed (never disk/memory)
+  for (const bad of [
+    { status: "saved" },
+    { status: "saved", revision: -1, stored: "disk" },
+    { status: "saved", revision: 1, stored: "elsewhere" },
+    { status: "conflict", revision: 1, current: { text: 4 } },
+  ]) {
+    app.intercept = (m) => m.method === "draft.save" ? Promise.resolve({ ok: true, value: bad }) : undefined
+    const ed = c.draft(JSON.stringify(bad))
+    ed.update("t")
+    assert.equal(await ed.flush(), "failed")
+  }
+  c.dispose()
 })
 
 // 7. TypeScript strict + exactOptionalPropertyTypes check
@@ -1176,13 +1715,17 @@ import { createShellClient, ShellRequestError, textMetrics, type DraftStatus, ty
 
 // README example
 const showStatus = (s: DraftStatus) => { void s }
-const editor = { value: "" }
+const editor = { value: "", oninput: null as null | (() => void) }
 const send = async (text: string) => { void text }
 const draft = createShellClient().draft("chat-42", { coversPage: true, onStatus: showStatus })
+editor.oninput = () => draft.update(editor.value)
 async function readmeFlow() {
-  const stored = await draft.load()
-  if (stored) editor.value = stored.text
-  draft.update(editor.value)
+  try {
+    const stored = await draft.load()
+    if (stored && !editor.value) editor.value = stored.text
+  } catch (error) {
+    if (!(error instanceof ShellRequestError && (error.code === "no-shell" || error.code === "unsupported"))) throw error
+  }
   await send(editor.value)
   await draft.clear()
 }

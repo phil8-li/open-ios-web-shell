@@ -7,7 +7,7 @@ The `./client` entry connects a web page to an iOS Web Shell host, sends typed r
 Import `createShellClient` from the `./client` entry point. One call connects the page, validates native events, and manages draft saving.
 
 ```js
-import { createShellClient } from "@phil8-li/open-ios-web-shell/client"
+import { createShellClient, ShellRequestError } from "@phil8-li/open-ios-web-shell/client"
 
 const client = createShellClient()
 const draft = client.draft("chat-42", {
@@ -15,16 +15,22 @@ const draft = client.draft("chat-42", {
   onStatus: (status, detail) => showStatus(status, detail),
 })
 
-// Load any saved draft on open. Show it to the user; never send it automatically.
-const stored = await draft.load()
-if (stored) editor.value = stored.text
-
 editor.oninput = () => draft.update(editor.value)
 
 form.onsubmit = async (event) => {
   event.preventDefault()
   await send(editor.value)
   await draft.clear()
+}
+
+// Load any saved draft on open. Show it to the user; never send it automatically.
+try {
+  const stored = await draft.load()
+  if (stored && !editor.value) editor.value = stored.text
+} catch (error) {
+  if (!(error instanceof ShellRequestError && (error.code === "no-shell" || error.code === "unsupported"))) {
+    throw error
+  }
 }
 ```
 
@@ -78,15 +84,15 @@ Pass `onStatus(status, detail)` to `client.draft(key, options)` to display hones
 | `disk` | The app confirmed this exact text is written to persistent storage. | `Draft saved` |
 | `unsaved` | No app bridge, a 0.1.0 app, drafts disabled (`draftBytes: 0`), or the page/client ended. | `Not saved in app` |
 | `conflict` | Another page or the host app changed this draft first. Saving stops until `overwrite(text)` or `load()`. `detail.current` holds the stored draft or `null` if removed. | `Draft changed elsewhere. Keep yours or load the saved copy.` |
-| `refused` | The draft exceeded a limit (`detail.limit`: `entry-bytes`, `total-bytes`, or `entries`). The text stays in the page and nothing stored was deleted. | `Draft is too large to save (${detail.size} / ${detail.max} bytes). Shorten it to save.` |
-| `failed` | A transient save error occurred (`detail.error`). The client retries once after 2 s, then on the next `update()` or `flush()`. | `Could not save draft. Will retry.` |
+| `refused` | The draft exceeded a limit (`detail.limit`: `entry-bytes`, `total-bytes`, or `entries`). The text stays in the page and nothing stored was deleted. | For `entry-bytes` / `total-bytes`: `Draft is too large to save (${detail.size} / ${detail.max} bytes). Shorten it to save.` For `entries`: `Too many saved drafts (${detail.size} / ${detail.max}). Remove one to save this.` |
+| `failed` | A transient save or remove error occurred (`detail.error`). The client retries once after 2 s, then on the next `update()`, `flush()`, `clear()`, or reconnect. | `Could not save draft. Will retry.` |
 
 Notes on draft behavior:
 
 - `update(text)` never copies or encodes the text on each keystroke. It saves immediately when `document.visibilityState` is `"hidden"` or on `pagehide`.
-- `flush()` and `overwrite(text)` always resolve to a `DraftStatus` and never reject.
-- `load()` rejects with `ShellRequestError` when the app is unreachable or drafts are disabled, so your UI can distinguish "nothing stored" (`null`) from "cannot reach storage".
-- `clear()` stops pending timers, waits for any in-flight save, sends `draft.remove`, and adopts the returned revision so a late save cannot restore sent text.
+- `flush()` and `overwrite(text)` always resolve to a final `DraftStatus` and never reject.
+- `load()` rejects with `ShellRequestError` when the app is unreachable or drafts are disabled, so your UI can distinguish "nothing stored" (`null`) from "cannot reach storage". If unsaved local text differs from the loaded draft, status becomes `conflict` so the stored draft is never silently overwritten.
+- `clear()` stops pending timers, waits for any in-flight save, and sends `draft.remove`. On a transient error (`busy`, `timeout`, `failed`), status becomes `failed` with `detail.error` and the remove stays pending for retry; on a slow start, the remove is sent after a late `shell.hello`.
 - Calling `client.draft(key, options)` again with the same `(tab, key)` returns the same `DraftEditor`. Passing different options throws a `TypeError`.
 
 ## Shared web view with `onNavigate`
@@ -112,10 +118,11 @@ const client = createShellClient<Tab>({
   },
 })
 
-// Each tab in a shared web view can own its own draft key.
+// In a shared web view, pass `tab` explicitly so each tab owns its draft and revision history.
 const notesDraft = client.draft("main", { tab: "notes" })
 ```
 
+- Always pass `tab` to `client.draft(key, { tab })` in a shared web view. If `tab` is omitted, the client flushes pending edits before acknowledging `navigate` and binds edits to the last navigated tab; however, before the first `navigate` event arrives, only an explicit `tab` names the owning tab unambiguously.
 - If a newer `navigate` event arrives before an older `onNavigate` promise resolves, the client skips acknowledging the older one.
 - If `onNavigate` is omitted or throws, the client does not acknowledge; the host app handles the timeout.
 - Exceptions thrown inside `onNavigate`, `onEvent`, `onMode`, `onRejected`, or `onStatus` are rethrown in a microtask so they never stop the client.

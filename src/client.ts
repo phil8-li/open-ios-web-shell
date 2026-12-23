@@ -123,12 +123,22 @@ type Bridge = IOSBridge<BridgeProtocolVersion> & { request?: (m: Record<string, 
 type Target = Pick<EventTarget, "addEventListener" | "removeEventListener"> & { visibilityState?: string }
 type Timer = ReturnType<typeof setTimeout> | undefined
 type EdOpt = [boolean, number, DraftOptions["onStatus"]]
-type EdTuple = [DraftEditor, EdOpt, (re?: boolean) => void, () => void]
+type EdTuple = [DraftEditor, EdOpt, (re?: boolean) => void, () => void, () => Promise<DraftStatus> | null, () => boolean]
 
 const MSG: Record<ShellErrorCode, string> = {
-  "stale-document": "", "not-connected": "", busy: "", inactive: "", cancelled: "", timeout: "", "left-page": "", failed: "",
-  closed: "Closed; recreate.", "no-shell": "No bridge; use web.",
-  "too-large": "Too large; trim.", invalid: "Invalid; fix.", unsupported: "Drafts off; enable.",
+  "stale-document": "Document changed; reload or wait for reconnect.",
+  "not-connected": "Not connected; wait for client.ready.",
+  unsupported: "Method or drafts unsupported; check client.info.",
+  invalid: "Invalid request parameters; check types and depth.",
+  "too-large": "Request exceeds messageBytes; reduce payload size.",
+  busy: "Too many open requests; wait and retry.",
+  inactive: "Page is inactive or hidden; retry when visible.",
+  cancelled: "Request was aborted; start a new request if needed.",
+  timeout: "Request timed out; retry or increase timeoutMs.",
+  failed: "Request failed or reply was invalid; retry.",
+  closed: "Client or bridge closed; create a new client.",
+  "no-shell": "Shell unavailable; fall back to web.",
+  "left-page": "Page navigation ended the request; retry on the active page.",
 }
 let seq = 0, enc: TextEncoder | undefined, seg: Intl.Segmenter | undefined
 
@@ -136,8 +146,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 const isStr = (v: unknown): v is string => typeof v === "string"
 const isInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0
 const isCode = (v: unknown): v is ShellErrorCode => isStr(v) && Object.hasOwn(MSG, v)
-const ms = (v: unknown, d: number) => Number.isFinite(v) && (v as number) >= 0 ? (v as number) : d
-const err = (c: ShellErrorCode, m?: string) => new ShellRequestError(c, m || MSG[c] || `${c}; retry.`)
+const ms = (v: unknown, d: number) => Number.isFinite(v) && (v as number) >= 0 ? Math.min(v as number, 0x7fffffff) : d
+const err = (c: ShellErrorCode, m?: string) => new ShellRequestError(c, m || MSG[c])
 const report = (e: unknown) => queueMicrotask(() => { throw e })
 const call = <A extends unknown[]>(fn: ((...a: A) => void) | undefined, ...a: A) => { if (fn) try { fn(...a) } catch (e) { report(e) } }
 const utf8Len = (s: string) => (enc ??= new TextEncoder()).encode(s).byteLength
@@ -150,15 +160,17 @@ function measure(v: unknown, max: number, d = 0, n = 0): number {
   if (isStr(v)) return v.length > max - n || (n += utf8Len(v)) > max ? -1 : n
   if (typeof v === "boolean" || Number.isFinite(v)) return (n += 8) > max ? -1 : n
   if (typeof v !== "object") return -2
-  for (const [k, val] of Array.isArray(v) ? v.entries() : Object.entries(v as Record<string, unknown>)) {
-    if (val !== undefined && ((isStr(k) && (n = measure(k, max, d + 1, n)) < 0) || (n = measure(val, max, d + 1, n)) < 0)) return n
-  }
+  try {
+    for (const [k, val] of Array.isArray(v) ? v.entries() : Object.entries(v as Record<string, unknown>)) {
+      if (val !== undefined && ((isStr(k) && (n = measure(k, max, d + 1, n)) < 0) || (n = measure(val, max, d + 1, n)) < 0)) return n
+    }
+  } catch { return -2 }
   return n
 }
 
 export function textMetrics(text: string): TextMetrics {
   if (!seg) {
-    if (!globalThis.Intl?.Segmenter) throw new Error("No Intl.Segmenter")
+    if (!globalThis.Intl?.Segmenter) throw new Error("Intl.Segmenter is required for textMetrics; upgrade the runtime.")
     seg = new Intl.Segmenter(undefined, { granularity: "grapheme" })
   }
   let codePoints = 0, graphemes = 0
@@ -179,18 +191,29 @@ export function createShellClient<T extends string = string>(options?: ShellClie
   const wire = (type: string, extra: Record<string, unknown>, v: BridgeProtocolVersion = 2) => ({ version: v, epoch: ep, type, ...extra })
   const callReq = (m: Record<string, unknown>) => { try { return Promise.resolve(req!.call(b, m)) } catch (e) { return Promise.reject(e) } }
 
-  let mode: ShellMode = b ? (req ? "connecting" : "native") : "web", info: ShellInfo | null = null, dead = false, ng = 0, ct: Timer, reconn: Promise<void> | null = null, resReady: ((m: Exclude<ShellMode, "connecting">) => void) | undefined
+  let mode: ShellMode = b ? (req ? "connecting" : "native") : "web", info: ShellInfo | null = null, dead = false, ng = 0, hGen = 0
+  let curTab: T | undefined, ct: Timer, reconn: Promise<void> | null = null, resReconn: (() => void) | undefined
+  let resReady: ((m: Exclude<ShellMode, "connecting">) => void) | undefined
 
   const open = new Set<() => void>(), eds = new Map<string, EdTuple>(), offs: Array<[Target, string, EventListener]> = []
   const doc = (globalThis as { document?: Target }).document, src = (o.target ?? globalThis) as Target, vis = (o.target as Target | undefined) ?? doc
   const hid = () => (vis?.visibilityState ?? doc?.visibilityState) === "hidden"
   const kickAll = (re?: boolean) => { if (!dead) eds.forEach((e) => e[2](re)) }
   const setMode = (next: Exclude<ShellMode, "connecting">) => { const prev = mode; mode = next; resReady?.(next); resReady = undefined; if (prev !== next && !dead) call(o.onMode, next) }
-  const drop = () => { clearTimeout(ct); info = null; setMode("web") }
+  const endReconn = () => { resReconn?.(); resReconn = undefined; reconn = null }
+  const drop = () => { clearTimeout(ct); info = null; setMode("web"); endReconn() }
 
   const hello = (re: boolean) => {
-    const task = callReq(wire("request", { id: `c-${++seq}`, method: "shell.hello" })).then((r) => {
-      if (dead) return
+    const g = ++hGen
+    clearTimeout(ct)
+    if (re && !reconn) reconn = new Promise<void>((r) => { resReconn = r })
+    ct = setTimeout(() => {
+      if (dead || g !== hGen) return
+      if (re) drop()
+      else if (mode === "connecting") setMode("web")
+    }, tm0)
+    callReq(wire("request", { id: `c-${++seq}`, method: "shell.hello" })).then((r) => {
+      if (dead || g !== hGen) return
       clearTimeout(ct)
       const v = isObj(r) && r.ok === true && isObj(r.value) ? r.value : null, l = v && isObj(v.limits) ? v.limits : null
       const lim = l && { messageBytes: l.messageBytes as number, draftBytes: l.draftBytes as number, concurrentRequests: l.concurrentRequests as number }
@@ -199,9 +222,9 @@ export function createShellClient<T extends string = string>(options?: ShellClie
       const kick = re || mode === "web"
       info = { methods: [...v!.methods], lifecycle: v!.lifecycle as ShellInfo["lifecycle"], visible: v!.visible, limits: lim }
       setMode("native")
+      endReconn()
       if (kick) kickAll(true)
-    }, () => { if (!dead) drop() })
-    if (re) { const p = task.finally(() => { if (reconn === p) reconn = null }); reconn = p }
+    }, () => { if (!dead && g === hGen) drop() })
   }
 
   if (b) {
@@ -220,9 +243,15 @@ export function createShellClient<T extends string = string>(options?: ShellClie
       if (!event) return
       if (event.type !== "navigate") return call(o.onEvent, event)
       const gen = ++ng
+      const flushes: Promise<DraftStatus>[] = []
+      eds.forEach((e) => { const p = e[4](); if (p) flushes.push(p) })
+      curTab = event.tab
       if (!o.onNavigate) return
-      try { Promise.resolve(o.onNavigate(event.tab)).then(() => { if (!dead && gen === ng) try { b.postMessage(wire("navigated", { tab: event.tab, ...(event.seq != null && { seq: event.seq }) }, ver)) } catch {} }, report) }
-      catch (e) { report(e) }
+      const ack = () => { if (!dead && gen === ng) try { b.postMessage(wire("navigated", { tab: event.tab, ...(event.seq != null && { seq: event.seq }) }, ver)) } catch {} }
+      try {
+        const nav = Promise.resolve(o.onNavigate(event.tab))
+        ;(flushes.length ? Promise.all([nav, ...flushes]) : nav).then(ack, report)
+      } catch (e) { report(e) }
     })
     on(src, "pagehide", () => kickAll())
     on(src, "pageshow", (ev) => { if (!dead && (ev as PageTransitionEvent).persisted === true && req) hello(true) })
@@ -231,7 +260,7 @@ export function createShellClient<T extends string = string>(options?: ShellClie
   }
 
   const ready: Promise<Exclude<ShellMode, "connecting">> = mode === "connecting" ? new Promise((r) => { resReady = r }) : Promise.resolve(mode)
-  if (req) { ct = setTimeout(() => { if (!dead && mode === "connecting") setMode("web") }, tm0); hello(false) }
+  if (req) hello(false)
 
   const wait = async () => { if (!dead && mode === "connecting") await ready; if (!dead && reconn) await reconn }
   const blk = (): ShellErrorCode | null => dead ? "closed" : !req || mode !== "native" || !info ? "no-shell" : !info.limits.draftBytes ? "unsupported" : null
@@ -274,60 +303,103 @@ export function createShellClient<T extends string = string>(options?: ShellClie
     const tab = opts?.tab, cov = opts?.coversPage ?? false, delay = ms(opts?.delayMs, 250), cb = opts?.onStatus, opt: EdOpt = [cov, delay, cb]
     const id = `${tab == null ? "" : `t:${tab}`}\0${key}`, prev = eds.get(id)
     if (prev) {
-      if (opts && Object.keys(opts).length > (+("tab" in opts)) && prev[1].some((v, i) => v !== opt[i])) throw new TypeError("Draft options")
+      if (opts && Object.keys(opts).length > (+("tab" in opts)) && prev[1].some((v, i) => v !== opt[i])) {
+        throw new TypeError("Draft already exists with different options; omit options or match them.")
+      }
       return prev[0]
     }
+    if (eds.size >= 1000) {
+      for (const [k, e] of eds) {
+        if (e[5]()) { eds.delete(k); if (eds.size < 1000) break }
+      }
+    }
 
-    let st: DraftStatus = "idle", text: string | null = null, ver = 0, saved = 0, base = 0
-    let cf = false, cl = false, rt = false, fl: Promise<void> | null = null
+    let st: DraftStatus = "idle", text: string | null = null, ver = 0, saved = 0, base = 0, lastVer = 0
+    let cf = false, rm = false, rmSent = false, rt = false, busy = false, ld = 0
+    let boundTab: string | undefined, fl: Promise<void> | null = null
     const ts: Timer[] = [], sent = new Set<string>(), ws: Array<(s: DraftStatus) => void> = []
 
     const stop = () => { ts.forEach(clearTimeout); ts.length = 0 }
     const set = (next: DraftStatus, extra?: Omit<DraftDetail, "revision">) => { if (st !== next && !dead) call(cb, (st = next), { revision: base, ...extra }); else st = next }
     const un = (e?: ShellErrorCode) => set("unsaved", e && { error: e })
     const settle = () => ws.splice(0).forEach((r) => r(st))
-    const active = () => !dead && !cf && !cl && text !== null
-    const op = (m: string, extra?: Record<string, unknown>) => request(`draft.${m}`, { key, ...(tab != null && { tab }), ...extra })
+    const active = () => !dead && !cf && !ld && (text !== null || rm)
+    const op = (m: string, extra?: Record<string, unknown>, t?: string) => {
+      const targetTab = tab ?? t
+      return request(`draft.${m}`, { key, ...(targetTab != null && { tab: targetTab }), ...extra })
+    }
+    const bindTab = () => {
+      if (tab == null && curTab != null) {
+        if (boundTab !== undefined && boundTab !== curTab) { base = 0; sent.clear(); rmSent = false }
+        boundTab = curTab
+      }
+    }
 
     const run = async () => {
       while (active()) {
         stop()
+        lastVer = ver
         if (mode === "connecting" || reconn) await wait()
         if (!active()) return
+        lastVer = ver
         const bl = blk()
-        if (bl) return un(bl === "unsupported" ? undefined : bl)
+        if (bl) {
+          if (rm && bl === "unsupported") { rm = false; saved = ver; set("idle"); return }
+          return un(bl === "unsupported" ? undefined : bl)
+        }
 
-        const sVer = ver, sText = text!, sBase = base
-        if (sent.size >= 16) sent.delete(sent.values().next().value!)
-        sent.add(sText); set("saving")
-
+        const sVer = ver, sBase = base, sTab = boundTab
         let r: unknown, c: ShellErrorCode = "failed"
-        try { r = await op("save", { text: sText, base: sBase, ...(cov && { clean: true }) }) }
-        catch (e) { c = e instanceof ShellRequestError ? e.code : "failed" }
-        if (dead) return un("closed")
-        const d = isObj(r) ? r : null, k = d?.status
-        if (d && isInt(d.revision) && (k === "saved" || k === "conflict" || k === "refused")) base = d.revision
-        if (cl) return
-        if (k === "saved") {
-          sent.clear(); rt = false
-          if (ver !== sVer) continue
-          saved = sVer
-          const e = isCode(d!.storageError) ? d!.storageError : undefined
-          return set(d!.stored === "disk" && !e ? "disk" : "memory", e && { error: e })
-        }
-        if (k === "conflict") {
-          const cur = d!.current === null ? null : parseDraft(d!.current), own = cur && sent.has(cur.text) && base !== sBase
-          sent.clear()
-          if (own) continue
-          cf = true; return set("conflict", { current: cur })
-        }
-        if (k === "refused") {
-          if (ver !== sVer) continue
-          const { limit: lm, size, max } = d!, x: { limit?: DraftDetail["limit"]; size?: number; max?: number } = {}
-          if (lm === "entry-bytes" || lm === "total-bytes" || lm === "entries") x.limit = lm
-          if (isInt(size)) x.size = size
-          if (isInt(max)) x.max = max
-          return set("refused", x)
+        if (rm) {
+          rmSent = true
+          try { r = await op("remove", cov && ver === sVer ? { clean: true } : undefined, sTab) }
+          catch (e) { c = e instanceof ShellRequestError ? e.code : "failed" }
+          if (dead) return un("closed")
+          if (isObj(r) && isInt(r.revision)) {
+            base = r.revision; rmSent = false; sent.clear(); rt = false
+            if (ver !== sVer) continue
+            rm = false; saved = sVer; boundTab = undefined
+            return set("idle")
+          }
+          if (c === "no-shell" || c === "closed") rmSent = false
+        } else {
+          const sText = text!
+          if (sent.size >= 16) sent.delete(sent.values().next().value!)
+          sent.add(sText); set("saving")
+          if (dead || rm) continue
+          try { r = await op("save", { text: sText, base: sBase, ...(cov && ver === sVer && { clean: true }) }, sTab) }
+          catch (e) { c = e instanceof ShellRequestError ? e.code : "failed" }
+          if (dead) return un("closed")
+          const d = isObj(r) ? r : null, k = d?.status
+          const cur = k === "conflict" && d ? (d.current === null ? null : parseDraft(d.current)) : null
+          const valid = Boolean(d && isInt(d.revision)) && (
+            (k === "saved" && (d!.stored === "memory" || d!.stored === "disk")) ||
+            (k === "conflict" && (d!.current === null || cur !== null)) ||
+            k === "refused"
+          )
+          if (valid) base = d!.revision as number
+          if (rm) continue
+          if (valid && k === "saved") {
+            sent.clear(); rmSent = false; rt = false
+            if (ver !== sVer) continue
+            saved = sVer; text = null
+            const e = isCode(d!.storageError) ? d!.storageError : undefined
+            return set(d!.stored === "disk" && !e ? "disk" : "memory", e && { error: e })
+          }
+          if (valid && k === "conflict") {
+            const own = base !== sBase && ((cur !== null && sent.has(cur.text)) || (cur === null && rmSent))
+            sent.clear(); rmSent = false
+            if (own) continue
+            cf = true; return set("conflict", { current: cur })
+          }
+          if (valid && k === "refused") {
+            if (ver !== sVer) continue
+            const { limit: lm, size, max } = d!, x: { limit?: DraftDetail["limit"]; size?: number; max?: number } = {}
+            if (lm === "entry-bytes" || lm === "total-bytes" || lm === "entries") x.limit = lm
+            if (isInt(size)) x.size = size
+            if (isInt(max)) x.max = max
+            return set("refused", x)
+          }
         }
         if (/no-shell|left-page|closed|stale/.test(c)) return un(c)
         if (ver !== sVer) continue
@@ -339,26 +411,51 @@ export function createShellClient<T extends string = string>(options?: ShellClie
 
     const save = () => {
       stop()
-      if (fl) return
-      if (!active()) return settle()
-      fl = run().finally(() => { fl = null; active() && ver !== saved && !ts[0] && !ts[2] && st === "waiting" ? save() : settle() })
+      if (busy) return
+      if (!active()) { if (!ld) settle(); return }
+      busy = true
+      fl = run().finally(() => {
+        busy = false; fl = null
+        if (!ld) active() && ver !== lastVer && !ts[0] && !ts[2] && (st === "waiting" || rm) ? save() : settle()
+      })
     }
 
     const ed: DraftEditor = {
       key,
       get status() { return st },
       async load() {
-        await wait()
-        const bl = blk()
-        if (bl) throw err(bl)
-        const r = await op("load")
-        if (!isObj(r)) throw err("failed")
-        base = isInt(r.revision) ? r.revision : 0; cf = false; sent.clear()
-        if (st === "conflict") { stop(); text = null; saved = ver; set("idle") }
-        return r.found === true ? parseDraft(r) : null
+        ld++
+        try {
+          while (busy) await fl
+          await wait()
+          const bl = blk()
+          if (bl) throw err(bl)
+          const r = await op("load", undefined, curTab)
+          if (dead) throw err("closed")
+          const loaded = isObj(r) && r.found === true ? parseDraft(r) : null
+          if (!isObj(r) || !isInt(r.revision) || typeof r.found !== "boolean" || (r.found && !loaded)) throw err("failed")
+          const rev = r.revision
+          if (tab == null && curTab != null) boundTab = curTab
+          if (rm) return loaded
+          if (cf || text === null || ver === saved) {
+            stop(); base = rev; cf = false; sent.clear(); rmSent = false; text = null; saved = ver; set("idle")
+          } else if (loaded && loaded.text !== text) {
+            stop(); base = rev; cf = true; sent.clear(); rmSent = false; set("conflict", { current: loaded })
+          } else {
+            base = rev; sent.clear(); rmSent = false
+          }
+          return loaded
+        } finally {
+          ld--
+          if (!dead && !ld && !busy) {
+            if (active() && ver !== saved && !ts[0] && !ts[2] && (ws.length || st === "waiting" || rm)) save()
+            else settle()
+          }
+        }
       },
       update(next) {
-        text = next; ver++
+        bindTab()
+        rm = false; text = next; ver++
         if (cf) return
         rt = false; clearTimeout(ts[2]); ts[2] = undefined
         if (dead) return un("closed")
@@ -369,30 +466,41 @@ export function createShellClient<T extends string = string>(options?: ShellClie
       },
       flush() {
         stop(); rt = false
-        if (dead && text !== null && ver !== saved) un("closed")
-        return !active() || (!fl && saved === ver && (st === "memory" || st === "disk")) ? Promise.resolve(st) : new Promise<DraftStatus>((r) => { ws.push(r); save() })
+        if (dead && (text !== null || rm) && ver !== saved) un("closed")
+        if (busy || ld) return new Promise<DraftStatus>((r) => { ws.push(r) })
+        if (!active() || (saved === ver && (st === "memory" || st === "disk" || st === "idle"))) return Promise.resolve(st)
+        return new Promise<DraftStatus>((r) => { ws.push(r); save() })
       },
-      overwrite(next) { cf = false; sent.clear(); text = next; ver++; return ed.flush() },
-      async clear() {
-        stop(); cf = rt = false; cl = true; text = null
+      overwrite(next) { bindTab(); cf = false; rm = false; sent.clear(); rmSent = false; text = next; ver++; return ed.flush() },
+      clear() {
+        stop(); cf = rt = false; text = null; rm = true
         const cv = ++ver
-        if (fl) await fl
-        try { await wait(); if (!blk()) { const r = await op("remove", cov && ver === cv ? { clean: true } : undefined); if (isObj(r) && isInt(r.revision)) base = r.revision } }
-        catch {} finally { sent.clear(); cl = false }
-        ver === cv ? ((saved = cv), set("idle")) : active() && save()
+        if (dead) { rm = false; un("closed"); return Promise.resolve() }
+        if (!req) { rm = false; saved = cv; set("idle"); return Promise.resolve() }
+        return new Promise<void>((r) => {
+          ws.push(() => r())
+          if (!busy && !ld) save()
+        })
       },
     }
 
-    eds.set(id, [ed, opt, (re) => { if (active() && (re || ver !== saved)) { if (re) rt = false; save() } }, () => { stop(); settle() }])
+    eds.set(id, [
+      ed,
+      opt,
+      (re) => { if (active() && ver !== saved) { if (re) rt = false; save() } },
+      () => { stop(); if (st === "waiting" || st === "saving") set("unsaved", { error: "closed" }); text = null; rm = false; sent.clear(); settle() },
+      () => tab == null && active() && ver !== saved ? ed.flush() : null,
+      () => !busy && !ld && !cf && !rm && ver === saved && text === null,
+    ])
     return ed
   }
 
   const dispose = () => {
     if (dead) return
-    dead = true; clearTimeout(ct); resReady?.("web")
+    dead = true; clearTimeout(ct); resReady?.("web"); endReconn()
     offs.splice(0).forEach(([el, t, fn]) => el.removeEventListener(t, fn))
     open.forEach((f) => f())
-    eds.forEach((e) => e[3]())
+    eds.forEach((e) => e[3]()); eds.clear()
   }
 
   return { ready, get mode() { return mode }, get info() { return info }, request, draft, dispose }
