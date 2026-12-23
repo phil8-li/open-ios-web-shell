@@ -1494,8 +1494,11 @@ test("per-tab lifecycle mode preserves independent per-tab sessions, epochs, chr
   assert.equal(c.setFocus("guide-editor", 0, 1), true)
   assert.equal(h.send({ type: "action", revision: 1, id: "guide-save" }), true)
 
-  // Hidden-tab messages from home must be rejected while guide is active without consuming home's seq
+  // Hidden-tab messages from home (including lifecycle) must be rejected while guide is active without consuming home's seq
+  const pendingTasks = c.beginTransition("tasks")
+  assert(pendingTasks)
   for (const hiddenMsg of [
+    { type: "lifecycle", state: "background", epoch: homeEpoch, version: 2, seq: 3 },
     { type: "action", revision: 2, id: "hidden-act", epoch: homeEpoch, version: 2, seq: 3 },
     { type: "navigate", tab: "notes", epoch: homeEpoch, version: 2, seq: 3 },
     { type: "menu", epoch: homeEpoch, version: 2, seq: 3 },
@@ -1507,6 +1510,9 @@ test("per-tab lifecycle mode preserves independent per-tab sessions, epochs, chr
       false,
     )
   }
+  assert.equal(c.getState().lifecycle, "active")
+  assert.equal(c.getState().pending?.transitionId, pendingTasks.transitionId)
+  assert.equal(c.cancelTransition(pendingTasks.transitionId, pendingTasks.epoch), true)
 
   // Return to warm home tab: epoch, handshake, chrome, focus, selection, and seq watermark are preserved!
   assert.equal(c.switchTab("home"), true)
@@ -1532,6 +1538,28 @@ test("per-tab lifecycle mode preserves independent per-tab sessions, epochs, chr
     true,
   )
 
+  // Hidden per-tab chrome:released stays strictly slot-local without affecting active guide chrome.
+  assert.equal(c.switchTab("guide"), true)
+  assert.equal(h.send(confirm), true)
+  assert.equal(c.shouldHideWebControls(), true)
+  assert.equal(
+    c.handleIncomingMessage(
+      { type: "chrome", status: "released", epoch: homeEpoch, version: 2, seq: 4 },
+      { isMainFrame: true, sourceOrigin: origin, tab: "home" },
+    ),
+    true,
+  )
+  assert.equal(c.shouldHideWebControls(), true)
+  assert.equal(c.switchTab("home"), true)
+  assert.equal(c.shouldHideWebControls(), false)
+  assert.equal(
+    c.handleIncomingMessage(
+      { type: "chrome", status: "confirmed", epoch: homeEpoch, version: 2, seq: 5 },
+      frame,
+    ),
+    true,
+  )
+
   // Terminating guide only invalidates guide; home remains warm & connected
   assert.equal(c.switchTab("guide"), true)
   assert.equal(c.getState().epoch, guideEpoch)
@@ -1542,6 +1570,36 @@ test("per-tab lifecycle mode preserves independent per-tab sessions, epochs, chr
   assert.equal(c.getState().epoch, homeEpoch)
   assert.equal(c.shouldHideWebControls(), true)
   c.dispose()
+
+  // Shared mode rejects ALL mismatched frame.tab messages (including chrome:released & lifecycle) without touching active reader.
+  const sh = api.createLifecycleTestHarness({ ...config, mode: "shared" })
+  const sc = sh.controller
+  assert.equal(sc.switchTab("guide"), true)
+  assert.equal(sh.connect(), true)
+  assert.equal(sh.send(confirm), true)
+  assert.equal(sc.shouldHideWebControls(), true)
+  const sharedGuideEpoch = sc.getState().epoch
+  for (const mismatched of [
+    { type: "chrome", status: "released", epoch: sharedGuideEpoch, version: 2, seq: 2 },
+    { type: "lifecycle", state: "background", epoch: sharedGuideEpoch, version: 2, seq: 2 },
+    { type: "action", revision: 1, id: "x", epoch: sharedGuideEpoch, version: 2, seq: 2 },
+  ]) {
+    assert.equal(
+      sc.handleIncomingMessage(mismatched, { isMainFrame: true, sourceOrigin: origin, tab: "home" }),
+      false,
+    )
+  }
+  assert.equal(sc.shouldHideWebControls(), true)
+  assert.equal(sc.getState().lifecycle, "active")
+  // Active tab seq 2 must still be accepted because mismatched frames did not touch the active reader.
+  assert.equal(
+    sc.handleIncomingMessage(
+      { type: "action", revision: 1, id: "ok", epoch: sharedGuideEpoch, version: 2, seq: 2 },
+      { isMainFrame: true, sourceOrigin: origin, tab: "guide" },
+    ),
+    true,
+  )
+  sc.dispose()
 })
 
 test("recovery state distinguishes recoverable WebContent process failures from unrecoverable memory states", () => {

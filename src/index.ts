@@ -1796,9 +1796,12 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (frame.tab !== undefined) {
       if (!acceptsTab(frame.tab)) { metrics.rejectedUnknownTab++; return false }
       if (frame.tab !== activeTab) {
+        // Shared mode has a single web view belonging only to activeTab; reject any mismatched frame.
+        if (mode === "shared") return false
         if (!isPlainObject(message)) return false
-        // Hidden tabs cannot cause visible effects or advance sequence watermarks.
-        if (message.type !== "lifecycle" && !(message.type === "chrome" && message.status === "released")) {
+        // Hidden per-tab frames cannot cause visible effects or mutate global lifecycle/viewport;
+        // only slot-local chrome release is permitted without crossing into the active tab.
+        if (!(message.type === "chrome" && message.status === "released")) {
           return false
         }
       }
