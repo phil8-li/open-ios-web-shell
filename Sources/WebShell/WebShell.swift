@@ -63,10 +63,17 @@
     public var chromeTakeoverConfirmed: Bool { runtime.coordinator.chromeTakeoverConfirmed }
 
     /// Keeps a draft in memory across web process restarts. Returns `false` if the
-    /// destination is unknown or the text is over 64 KiB.
+    /// destination is unknown, the shell is torn down, or the text is over 64 KiB (UTF-8).
     @discardableResult
     public func saveDraft(_ text: String, for destinationID: String) -> Bool {
       runtime.coordinator.saveDraft(text, for: destinationID)
+    }
+
+    /// Host-identifiable draft save outcome reporting UTF-8 byte count, failure reason,
+    /// eviction, and whether a previous draft was preserved on failure.
+    @discardableResult
+    public func saveDraftResult(_ text: String, for destinationID: String) -> ShellDraftSaveResult {
+      runtime.coordinator.saveDraftResult(text, for: destinationID)
     }
 
     public func draft(for destinationID: String) -> String? {
@@ -75,6 +82,12 @@
 
     public func clearDraft(for destinationID: String) {
       runtime.coordinator.clearDraft(for: destinationID)
+    }
+
+    /// Reports whether a destination is healthy, in a recoverable WebContent process state,
+    /// or in an unrecoverable memory state (e.g. teardown, unsaved edits lost, or draft limit).
+    public func recoveryState(for destinationID: String) -> ShellRecoveryState {
+      runtime.coordinator.recoveryState(for: destinationID)
     }
 
     public override func didReceiveMemoryWarning() {
@@ -687,13 +700,6 @@
   /// One web view and its WebKit callbacks. It reports what happened; the runtime decides.
   @MainActor
   private final class WebViewHost: NSObject, WKNavigationDelegate, WKUIDelegate {
-    private struct TrackedLoad {
-      let navigation: WKNavigation
-      let transition: ShellTransition
-      /// WebKit has asked for permission to load it, so any other start is newer than this.
-      var hasReachedPage = false
-    }
-
     let web: WKWebView
     weak var page: WebPage?
     private weak var runtime: ShellRuntime?
@@ -703,14 +709,11 @@
 
     private var stagedHandshake: BridgeHandshake?
     private var committedHandshake: BridgeHandshake?
-    /// Load the shell asked for, until WebKit starts it.
-    private var requested: TrackedLoad?
-    /// Load WebKit has started and not committed.
-    private var started: TrackedLoad?
-    private var committedNavigation: WKNavigation?
-    /// Loads the shell stopped or replaced. WebKit can still report that they started.
-    private let retired = NSHashTable<WKNavigation>.weakObjects()
-    private var nextKind = ShellTransitionKind.link
+    private var tracker = ProvisionalNavigationTracker()
+    /// Monotonic identity per live `WKNavigation`, weakly keyed so deallocated navigations
+    /// are reclaimed automatically without `ObjectIdentifier` reuse collisions.
+    private let navigationIDs = NSMapTable<WKNavigation, NSNumber>.weakToStrongObjects()
+    private var nextNavigationID: UInt64 = 0
 
     private var handshakeGeneration = TimeoutGeneration()
     private var ackGeneration = TimeoutGeneration()
@@ -796,13 +799,21 @@
       )
     }
 
+    private func navigationToken(_ navigation: WKNavigation?) -> UInt64? {
+      guard let navigation else { return nil }
+      if let existing = navigationIDs.object(forKey: navigation) {
+        return existing.uint64Value
+      }
+      nextNavigationID += 1
+      navigationIDs.setObject(NSNumber(value: nextNavigationID), forKey: navigation)
+      return nextNavigationID
+    }
+
     /// The document is gone or unusable. The web view itself can still load another.
     func loseDocument() {
       cancelTimers()
       cancelDialog()
-      requested = nil
-      started = nil
-      committedNavigation = nil
+      tracker.resetForLostDocument()
       stagedHandshake = nil
       committedHandshake = nil
       install(nil)
@@ -818,16 +829,13 @@
         navigation = web.reload()
       }
       navigation = navigation ?? web.load(URLRequest(url: transition.url))
-      guard let navigation else { return false }
-      if let requested { retired.add(requested.navigation) }
-      requested = TrackedLoad(navigation: navigation, transition: transition)
+      guard let token = navigationToken(navigation) else { return false }
+      tracker.recordRequested(token: token, transition: transition)
       return true
     }
 
     func stopLoading() {
-      for load in [requested, started].compactMap({ $0 }) { retired.add(load.navigation) }
-      requested = nil
-      started = nil
+      tracker.stopLoading()
       web.stopLoading()
       restoreCommittedHandshake()
     }
@@ -932,19 +940,34 @@
       guard decision.isAllowed else {
         // WebKit reports nothing for a request cancelled before it starts.
         if targetFrame.isMainFrame, action.navigationType == .backForward { settleBack() }
-        if targetFrame.isMainFrame, let requested, requested.transition.url == action.request.url {
-          self.requested = nil
-          runtime.cancel(requested.transition, on: self)
+        if targetFrame.isMainFrame,
+          let cancelled = tracker.cancelMainFrameAction(url: action.request.url)
+        {
+          runtime.cancel(cancelled, on: self)
         }
         return .cancel
       }
       if targetFrame.isMainFrame {
-        if requested?.transition.url == action.request.url { requested?.hasReachedPage = true }
+        let kind: ShellTransitionKind
         switch action.navigationType {
-        case .backForward: nextKind = .back
-        case .reload: nextKind = .reload
-        default: nextKind = .link
+        case .backForward: kind = .back
+        case .reload: kind = .reload
+        default: kind = .link
         }
+        let isSameDocument: Bool
+        if let url = action.request.url {
+          isSameDocument = NavigationPolicy.isSameDocumentNavigation(
+            from: webView.url,
+            to: url,
+            isReload: action.navigationType == .reload,
+            hasActiveSession: runtime.coordinator.session(for: destinationID)?.isActive ?? false,
+            isBackForward: action.navigationType == .backForward
+          )
+        } else {
+          isSameDocument = false
+        }
+        tracker.recordAllowedMainFrameAction(
+          url: action.request.url, kind: kind, isSameDocument: isSameDocument)
       }
       return .allow
     }
@@ -963,11 +986,15 @@
       )
       guard response.isForMainFrame else { return decision.isAllowed ? .allow : .cancel }
       if decision.isAllowed {
-        if let started { runtime.markReady(started.transition) }
+        if let started = tracker.started { runtime.markReady(started.transition) }
         return .allow
       }
       // Keeps the current page and anything typed into it. A tab without one shows Retry.
-      if let started { runtime.cancel(started.transition, on: self) }
+      // Clear and retire the active load once so WebKit's subsequent error-102 callback does
+      // not double-cancel and inflate metrics.rejectedStaleCallbacks.
+      if let cancelled = tracker.cancelStartedForDisallowedResponse() {
+        runtime.cancel(cancelled, on: self)
+      }
       return .cancel
     }
 
@@ -976,31 +1003,24 @@
     func webView(
       _ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!
     ) {
-      let kind = nextKind
-      nextKind = .link
-      guard let runtime, let navigation, !retired.contains(navigation) else { return }
-      if let load = requested {
-        if load.navigation === navigation {
-          requested = nil
-          started = runtime.isCurrent(load.transition) ? load : nil
-          return
-        }
-        // The page started this just before it received the shell's newer request. Ignore it
-        // and keep waiting for that request.
-        guard load.hasReachedPage else { return }
-        requested = nil
-      }
-      started = runtime.beginPageLoad(webView.url, kind: kind, on: self).map {
-        TrackedLoad(navigation: navigation, transition: $0)
+      guard let runtime, let token = navigationToken(navigation) else { return }
+      switch tracker.resolveProvisionalStart(token: token, webViewURL: webView.url) {
+      case .ignore:
+        return
+      case .promoteRequested(let transition):
+        tracker.markStarted(
+          token: token, transition: runtime.isCurrent(transition) ? transition : nil)
+      case .beginPageLoad(let url, let kind):
+        let transition = runtime.beginPageLoad(url, kind: kind, on: self)
+        tracker.markStarted(token: token, transition: transition)
       }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-      if let navigation, navigation === committedNavigation { return }
-      let transition = takeLoad(navigation)
-      committedNavigation = navigation
+      let result = tracker.commit(navigationToken(navigation))
+      if result.isDuplicate { return }
       cancelDialog()
-      runtime?.didCommit(transition, on: self)
+      runtime?.didCommit(result.transition, on: self)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1022,31 +1042,17 @@
       runtime?.contentProcessTerminated(on: self)
     }
 
-    /// Finds the transition behind a WebKit callback by object identity, so a late callback
-    /// for a replaced load cannot act on the current one.
-    private func takeLoad(_ navigation: WKNavigation?) -> ShellTransition? {
-      guard let navigation else { return nil }
-      if let load = started, load.navigation === navigation {
-        started = nil
-        return load.transition
-      }
-      if let load = requested, load.navigation === navigation {
-        requested = nil
-        return load.transition
-      }
-      return nil
-    }
-
     private func loadFailed(_ navigation: WKNavigation?, error: Error) {
       if let navigation, navigation === backNavigation { settleBack() }
       let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
-      if let transition = takeLoad(navigation) {
+      let outcome = tracker.fail(navigationToken(navigation))
+      if let transition = outcome.transition {
         if isIgnorable {
           runtime?.cancel(transition, on: self)
         } else {
           runtime?.fail(transition, on: self)
         }
-      } else if !isIgnorable, let navigation, navigation === committedNavigation {
+      } else if !isIgnorable, outcome.isCommitted {
         runtime?.documentFailed(on: self)
       }
     }

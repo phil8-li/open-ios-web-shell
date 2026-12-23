@@ -1,10 +1,10 @@
 # Open iOS Web Shell handoff
 
-The Swift package (`WebShell`) supports lazy per-tab histories and opt-in shared-WebView mode (`ShellOptions`), canonical origin and optional `allowedOrigins` checks (`WebOrigin` + `ShellConfig`), platform-neutral `NavigationPolicy` (actions, redirects, popups, deep links, same-document/back-forward detection, response and retry policy), `BridgeProtocol`/`BridgeSession` (v1/v2 negotiation, `BridgeFrameInfo` validation, monotonic `seq`, duplicate handshake rejection, opt-in v2 `chrome` takeover confirmation, `lifecycle` payloads), platform-neutral `ShellCoordinator` (provisional-vs-committed transitions, single-step back gestures, recovery with mid-recovery interruption handling, deterministic replay), and `WebShellController` (`UITabBarController` subclass with `openDeepLink(_:)`, `teardown()`, observer/view counts, host-managed draft storage, and memory-warning eviction).
+The Swift package (`WebShell`) supports lazy per-tab histories and opt-in shared-WebView mode (`ShellOptions`), canonical origin and optional `allowedOrigins` checks (`WebOrigin` + `ShellConfig`), platform-neutral `NavigationPolicy` (actions, redirects, popups, deep links, same-document/back-forward detection, response and retry policy), `BridgeProtocol`/`BridgeSession` (v1/v2 negotiation, `BridgeFrameInfo` validation, monotonic `seq`, duplicate handshake rejection, opt-in v2 `chrome` takeover confirmation, `lifecycle` payloads), platform-neutral `ShellCoordinator` (provisional-vs-committed transitions, hidden-tab/background gating for `navigate`/`menu`/`action`/`haptic`/`sheet`, single-step back gestures, recovery with mid-recovery interruption handling, `ShellDraftStore.saveWithResult` / `saveDraftResult` with 65,536 UTF-8 byte cap and empty-destination rejection, `ShellRecoveryState` distinguishing recoverable WebContent process failures from unrecoverable memory states, `ProvisionalNavigationTracker`, deterministic replay), and `WebShellController` (`UITabBarController` subclass with `openDeepLink(_:)`, `teardown()`, observer/view counts, host-managed draft storage, `saveDraftResult(_:for:)`, `recoveryState(for:)`, action-URL fallback when `WKWebView.url` is `nil` at provisional start, single-consumption main-frame response cancellation, and memory-warning eviction).
 
-The TypeScript package (`@phil8-li/open-ios-web-shell`) ships as single-file `dist/index.js` + `dist/index.d.ts` with 25 runtime exports and 41 exported types (preserving all 18 original runtime exports and 27 original types), covering bridge validation, v1/v2 negotiation, capability/sequence enforcement, handshake controller with timeout web fallback, origin/URL parity helpers, bounded warm tab state store, opt-in v2 `chrome` events, `createShellLifecycleController`, `createLifecycleTestHarness`, and `replayShellEvents`.
+The TypeScript package (`@phil8-li/open-ios-web-shell`) ships as single-file `dist/index.js` + `dist/index.d.ts` with 25 runtime exports and 48 exported types (preserving all 18 original runtime exports and 27 original types), covering bridge validation, v1/v2 negotiation, capability/sequence enforcement, handshake controller with timeout web fallback, origin/URL parity helpers, bounded warm tab state store (`setDetailed`, `peek`, `"json-entry"` default and `"utf8-draft"` 65,536 UTF-8 byte parity mode), opt-in v2 `chrome` events, `createShellLifecycleController` (with independent per-tab committed session/epoch/chrome/reader/focus preservation, `saveDraftDetailed`, `getRecoveryState`, `evictCleanInactive`), `createLifecycleTestHarness`, and `replayShellEvents`.
 
-The offline demo (`Example/App/Demo.swift` + `Example/web/`) provides a zero-account, self-contained 5-destination field workspace (`Home`, `Guide`, `Notes`, `Tasks`, `Settings`) with no external network dependencies. It restricts loopback HTTP (`127.0.0.1:8080`) and the demo bridge toggle strictly to `#if DEBUG`; Release falls back to the `https://example.org` placeholder with `allowLoopback: false` and the bridge disabled until replaced with a host-controlled HTTPS origin.
+The offline demo (`Example/App/Demo.swift` + `Example/web/`) provides a zero-account, self-contained 5-destination field workspace (`Home`, `Guide`, `Notes`, `Tasks`, `Settings`) with no external network dependencies and a memory-only 65,536 UTF-8 byte / 5-tab draft store matching the library contract. It restricts loopback HTTP (`127.0.0.1:8080`) and the demo bridge toggle strictly to `#if DEBUG`; Release falls back to the `https://example.org` placeholder with `allowLoopback: false` and the bridge disabled until replaced with a host-controlled HTTPS origin.
 
 ## Start here
 
@@ -14,15 +14,52 @@ A user writes a draft, switches across tabs, cancels a swipe-back gesture, backg
 
 ## Verification record
 
-Merged feature branches (`feat/swift-state-machine`, `feat/ts-bridge-lifecycle`, `feat/example-stress-bench`) into `main` at `e53594800860517f22816ed71de2988795c0948d` (atop baseline `c1b394f512e11e956de3d35b12b994674be2b897` / reference `451118a9457f5c19cbebb26d0a2bc79da07e5929`):
+### Hardening branch (`feat/hardening-20261223`, atop baseline `076b03829c825e73698f958af20572981ae0f4f7`)
 
-- **Linux x86_64 (Node `v24.23.0`, npm `11.21.3`):**
-  - `npm run typecheck && npm test`: **40/40 Node tests passed** (including all 20 unmodified baseline tests). `git diff --exit-code -- dist` clean after rebuild.
-  - Packaging: `npm pack --dry-run` + isolated clean-directory tarball install of `@phil8-li/open-ios-web-shell` (`29.2 kB` `.tgz`, `108.7 kB` unpacked, 25 runtime exports, v1 minimal consumer + v2 chrome takeover + error handling verified). Artifacts: `dist/index.js` 61,229 B (was 29,921 B at `c1b394f`, 22,131 B at `bb5aa80`), `dist/index.d.ts` 21,754 B (was 10,678 B at `c1b394f`, 7,559 B at `bb5aa80`).
-  - Site & AEO: `node site/aeo-gen.mjs --check`, `node site/aeo-audit.mjs`, `node site/check.mjs`, and `node site/stage.mjs` all passed against merged `40`/`65` counts (418,422 / 600,000 B site budget).
+Hardening fixes verified on Linux x86_64 (Node `v24.23.0`, npm `11.21.3`, Google Chrome `159.0.8154.112`):
+
+- **Confirmed defects fixed:**
+  1. **Swift hidden-tab/background `"action"` bypass (`Sources/WebShell/ShellCoordinator.swift`):** gated `"action"` under `canCauseVisibleEffects(destinationID)` alongside `navigate`/`menu`/`haptic`/`sheet`, with regression coverage in `ShellCoordinatorTests` (`testHiddenAndBackgroundActionMessagesAreIgnoredWithoutConsumingSequence` + visibility tests).
+  2. **Draft store UTF-8 byte parity, host-identifiable failure signaling, and recoverable vs. unrecoverable state (`Sources/WebShell/ShellCoordinator.swift`, `Sources/WebShell/WebShell.swift`, `src/index.ts`, `Example/web/shell-demo.js`):**
+     - Preserved strictly memory-only storage (never written to disk) and 100% backwards-compatible `Bool` `saveDraft` / `set` APIs.
+     - Added `byteAccounting: "utf8-draft"` on `createWarmTabStateStore` (default `"json-entry"` unchanged for backwards compatibility) and wired `createShellLifecycleController` + `Example/web/shell-demo.js` to enforce exact 65,536 UTF-8 bytes matching Swift `ShellDraftStore` (verified 3-byte CJK boundary: `21,845` CJK + 1 ASCII = 65,536 bytes passes; `+1` byte = 65,537 and `21,846` CJK = 65,538 fail and preserve previous draft; 6th entry evicts oldest).
+     - Rejected empty destination IDs in Swift `ShellDraftStore`.
+     - Added host-identifiable structured save results (`ShellDraftSaveResult` / `saveWithResult` / `saveDraftResult` in Swift; `WarmTabSaveResult` / `setDetailed` / `saveDraftDetailed` in TS) and `ShellRecoveryState` (`recoveryState(for:)` / `getRecoveryState`) distinguishing recoverable WebContent process failures from unrecoverable memory states (teardown/disposal, unsaved WebContent edits lost on termination, draft capacity rejection/eviction).
+  3. **`WebShell.swift` provisional URL & response double-cancel fixes (`Sources/WebShell/WebShell.swift`, `Sources/WebShell/ShellCoordinator.swift`):** extracted platform-neutral `ProvisionalNavigationTracker` using weakly-keyed monotonic navigation tokens; falls back to the allowed non-same-document main-frame action URL when `WKWebView.url` is `nil` at `didStartProvisionalNavigation`, and consumes/retires `started` once on disallowed main-frame responses so WebKit's subsequent error-102 callback never double-cancels or inflates `metrics.rejectedStaleCallbacks`.
+  4. **TypeScript `"per-tab"` mode session isolation (`src/index.ts`):** `createShellLifecycleController` now maintains per-destination committed slots in `"per-tab"` mode, preserving each warm tab's epoch, handshake, protocol version, `chrome` confirmation, sequence watermark, focus, selection, and back stack across switches (matching Swift `ShellCoordinator.mode == .perTab`).
+- **Linux x86_64 checks (PASS):**
+  - `npm run typecheck && npm test`: **44/44 Node tests passed** (0 failed). `git status --porcelain -- dist` clean after rebuild (`dist/index.js` 75,372 B, `dist/index.d.ts` 23,461 B; exact 25 runtime exports preserved; zero script/cookie/token/body patterns).
+  - Standalone stress (`node --expose-gc stress.mjs`, seed `20261222`):
+    - `shared`: 1,000 switches + 100 background round-trips (`38.3 ms` wall, virtual page `7,453 ms`, native `2,548 ms`, 0 dup commits / 0 stale accepts / 0 lost drafts).
+    - `per-tab`: 1,000 switches + 100 background round-trips + 25 warm epoch-preserved switches (`24.7 ms` wall, virtual page `7,610 ms`, native `2,466 ms`, 0 dup commits / 0 stale accepts / 0 lost drafts).
+    - Deterministic replays: 1,000 replays (42,750 events, `76.3 ms` wall, 0 dup commits / 0 stale accepts).
+    - Recoveries: 200 recoveries (100 per strategy, 150 interrupted, `8.0 ms` wall, 0 dup commits / 0 stale accepts / 0 lost drafts).
+    - Separate 5-batch memory accounting (3 warmup + 5 measured batches, `--expose-gc`):
+      - `shared`: RSS `80,344 → 80,344 KiB` (**0.00%** growth), `heapUsed` `5,554 → 5,476 KiB` (**-1.41%**), peak RSS `80,344 KiB`, peak heap `5,554 KiB`, post-teardown `views=0, observers=0`.
+      - `per-tab`: RSS `80,856 → 80,856 KiB` (**0.00%** growth), `heapUsed` `5,447 → 5,515 KiB` (**+1.25%**), peak RSS `80,856 KiB`, peak heap `5,515 KiB`, post-teardown `views=0, observers=0`.
+  - Paired Node challenge benchmark (`warmup=2, rounds=5`, 1,000 switches + 100 recoveries + 100 bg round-trips/round, `--expose-gc`, `n=5,000` switches / `n=500` recoveries per strategy):
+    - `per-tab` hot switch: `p50 0.0103 → 0.0017 ms` (6.1×), `p95 0.0260 → 0.0026 ms` (10.0×), `p99 0.1890 → 0.0051 ms`, warm epochs preserved `0/1000 → 1000/1000` per round.
+    - `shared` switch: `p50 0.0143 → 0.0101 ms`, `p95 0.0353 → 0.0195 ms`, `p99 0.2231 → 0.0415 ms`.
+    - Recovery (`n=500`): `shared p95 0.1591 → 0.0501 ms`, `per-tab p95 0.1112 → 0.0436 ms`.
+  - Real headless Chrome (`Chrome/159.0.8154.112` via CDP serving `Example/web/`, `warmup=2, rounds=20`, `n=100` per metric — Linux Chrome, not iOS WKWebView):
+    - Shared hot-switch to interactive (`n=100`): `p50 14.1 ms`, `p95 15.7 ms`, `p99 18.4 ms`, `max 18.8 ms` (baseline `076b038`: `p50 14.0 ms`, `p95 15.4 ms`, `p99 16.4 ms`).
+    - Per-tab multi-target hot-switch (`n=100`, 5 tabs preserving per-tab epochs): `p50 16.9 ms`, `p95 55.3 ms`, `p99 120.2 ms`, `max 196.8 ms` (baseline `076b038`: `p50 16.7 ms`, `p95 53.2 ms`, `p99 127.3 ms`).
+    - Local page recovery (`n=100`): `p50 25.8 ms`, `p95 40.5 ms`, `p99 52.3 ms`, `max 61.1 ms` (baseline `076b038`: `p50 25.5 ms`, `p95 35.4 ms`, `p99 54.4 ms`).
+    - CJK 65,536 UTF-8 byte boundary verified in live DOM (`65,536 / 65,536` saved; `65,538` rejected preserving previous draft), bridge-less fallback verified, 0 page exceptions.
+  - Paired `bench.mjs` vs `076b038` (`warmup=4, samples=11`): `originChecks` 16.100 → 15.285 ms (1.05×), `dispatch` 4.410 → 4.378 ms (1.01×), `coalesce` 4.952 → 4.988 ms (0.99×), `warmStoreSet` 5.813 → 6.007 ms (0.97×; p95 7.446 → 6.837 ms), `coalesceViewport` 6.690 → 6.708 ms (1.00×), `deepLinkResolve` 89.651 → 94.844 ms (0.95×), `lifecycleTrans` 8.722 ms med / 11.775 ms p95.
+  - Site & AEO: `node site/aeo-gen.mjs --check`, `node site/aeo-audit.mjs`, `node site/check.mjs` all passed against updated `44`/`69` counts.
+  - Clean-directory tarball install: verified isolated consumer import of `@phil8-li/open-ios-web-shell` covering v1 minimal bridge, v2 `chrome` takeover, per-tab session preservation, CJK 65,536 UTF-8 byte boundary, and `getRecoveryState`.
+- **macOS / Swift 6 / Xcode iOS Simulator (`PENDING — Machine B required`):**
+  - Swift/Xcode toolchains are absent on Linux. Run on macOS 15 + Swift 6 + Xcode 16+ + XcodeGen:
+    1. `swift --version && swift test` (expect **69/69 XCTest methods** pass with 0 warnings)
+    2. `cd Example && xcodegen generate && xcodebuild -project Demo.xcodeproj -scheme Demo -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build` (expect `BUILD SUCCEEDED`, 0 Swift 6 warnings)
+    3. Manual Simulator walkthrough: `python3 -m http.server 8080 --bind 127.0.0.1 --directory Example/web` + run `Demo` in Debug on iPhone Simulator (verify per-tab & shared modes, CJK 65,536 UTF-8 byte boundary, hidden-tab gating, blocked `https://foreign.example`, Retry after server stop/restart).
+
+### Previous merged `main` baseline (`e535948` / `076b038`)
+
 - **GitHub Actions `macos-15` (Xcode 16.4, iPhoneSimulator 18.5 SDK, Swift 6.0, run `51093780703` on `e535948`):**
-  - `swift test`: **65/65 XCTest methods passed** in `1.810 s` with 0 failures and 0 Swift compiler warnings (`ShellCoordinatorTests` 30, `StructuredBridgeTests` 13, `PolicyTests` 11, `ProtocolCompatibilityTests` 7, `WebOriginTests` 4).
-  - `cd Example && xcodegen generate && xcodebuild -project Demo.xcodeproj -scheme Demo -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`: **BUILD SUCCEEDED** (arm64 + x86_64, `-swift-version 6`, 0 Swift compiler warnings).
+  - `swift test`: **65/65 XCTest methods passed** in `1.810 s` with 0 failures and 0 Swift compiler warnings.
+  - `xcodebuild` (`Demo` scheme, iOS Simulator): **BUILD SUCCEEDED** (arm64 + x86_64, `-swift-version 6`, 0 Swift compiler warnings).
 
 ### Standalone stress suite (`stress.mjs`, seed `20261222`, merged `main` `e535948`)
 

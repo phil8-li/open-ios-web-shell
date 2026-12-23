@@ -236,13 +236,27 @@ export type WarmTabState = {
     scrollY?: number;
 };
 export type WarmTabSnapshot = [string, WarmTabState][];
+export type WarmTabByteAccounting = "json-entry" | "utf8-draft";
+export type WarmTabStoreOptions = {
+    maxTabs?: number;
+    maxEntryBytes?: number;
+    byteAccounting?: WarmTabByteAccounting;
+};
+export type WarmTabSaveFailureReason = "invalid-tab" | "invalid-state" | "oversize" | "unknown-destination" | "disposed";
+export type WarmTabSaveResult = {
+    ok: boolean;
+    reason: WarmTabSaveFailureReason | null;
+    bytes: number;
+    maxEntryBytes: number;
+    evictedKey: string | null;
+    preservedPrevious: boolean;
+};
 /** In-memory only. The app chooses whether and where to persist a snapshot. */
-export declare function createWarmTabStateStore({ maxTabs, maxEntryBytes }?: {
-    maxTabs?: number | undefined;
-    maxEntryBytes?: number | undefined;
-}): {
+export declare function createWarmTabStateStore({ maxTabs, maxEntryBytes, byteAccounting, }?: WarmTabStoreOptions): {
     set: (tab: string, state: WarmTabState) => boolean;
+    setDetailed: (tab: string, state: WarmTabState) => WarmTabSaveResult;
     get(tab: string): WarmTabState | undefined;
+    peek(tab: string): WarmTabState | undefined;
     readonly size: number;
     delete: (tab: string) => boolean;
     clear: () => void;
@@ -298,9 +312,20 @@ export type ShellConfig = ShellOriginOptions & {
 export type ShellFrameInfo = {
     isMainFrame: boolean;
     sourceOrigin: string;
+    tab?: string;
 };
 export type ShellViewport = Omit<ViewportEvent, "type" | "seq">;
 export type ShellLifecycle = "active" | "inactive" | "background";
+export type ShellMemoryState = "healthy" | "recoverable-process" | "unrecoverable-memory";
+export type ShellMemoryReason = "active" | "process-terminated" | "load-failed" | "clean-view-evicted" | "unsaved-webcontent-lost" | "draft-capacity-rejected" | "draft-capacity-evicted" | "shell-disposed" | "unknown-destination";
+export type ShellRecoveryState = {
+    tab: string;
+    memoryState: ShellMemoryState;
+    reason: ShellMemoryReason;
+    canRecoverUrl: boolean;
+    recoveryUrl: string | null;
+    hasInMemoryDraft: boolean;
+};
 export type ShellTransition = {
     transitionId: number;
     epoch: string;
@@ -390,7 +415,11 @@ export declare function createShellLifecycleController(config: ShellConfig): {
     openSheet: (id: string, detents: readonly SheetDetent[]) => boolean;
     dismissSheet: () => boolean;
     saveDraft: (tab: string, draft: string, meta?: Omit<WarmTabState, "draft">) => boolean;
+    saveDraftDetailed: (tab: string, draft: string, meta?: Omit<WarmTabState, "draft">) => WarmTabSaveResult;
     getDraft: (tab: string) => WarmTabState | undefined;
+    clearDraft: (tab: string) => void;
+    getRecoveryState: (tab?: string) => ShellRecoveryState;
+    evictCleanInactive: (keeping?: number) => string[];
     dispose: () => void;
 };
 export type ShellLifecycleController = ReturnType<typeof createShellLifecycleController>;
@@ -451,7 +480,11 @@ export declare function createLifecycleTestHarness(options: LifecycleTestOptions
         openSheet: (id: string, detents: readonly SheetDetent[]) => boolean;
         dismissSheet: () => boolean;
         saveDraft: (tab: string, draft: string, meta?: Omit<WarmTabState, "draft">) => boolean;
+        saveDraftDetailed: (tab: string, draft: string, meta?: Omit<WarmTabState, "draft">) => WarmTabSaveResult;
         getDraft: (tab: string) => WarmTabState | undefined;
+        clearDraft: (tab: string) => void;
+        getRecoveryState: (tab?: string) => ShellRecoveryState;
+        evictCleanInactive: (keeping?: number) => string[];
         dispose: () => void;
     };
     clock: {

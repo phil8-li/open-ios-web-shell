@@ -115,6 +115,85 @@ public struct ShellViewport: Equatable, Sendable {
   public var effectiveBottomInset: Double { max(safeArea.bottom, keyboard) }
 }
 
+public enum ShellDraftSaveFailure: String, Equatable, Sendable {
+  case emptyDestination
+  case unknownDestination
+  case tornDown
+  case oversize
+}
+
+public struct ShellDraftSaveResult: Equatable, Sendable {
+  public let saved: Bool
+  public let failure: ShellDraftSaveFailure?
+  public let byteCount: Int
+  public let maxEntryBytes: Int
+  public let evictedDestinationID: String?
+  public let preservedPreviousDraft: Bool
+
+  public init(
+    saved: Bool,
+    failure: ShellDraftSaveFailure? = nil,
+    byteCount: Int,
+    maxEntryBytes: Int,
+    evictedDestinationID: String? = nil,
+    preservedPreviousDraft: Bool = false
+  ) {
+    self.saved = saved
+    self.failure = failure
+    self.byteCount = byteCount
+    self.maxEntryBytes = maxEntryBytes
+    self.evictedDestinationID = evictedDestinationID
+    self.preservedPreviousDraft = preservedPreviousDraft
+  }
+}
+
+/// Distinguishes recoverable WebContent process failures (where the host still owns a
+/// permitted recovery URL and optional in-memory draft) from unrecoverable memory states
+/// (shell teardown/app eviction, unsaved page-only edits lost on termination, or draft
+/// capacity rejection/eviction).
+public enum ShellMemoryState: String, Equatable, Sendable {
+  case healthy
+  case recoverableProcess
+  case unrecoverableMemory
+}
+
+public enum ShellMemoryReason: String, Equatable, Sendable {
+  case active
+  case processTerminated
+  case loadFailed
+  case cleanViewEvicted
+  case unsavedWebContentLost
+  case draftCapacityRejected
+  case draftCapacityEvicted
+  case shellTornDown
+  case unknownDestination
+}
+
+public struct ShellRecoveryState: Equatable, Sendable {
+  public let destinationID: String
+  public let memoryState: ShellMemoryState
+  public let reason: ShellMemoryReason
+  public let canRecoverURL: Bool
+  public let recoveryURL: URL?
+  public let hasInMemoryDraft: Bool
+
+  public init(
+    destinationID: String,
+    memoryState: ShellMemoryState,
+    reason: ShellMemoryReason,
+    canRecoverURL: Bool,
+    recoveryURL: URL?,
+    hasInMemoryDraft: Bool
+  ) {
+    self.destinationID = destinationID
+    self.memoryState = memoryState
+    self.reason = reason
+    self.canRecoverURL = canRecoverURL
+    self.recoveryURL = recoveryURL
+    self.hasInMemoryDraft = hasInMemoryDraft
+  }
+}
+
 /// Small in-memory store for drafts the host wants to survive a web process restart.
 /// It holds opaque text and is never written to disk or sent over the bridge.
 public struct ShellDraftStore: Equatable, Sendable {
@@ -129,17 +208,62 @@ public struct ShellDraftStore: Equatable, Sendable {
 
   public var count: Int { entries.count }
 
-  /// Returns `false` and keeps the previous draft when `text` is too large.
+  /// Returns `false` and keeps the previous draft when `id` is empty or `text` is too large.
   public mutating func save(_ text: String, for id: String) -> Bool {
-    guard text.utf8.count <= maxEntryBytes else { return false }
+    saveWithResult(text, for: id).saved
+  }
+
+  /// Host-identifiable save outcome reporting UTF-8 byte count, failure reason, eviction,
+  /// and whether an existing draft for `id` was preserved on failure.
+  public mutating func saveWithResult(_ text: String, for id: String) -> ShellDraftSaveResult {
+    let byteCount = text.utf8.count
+    guard !id.isEmpty else {
+      return ShellDraftSaveResult(
+        saved: false,
+        failure: .emptyDestination,
+        byteCount: byteCount,
+        maxEntryBytes: maxEntryBytes,
+        evictedDestinationID: nil,
+        preservedPreviousDraft: false
+      )
+    }
+    guard byteCount <= maxEntryBytes else {
+      return ShellDraftSaveResult(
+        saved: false,
+        failure: .oversize,
+        byteCount: byteCount,
+        maxEntryBytes: maxEntryBytes,
+        evictedDestinationID: nil,
+        preservedPreviousDraft: draft(for: id) != nil
+      )
+    }
     remove(id)
     entries.append((id: id, text: text))
-    if entries.count > maxTabs { entries.removeFirst(entries.count - maxTabs) }
-    return true
+    var evicted: String?
+    if entries.count > maxTabs {
+      evicted = entries.first?.id
+      entries.removeFirst(entries.count - maxTabs)
+    }
+    return ShellDraftSaveResult(
+      saved: true,
+      failure: nil,
+      byteCount: byteCount,
+      maxEntryBytes: maxEntryBytes,
+      evictedDestinationID: evicted,
+      preservedPreviousDraft: false
+    )
   }
 
   public func draft(for id: String) -> String? {
     entries.last { $0.id == id }?.text
+  }
+
+  /// Reads the draft and refreshes its recency for LRU eviction parity.
+  public mutating func draftAndTouch(for id: String) -> String? {
+    guard let index = entries.lastIndex(where: { $0.id == id }) else { return nil }
+    let entry = entries.remove(at: index)
+    entries.append(entry)
+    return entry.text
   }
 
   public mutating func remove(_ id: String) {
@@ -201,6 +325,8 @@ public struct ShellCoordinator: Equatable, Sendable {
     var historyDepth = 0
     var viewport: ShellViewport?
     var insetBottom: Double?
+    var lastLossReason: ShellMemoryReason?
+    var lostUnsavedDraft = false
 
     mutating func resetDocumentState() {
       viewport = nil
@@ -226,6 +352,7 @@ public struct ShellCoordinator: Equatable, Sendable {
   private var slots: [String: Slot] = [:]
   private var lastCommittedURLs: [String: URL] = [:]
   private var failedURLs: [String: URL] = [:]
+  private var draftCapacityIssues: [String: ShellMemoryReason] = [:]
   private var lastUsed: [String: UInt64] = [:]
   private var useCounter: UInt64 = 0
   private var lastTransitionID: UInt64 = 0
@@ -301,6 +428,82 @@ public struct ShellCoordinator: Equatable, Sendable {
   /// The page may hide its own navigation controls only while this is `true`.
   public var chromeTakeoverConfirmed: Bool {
     session(for: activeDestinationID)?.chromeTakeoverConfirmed ?? false
+  }
+
+  /// Distinguishes recoverable WebContent process/eviction states from unrecoverable
+  /// memory loss (teardown, unsaved WebContent-only edits, or draft capacity limits).
+  public func recoveryState(for destinationID: String) -> ShellRecoveryState {
+    if isTornDown {
+      return ShellRecoveryState(
+        destinationID: destinationID,
+        memoryState: .unrecoverableMemory,
+        reason: .shellTornDown,
+        canRecoverURL: false,
+        recoveryURL: nil,
+        hasInMemoryDraft: false
+      )
+    }
+    guard config.acceptsDestination(destinationID), let slot = slots[slotKey(for: destinationID)]
+    else {
+      return ShellRecoveryState(
+        destinationID: destinationID,
+        memoryState: .unrecoverableMemory,
+        reason: .unknownDestination,
+        canRecoverURL: false,
+        recoveryURL: nil,
+        hasInMemoryDraft: false
+      )
+    }
+    let hasDraft = drafts.draft(for: destinationID) != nil
+    let targetURL = recoveryURL(for: destinationID)
+    if slot.needsRecovery {
+      if slot.lostUnsavedDraft && !hasDraft {
+        return ShellRecoveryState(
+          destinationID: destinationID,
+          memoryState: .unrecoverableMemory,
+          reason: .unsavedWebContentLost,
+          canRecoverURL: targetURL != nil,
+          recoveryURL: targetURL,
+          hasInMemoryDraft: false
+        )
+      }
+      return ShellRecoveryState(
+        destinationID: destinationID,
+        memoryState: .recoverableProcess,
+        reason: slot.lastLossReason ?? .processTerminated,
+        canRecoverURL: targetURL != nil,
+        recoveryURL: targetURL,
+        hasInMemoryDraft: hasDraft
+      )
+    }
+    if !slot.hasDocument, slot.lastLossReason == .cleanViewEvicted {
+      return ShellRecoveryState(
+        destinationID: destinationID,
+        memoryState: .recoverableProcess,
+        reason: .cleanViewEvicted,
+        canRecoverURL: targetURL != nil,
+        recoveryURL: targetURL,
+        hasInMemoryDraft: hasDraft
+      )
+    }
+    if let issue = draftCapacityIssues[destinationID] {
+      return ShellRecoveryState(
+        destinationID: destinationID,
+        memoryState: .unrecoverableMemory,
+        reason: issue,
+        canRecoverURL: targetURL != nil,
+        recoveryURL: targetURL,
+        hasInMemoryDraft: hasDraft
+      )
+    }
+    return ShellRecoveryState(
+      destinationID: destinationID,
+      memoryState: .healthy,
+      reason: .active,
+      canRecoverURL: false,
+      recoveryURL: targetURL,
+      hasInMemoryDraft: hasDraft
+    )
   }
 
   /// Where Retry goes: the URL that failed, then the last one that worked, then the start.
@@ -411,7 +614,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     guard config.permits(finalURL) else {
       // The old document is gone and the new one is not trusted, so nothing may use the bridge.
       slots[key]?.provisional = nil
-      loseDocument(key)
+      loseDocument(key, reason: .loadFailed)
       return .untrusted
     }
 
@@ -425,6 +628,8 @@ public struct ShellCoordinator: Equatable, Sendable {
     slot.committedTransitionID = transition.id
     slot.hasDocument = true
     slot.needsRecovery = false
+    slot.lastLossReason = nil
+    slot.lostUnsavedDraft = false
     slot.resetDocumentState()
 
     var shown = transition.destinationID
@@ -446,7 +651,10 @@ public struct ShellCoordinator: Equatable, Sendable {
     failedURLs[transition.destinationID] = nil
     metrics.committedTransitions += 1
     metrics.nativeTransitionNanoseconds += clockNanoseconds - readyAt
-    if transition.kind == .recovery, drafts.draft(for: shown) != nil { metrics.restoredDrafts += 1 }
+    if transition.kind == .recovery {
+      draftCapacityIssues[shown] = nil
+      if drafts.draft(for: shown) != nil { metrics.restoredDrafts += 1 }
+    }
     return .applied
   }
 
@@ -471,14 +679,14 @@ public struct ShellCoordinator: Equatable, Sendable {
     }
     failedURLs[transition.destinationID] = transition.url
     slots[key]?.provisional = nil
-    loseDocument(key)
+    loseDocument(key, reason: .loadFailed)
     return .applied
   }
 
   /// The committed document broke after it committed, or an untracked one replaced it.
   /// Any unfinished load continues.
   public mutating func invalidateDocument(for destinationID: String) {
-    loseDocument(slotKey(for: destinationID))
+    loseDocument(slotKey(for: destinationID), reason: .loadFailed)
   }
 
   private func provisionalKey(_ transitionID: UInt64, epoch: String) -> String? {
@@ -495,12 +703,16 @@ public struct ShellCoordinator: Equatable, Sendable {
     metrics.cancelledTransitions += 1
   }
 
-  private mutating func loseDocument(_ key: String) {
+  private mutating func loseDocument(
+    _ key: String, reason: ShellMemoryReason, lostUnsavedDraft: Bool = false
+  ) {
     guard var slot = slots[key] else { return }
     slot.session.invalidate()
     slot.hasDocument = false
     slot.documentDestinationID = nil
     slot.needsRecovery = true
+    slot.lastLossReason = reason
+    slot.lostUnsavedDraft = lostUnsavedDraft
     slot.resetDocumentState()
     slots[key] = slot
     if key == slotKey(for: activeDestinationID) { clearBack() }
@@ -705,7 +917,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     // Without a document the session has no epoch, so it rejects and counts the message itself.
     if frame.isTrusted(by: config), slot.hasDocument, !canCauseVisibleEffects(destinationID),
       let type = body["type"] as? String,
-      ["navigate", "menu", "haptic", "sheet"].contains(type)
+      ["navigate", "menu", "action", "haptic", "sheet"].contains(type)
     {
       metrics.ignoredInactiveMessages += 1
       return .ignored
@@ -805,12 +1017,13 @@ public struct ShellCoordinator: Equatable, Sendable {
   public mutating func handleWebContentProcessTerminated(for destinationID: String) {
     guard !isTornDown, config.acceptsDestination(destinationID) else { return }
     let key = slotKey(for: destinationID)
+    let hadUnsavedDraft = (slots[key]?.mayHoldDraft == true) && drafts.draft(for: destinationID) == nil
     if let interrupted = slots[key]?.provisional?.transition {
       // Retry should still reach the page the user was going to.
       if interrupted.kind != .recovery { failedURLs[interrupted.destinationID] = interrupted.url }
       discardProvisional(key)
     }
-    loseDocument(key)
+    loseDocument(key, reason: .processTerminated, lostUnsavedDraft: hadUnsavedDraft)
   }
 
   /// Begins reloading the active tab after a failure. Interrupting it leaves the tab
@@ -831,13 +1044,64 @@ public struct ShellCoordinator: Equatable, Sendable {
     if isEditing { slots[key]?.mayHoldDraft = true }
   }
 
-  /// Returns `false` for an unknown destination or a draft over the size limit.
+  /// Returns `false` for an unknown destination, torn-down shell, or draft over the size limit.
   public mutating func saveDraft(_ text: String, for destinationID: String) -> Bool {
-    guard !isTornDown, config.acceptsDestination(destinationID) else { return false }
-    return drafts.save(text, for: destinationID)
+    saveDraftResult(text, for: destinationID).saved
   }
 
-  public mutating func clearDraft(for destinationID: String) { drafts.remove(destinationID) }
+  /// Host-identifiable draft save result distinguishing success, eviction, oversize rejection
+  /// (preserving any previous draft), unknown/empty destination, and torn-down state.
+  public mutating func saveDraftResult(
+    _ text: String, for destinationID: String
+  ) -> ShellDraftSaveResult {
+    let byteCount = text.utf8.count
+    if isTornDown {
+      return ShellDraftSaveResult(
+        saved: false,
+        failure: .tornDown,
+        byteCount: byteCount,
+        maxEntryBytes: drafts.maxEntryBytes,
+        evictedDestinationID: nil,
+        preservedPreviousDraft: false
+      )
+    }
+    if destinationID.isEmpty {
+      return ShellDraftSaveResult(
+        saved: false,
+        failure: .emptyDestination,
+        byteCount: byteCount,
+        maxEntryBytes: drafts.maxEntryBytes,
+        evictedDestinationID: nil,
+        preservedPreviousDraft: false
+      )
+    }
+    guard config.acceptsDestination(destinationID) else {
+      return ShellDraftSaveResult(
+        saved: false,
+        failure: .unknownDestination,
+        byteCount: byteCount,
+        maxEntryBytes: drafts.maxEntryBytes,
+        evictedDestinationID: nil,
+        preservedPreviousDraft: false
+      )
+    }
+    let result = drafts.saveWithResult(text, for: destinationID)
+    if result.saved {
+      draftCapacityIssues[destinationID] = nil
+      if let evicted = result.evictedDestinationID {
+        draftCapacityIssues[evicted] = .draftCapacityEvicted
+      }
+    } else if result.failure == .oversize {
+      draftCapacityIssues[destinationID] = .draftCapacityRejected
+    }
+    return result
+  }
+
+  public mutating func clearDraft(for destinationID: String) {
+    guard !isTornDown else { return }
+    drafts.remove(destinationID)
+    draftCapacityIssues[destinationID] = nil
+  }
 
   /// Frees hidden per-tab web views, least recently used first, until `limit` remain.
   /// Tabs that are loading or may hold a draft are kept even if that exceeds the limit.
@@ -858,6 +1122,8 @@ public struct ShellCoordinator: Equatable, Sendable {
       slot.documentDestinationID = nil
       slot.isLive = false
       slot.historyDepth = 0
+      slot.lastLossReason = .cleanViewEvicted
+      slot.lostUnsavedDraft = false
       slot.resetDocumentState()
       slots[id] = slot
       evicted.append(id)
@@ -871,15 +1137,145 @@ public struct ShellCoordinator: Equatable, Sendable {
     guard !isTornDown else { return }
     for key in slots.keys {
       discardProvisional(key)
-      loseDocument(key)
+      loseDocument(key, reason: .shellTornDown)
       slots[key]?.isLive = false
     }
     clearBack()
     drafts.removeAll()
+    draftCapacityIssues.removeAll()
     lastCommittedURLs.removeAll()
     failedURLs.removeAll()
     activeObserverCount = 0
     isTornDown = true
+  }
+}
+
+/// Platform-neutral navigation ownership tracker used by `WebViewHost`.
+/// Tracks allowed main-frame action URLs (for when `WKWebView.url` is `nil` at provisional
+/// start) and consumes cancelled main-frame responses once so WebKit's subsequent error-102
+/// `didFailProvisionalNavigation` does not double-cancel or inflate `rejectedStaleCallbacks`.
+struct ProvisionalNavigationTracker: Equatable, Sendable {
+  struct Tracked: Equatable, Sendable {
+    let token: UInt64
+    let transition: ShellTransition
+    var hasReachedPage = false
+  }
+
+  enum StartResolution: Equatable, Sendable {
+    case ignore
+    case promoteRequested(ShellTransition)
+    case beginPageLoad(url: URL?, kind: ShellTransitionKind)
+  }
+
+  private(set) var requested: Tracked?
+  private(set) var started: Tracked?
+  private(set) var committedToken: UInt64?
+  private var retired: [UInt64] = []
+  private(set) var nextKind: ShellTransitionKind = .link
+  private(set) var nextActionURL: URL?
+
+  private mutating func retire(_ token: UInt64) {
+    guard !retired.contains(token) else { return }
+    retired.append(token)
+    if retired.count > 64 { retired.removeFirst(retired.count - 64) }
+  }
+
+  mutating func recordRequested(token: UInt64, transition: ShellTransition) {
+    if let requested { retire(requested.token) }
+    requested = Tracked(token: token, transition: transition)
+  }
+
+  mutating func recordAllowedMainFrameAction(
+    url: URL?, kind: ShellTransitionKind, isSameDocument: Bool
+  ) {
+    if let url, requested?.transition.url == url {
+      requested?.hasReachedPage = true
+    }
+    guard !isSameDocument else { return }
+    nextKind = kind
+    nextActionURL = url
+  }
+
+  mutating func cancelMainFrameAction(url: URL?) -> ShellTransition? {
+    nextActionURL = nil
+    guard let requested, requested.transition.url == url else { return nil }
+    self.requested = nil
+    retire(requested.token)
+    return requested.transition
+  }
+
+  mutating func resolveProvisionalStart(token: UInt64, webViewURL: URL?) -> StartResolution {
+    guard !retired.contains(token) else { return .ignore }
+    let kind = nextKind
+    let actionURL = nextActionURL
+    nextKind = .link
+    nextActionURL = nil
+    if let load = requested {
+      if load.token == token {
+        requested = nil
+        return .promoteRequested(load.transition)
+      }
+      guard load.hasReachedPage else { return .ignore }
+      requested = nil
+    }
+    return .beginPageLoad(url: actionURL ?? webViewURL, kind: kind)
+  }
+
+  mutating func markStarted(token: UInt64, transition: ShellTransition?) {
+    started = transition.map { Tracked(token: token, transition: $0) }
+  }
+
+  mutating func cancelStartedForDisallowedResponse() -> ShellTransition? {
+    nextActionURL = nil
+    guard let load = started else { return nil }
+    started = nil
+    retire(load.token)
+    return load.transition
+  }
+
+  mutating func takeLoad(_ token: UInt64?) -> ShellTransition? {
+    guard let token else { return nil }
+    if let load = started, load.token == token {
+      started = nil
+      return load.transition
+    }
+    if let load = requested, load.token == token {
+      requested = nil
+      return load.transition
+    }
+    return nil
+  }
+
+  mutating func commit(_ token: UInt64?) -> (isDuplicate: Bool, transition: ShellTransition?) {
+    if let token, token == committedToken { return (true, nil) }
+    nextActionURL = nil
+    let transition = takeLoad(token)
+    committedToken = token
+    return (false, transition)
+  }
+
+  mutating func fail(_ token: UInt64?) -> (transition: ShellTransition?, isCommitted: Bool) {
+    let transition = takeLoad(token)
+    let isCommitted = token != nil && token == committedToken
+    if transition != nil || isCommitted { nextActionURL = nil }
+    return (transition, isCommitted)
+  }
+
+  mutating func stopLoading() {
+    if let requested { retire(requested.token) }
+    if let started { retire(started.token) }
+    requested = nil
+    started = nil
+    nextActionURL = nil
+  }
+
+  mutating func resetForLostDocument() {
+    requested = nil
+    started = nil
+    committedToken = nil
+    retired.removeAll()
+    nextKind = .link
+    nextActionURL = nil
   }
 }
 

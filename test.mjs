@@ -1289,7 +1289,7 @@ test("five destinations × 100 switches preserve uncommitted drafts across rotat
       assert.equal(c.saveDraft(id, `${id}-${round}`, { scrollY: round }), true)
     }
     assert.equal(c.getActiveViewCount(), mode === "shared" ? 1 : 5)
-    assert.equal(c.getHistory().length, 64)
+    assert.equal(c.getHistory().length, mode === "shared" ? 64 : 4)
     assert.ok(changes >= 499)
     c.routeDeepLink(origin + "/settings/edit")
     h.focus("editor", 1, 3)
@@ -1405,4 +1405,214 @@ test("the distribution exposes only the explicit bridge API, never script or cre
   assert.doesNotMatch(js, /\beval\b|\bFunction\s*\(|\b(?:script|cookie|authorization|token|body)\b|executeScript|evaluateJavaScript|rawBody|accessToken|authToken|setCookie/i)
   assert.equal(Object.keys(EVENT_CAPABILITY).length, 7)
   assert.deepEqual(SUPPORTED_PROTOCOL_VERSIONS, [1, 2])
+})
+
+test("draft store parity: 65,536 UTF-8 byte boundary (ASCII & 3-byte CJK), 6th-entry eviction, oversize preservation, and host-identifiable failure results", () => {
+  // Raw UTF-8 draft byte accounting matches Swift ShellDraftStore (65,536 UTF-8 bytes, 5-entry cap).
+  const store = createWarmTabStateStore({ maxTabs: 5, maxEntryBytes: 65536, byteAccounting: "utf8-draft" })
+  const asciiExact = "a".repeat(65536)
+  const cjkExact = "汉".repeat(21845) + "a" // 21,845 * 3 + 1 = 65,536 UTF-8 bytes
+  const cjkOver1 = "汉".repeat(21845) + "ab" // 65,537 UTF-8 bytes
+  const cjkOver2 = "汉".repeat(21846) // 65,538 UTF-8 bytes
+  const emojiExact = "🧭".repeat(16384) // 16,384 * 4 = 65,536 UTF-8 bytes
+  const emojiOver = "🧭".repeat(16385) // 65,540 UTF-8 bytes
+
+  assert.deepEqual(store.setDetailed("home", { draft: asciiExact }), {
+    ok: true, reason: null, bytes: 65536, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: false,
+  })
+  assert.deepEqual(store.setDetailed("home", { draft: cjkExact }), {
+    ok: true, reason: null, bytes: 65536, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: false,
+  })
+  assert.deepEqual(store.setDetailed("home", { draft: cjkOver1 }), {
+    ok: false, reason: "oversize", bytes: 65537, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: true,
+  })
+  assert.equal(store.peek("home")?.draft, cjkExact)
+  assert.deepEqual(store.setDetailed("home", { draft: cjkOver2 }), {
+    ok: false, reason: "oversize", bytes: 65538, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: true,
+  })
+  assert.equal(store.peek("home")?.draft, cjkExact)
+  assert.equal(store.set("guide", { draft: emojiExact }), true)
+  assert.deepEqual(store.setDetailed("guide", { draft: emojiOver }), {
+    ok: false, reason: "oversize", bytes: 65540, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: true,
+  })
+  assert.equal(store.peek("guide")?.draft, emojiExact)
+  assert.deepEqual(store.setDetailed("", { draft: "x" }), {
+    ok: false, reason: "invalid-tab", bytes: 1, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: false,
+  })
+
+  // 6th-entry eviction reports the evicted key cleanly.
+  store.clear()
+  for (const id of ["t1", "t2", "t3", "t4", "t5"]) {
+    assert.equal(store.setDetailed(id, { draft: `draft-${id}` }).evictedKey, null)
+  }
+  const sixth = store.setDetailed("t6", { draft: "draft-t6" })
+  assert.equal(sixth.ok, true)
+  assert.equal(sixth.evictedKey, "t1")
+  assert.equal(store.size, 5)
+  assert.equal(store.peek("t1"), undefined)
+  assert.equal(store.peek("t6")?.draft, "draft-t6")
+
+  // Lifecycle controller saveDraft & saveDraftDetailed use 65,536 UTF-8 draft parity with Swift ShellCoordinator.
+  const h = api.createLifecycleTestHarness({ ...config, mode: "per-tab" })
+  const c = h.controller
+  assert.equal(c.saveDraft("home", asciiExact), true)
+  assert.equal(c.saveDraft("home", cjkExact), true)
+  assert.equal(c.saveDraft("home", cjkOver1), false)
+  assert.equal(c.getDraft("home")?.draft, cjkExact)
+  assert.deepEqual(c.saveDraftDetailed("home", cjkOver2), {
+    ok: false, reason: "oversize", bytes: 65538, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: true,
+  })
+  assert.equal(c.getDraft("home")?.draft, cjkExact)
+  assert.equal(c.saveDraftDetailed("unknown", "x").reason, "unknown-destination")
+  c.dispose()
+  assert.equal(c.saveDraftDetailed("home", "x").reason, "disposed")
+})
+
+test("per-tab lifecycle mode preserves independent per-tab sessions, epochs, chrome, sequence watermarks, and focus", () => {
+  const h = api.createLifecycleTestHarness({ ...config, mode: "per-tab" })
+  const c = h.controller
+  const homeEpoch = c.getState().epoch
+  assert.equal(h.send(confirm), true)
+  assert.equal(c.shouldHideWebControls(), true)
+  assert.equal(c.setFocus("home-editor", 2, 6), true)
+  assert.equal(h.send({ type: "action", revision: 1, id: "home-save" }), true)
+
+  // Switch to guide (cold load -> distinct epoch & independent session)
+  assert.equal(c.switchTab("guide"), true)
+  const guideEpoch = c.getState().epoch
+  assert.notEqual(guideEpoch, homeEpoch)
+  assert.equal(c.getState().handshake, "pending")
+  assert.equal(h.connect(), true)
+  assert.equal(c.shouldHideWebControls(), false)
+  assert.equal(c.setFocus("guide-editor", 0, 1), true)
+  assert.equal(h.send({ type: "action", revision: 1, id: "guide-save" }), true)
+
+  // Hidden-tab messages from home must be rejected while guide is active without consuming home's seq
+  for (const hiddenMsg of [
+    { type: "action", revision: 2, id: "hidden-act", epoch: homeEpoch, version: 2, seq: 3 },
+    { type: "navigate", tab: "notes", epoch: homeEpoch, version: 2, seq: 3 },
+    { type: "menu", epoch: homeEpoch, version: 2, seq: 3 },
+    { type: "haptic", style: "light", epoch: homeEpoch, version: 2, seq: 3 },
+    { type: "sheet", id: "s1", detents: ["medium"], epoch: homeEpoch, version: 2, seq: 3 },
+  ]) {
+    assert.equal(
+      c.handleIncomingMessage(hiddenMsg, { isMainFrame: true, sourceOrigin: origin, tab: "home" }),
+      false,
+    )
+  }
+
+  // Return to warm home tab: epoch, handshake, chrome, focus, selection, and seq watermark are preserved!
+  assert.equal(c.switchTab("home"), true)
+  assert.equal(c.getState().epoch, homeEpoch)
+  assert.equal(c.getState().handshake, "connected")
+  assert.equal(c.getState().version, 2)
+  assert.equal(c.shouldHideWebControls(), true)
+  assert.equal(c.getState().focus, "home-editor")
+  assert.deepEqual(c.getState().selection, [2, 6])
+  // Replay of seq 2 (already accepted on home) is rejected; seq 3 (previously blocked while hidden) is now accepted!
+  assert.equal(
+    c.handleIncomingMessage(
+      { type: "action", revision: 2, id: "replay", epoch: homeEpoch, version: 2, seq: 2 },
+      frame,
+    ),
+    false,
+  )
+  assert.equal(
+    c.handleIncomingMessage(
+      { type: "action", revision: 2, id: "now-visible", epoch: homeEpoch, version: 2, seq: 3 },
+      frame,
+    ),
+    true,
+  )
+
+  // Terminating guide only invalidates guide; home remains warm & connected
+  assert.equal(c.switchTab("guide"), true)
+  assert.equal(c.getState().epoch, guideEpoch)
+  h.terminate()
+  assert.equal(c.getState().terminated, true)
+  assert.equal(c.switchTab("home"), true)
+  assert.equal(c.getState().terminated, false)
+  assert.equal(c.getState().epoch, homeEpoch)
+  assert.equal(c.shouldHideWebControls(), true)
+  c.dispose()
+})
+
+test("recovery state distinguishes recoverable WebContent process failures from unrecoverable memory states", () => {
+  const h = api.createLifecycleTestHarness({ ...config, mode: "per-tab" })
+  const c = h.controller
+  assert.equal(c.getRecoveryState("home").memoryState, "healthy")
+  assert.equal(c.getRecoveryState("home").reason, "active")
+
+  // Recoverable process failure when host saved draft in memory
+  assert.equal(c.saveDraft("home", "saved draft"), true)
+  h.terminate()
+  const recSaved = c.getRecoveryState("home")
+  assert.equal(recSaved.memoryState, "recoverable-process")
+  assert.equal(recSaved.reason, "process-terminated")
+  assert.equal(recSaved.canRecoverUrl, true)
+  assert.equal(recSaved.hasInMemoryDraft, true)
+  assert.equal(h.recover(), true)
+  assert.equal(c.getRecoveryState("home").memoryState, "healthy")
+  assert.equal(c.getDraft("home")?.draft, "saved draft")
+
+  // Unrecoverable page-memory loss when user was editing (focused) without a host-saved draft
+  assert.equal(c.switchTab("guide"), true)
+  assert.equal(h.connect(), true)
+  assert.equal(c.setFocus("guide-textarea", 0, 5), true)
+  h.terminate()
+  const recUnsaved = c.getRecoveryState("guide")
+  assert.equal(recUnsaved.memoryState, "unrecoverable-memory")
+  assert.equal(recUnsaved.reason, "unsaved-webcontent-lost")
+  assert.equal(recUnsaved.canRecoverUrl, true)
+  assert.equal(recUnsaved.hasInMemoryDraft, false)
+  assert.equal(h.recover(), true)
+
+  // Unrecoverable draft capacity rejection surfaced cleanly to host
+  assert.equal(c.saveDraft("guide", "汉".repeat(21846)), false)
+  assert.equal(c.getRecoveryState("guide").memoryState, "unrecoverable-memory")
+  assert.equal(c.getRecoveryState("guide").reason, "draft-capacity-rejected")
+  assert.equal(c.saveDraft("guide", "fits"), true)
+  assert.equal(c.getRecoveryState("guide").memoryState, "healthy")
+
+  // Clean inactive per-tab view eviction is recoverable; dirty tabs are protected
+  assert.equal(c.switchTab("notes"), true)
+  assert.equal(h.connect(), true)
+  assert.equal(c.switchTab("tasks"), true)
+  assert.equal(h.connect(), true)
+  const evicted = c.evictCleanInactive(1)
+  assert.deepEqual(evicted, ["notes"])
+  assert.equal(c.getRecoveryState("notes").memoryState, "recoverable-process")
+  assert.equal(c.getRecoveryState("notes").reason, "clean-view-evicted")
+
+  // Disposed shell (app eviction) is unrecoverable memory state
+  c.dispose()
+  const recDisposed = c.getRecoveryState("home")
+  assert.equal(recDisposed.memoryState, "unrecoverable-memory")
+  assert.equal(recDisposed.reason, "shell-disposed")
+  assert.equal(recDisposed.canRecoverUrl, false)
+  assert.equal(recDisposed.recoveryUrl, null)
+  assert.equal(recDisposed.hasInMemoryDraft, false)
+})
+
+test("background and inactive lifecycles block action, navigate, menu, haptic, and sheet without consuming seq", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode })
+    const c = h.controller
+    for (const state of ["inactive", "background"]) {
+      assert.equal(c.setAppLifecycle(state), true)
+      for (const msg of [
+        { type: "action", revision: 1, id: "save", seq: 1 },
+        { type: "navigate", tab: "guide", seq: 1 },
+        { type: "menu", seq: 1 },
+        { type: "haptic", style: "selection", seq: 1 },
+        { type: "sheet", id: "info", detents: ["medium"], seq: 1 },
+      ]) {
+        assert.equal(h.send(msg), false, `${mode}/${state}/${msg.type}`)
+      }
+    }
+    assert.equal(c.setAppLifecycle("active"), true)
+    // Seq 1 must still be accepted because blocked inactive/background messages did not consume seq
+    assert.equal(h.send({ type: "action", revision: 1, id: "save", seq: 1 }), true)
+    c.dispose()
+  }
 })

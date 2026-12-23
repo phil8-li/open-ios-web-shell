@@ -17,7 +17,7 @@ private struct SeededGenerator {
 final class ShellCoordinatorTests: XCTestCase {
   private let ids = ["home", "guide", "notes", "search", "settings"]
   private let capabilities = [
-    "navigation", "menu", "haptics", "sheet", "viewport", "insets", "chrome", "lifecycle",
+    "navigation", "menu", "action", "haptics", "sheet", "viewport", "insets", "chrome", "lifecycle",
   ]
   private let modes: [ShellMode] = [.perTab, .sharedWebView]
 
@@ -651,8 +651,8 @@ final class ShellCoordinatorTests: XCTestCase {
     try follow(shell.selectDestination("guide"), epoch: "guide", in: &shell)
     let hidden = shell.session(for: "home")
     let requests: [(String, [String: Any])] = [
-      ("navigate", ["tab": "notes"]), ("menu", [:]), ("haptic", ["style": "light"]),
-      ("sheet", ["id": "settings", "detents": ["medium"]]),
+      ("navigate", ["tab": "notes"]), ("menu", [:]), ("action", ["revision": 1, "id": "save"]),
+      ("haptic", ["style": "light"]), ("sheet", ["id": "settings", "detents": ["medium"]]),
     ]
     for (type, extra) in requests {
       XCTAssertEqual(
@@ -662,7 +662,7 @@ final class ShellCoordinatorTests: XCTestCase {
     }
     XCTAssertEqual(shell.session(for: "home"), hidden, "Sequence and counters are untouched")
     XCTAssertEqual(shell.activeDestinationID, "guide")
-    XCTAssertEqual(shell.metrics.ignoredInactiveMessages, 4)
+    XCTAssertEqual(shell.metrics.ignoredInactiveMessages, 5)
     XCTAssertNil(shell.insetsPayload(for: "home", bottom: 100))
 
     _ = shell.selectDestination("home")
@@ -683,8 +683,8 @@ final class ShellCoordinatorTests: XCTestCase {
       XCTAssertEqual(shell.setLifecycle(.inactive), [])
       XCTAssertFalse(shell.canCauseVisibleEffects("home"))
       let requests: [(String, [String: Any])] = [
-        ("navigate", ["tab": "guide"]), ("menu", [:]), ("haptic", ["style": "light"]),
-        ("sheet", ["id": "settings", "detents": ["medium"]]),
+        ("navigate", ["tab": "guide"]), ("menu", [:]), ("action", ["revision": 1, "id": "save"]),
+        ("haptic", ["style": "light"]), ("sheet", ["id": "settings", "detents": ["medium"]]),
       ]
       for (type, extra) in requests {
         XCTAssertEqual(
@@ -706,8 +706,8 @@ final class ShellCoordinatorTests: XCTestCase {
 
   func testTheOldSharedPageCannotActForTheNewTab() throws {
     let requests: [(String, [String: Any])] = [
-      ("navigate", ["tab": "notes"]), ("menu", [:]), ("haptic", ["style": "light"]),
-      ("sheet", ["id": "settings", "detents": ["medium"]]),
+      ("navigate", ["tab": "notes"]), ("menu", [:]), ("action", ["revision": 1, "id": "save"]),
+      ("haptic", ["style": "light"]), ("sheet", ["id": "settings", "detents": ["medium"]]),
     ]
 
     // A deep link is loading, so the committed page still belongs to Home.
@@ -950,5 +950,199 @@ final class ShellCoordinatorTests: XCTestCase {
         XCTAssertEqual(shell.activeViewCount, 0)
       }
     }
+  }
+
+  func testHiddenAndBackgroundActionMessagesAreIgnoredWithoutConsumingSequence() throws {
+    var shell = try connectedShell(.perTab)
+    try follow(shell.selectDestination("guide"), epoch: "guide", in: &shell)
+    let hiddenBefore = shell.session(for: "home")
+    let actionBody = message("action", shell, from: "home", seq: 1, ["revision": 7, "id": "submit"])
+    XCTAssertEqual(shell.receive(actionBody, frame: mainFrame, from: "home"), .ignored)
+    XCTAssertEqual(shell.session(for: "home"), hiddenBefore)
+    XCTAssertEqual(shell.metrics.ignoredInactiveMessages, 1)
+
+    _ = shell.selectDestination("home")
+    _ = shell.setLifecycle(.inactive)
+    XCTAssertEqual(shell.receive(actionBody, frame: mainFrame, from: "home"), .ignored)
+    _ = shell.setLifecycle(.background)
+    XCTAssertEqual(shell.receive(actionBody, frame: mainFrame, from: "home"), .ignored)
+    XCTAssertEqual(shell.session(for: "home"), hiddenBefore)
+    XCTAssertEqual(shell.metrics.ignoredInactiveMessages, 3)
+
+    _ = shell.setLifecycle(.active)
+    XCTAssertEqual(
+      shell.receive(actionBody, frame: mainFrame, from: "home"),
+      .accepted(.message(.action(revision: 7, id: "submit", seq: 1)), selection: nil))
+    XCTAssertEqual(shell.session(for: "home")?.lastSequence, 1)
+  }
+
+  func testDraftStoreCJKBoundarySaveResultAndEmptyDestinationRejection() throws {
+    var store = ShellDraftStore()
+    // 3-byte CJK UTF-8 boundary: 21,845 * 3 + 1 = 65,536 bytes passes; +1 byte & 21,846 CJK fail.
+    let cjkExact = String(repeating: "\u{6C49}", count: 21_845) + "a"
+    let cjkOver1 = String(repeating: "\u{6C49}", count: 21_845) + "ab"
+    let cjkOver2 = String(repeating: "\u{6C49}", count: 21_846)
+    XCTAssertEqual(cjkExact.utf8.count, 65_536)
+    XCTAssertEqual(cjkOver1.utf8.count, 65_537)
+    XCTAssertEqual(cjkOver2.utf8.count, 65_538)
+
+    XCTAssertEqual(
+      store.saveWithResult("", for: ""),
+      ShellDraftSaveResult(
+        saved: false, failure: .emptyDestination, byteCount: 0, maxEntryBytes: 65_536,
+        evictedDestinationID: nil, preservedPreviousDraft: false))
+    XCTAssertFalse(store.save("abc", for: ""))
+
+    XCTAssertEqual(
+      store.saveWithResult(cjkExact, for: "home"),
+      ShellDraftSaveResult(
+        saved: true, failure: nil, byteCount: 65_536, maxEntryBytes: 65_536,
+        evictedDestinationID: nil, preservedPreviousDraft: false))
+    XCTAssertEqual(
+      store.saveWithResult(cjkOver1, for: "home"),
+      ShellDraftSaveResult(
+        saved: false, failure: .oversize, byteCount: 65_537, maxEntryBytes: 65_536,
+        evictedDestinationID: nil, preservedPreviousDraft: true))
+    XCTAssertEqual(store.draft(for: "home"), cjkExact)
+    XCTAssertEqual(
+      store.saveWithResult(cjkOver2, for: "home"),
+      ShellDraftSaveResult(
+        saved: false, failure: .oversize, byteCount: 65_538, maxEntryBytes: 65_536,
+        evictedDestinationID: nil, preservedPreviousDraft: true))
+    XCTAssertEqual(store.draft(for: "home"), cjkExact)
+
+    // 6th-entry eviction identifies the evicted destination ID.
+    for index in 0..<4 {
+      XCTAssertNil(store.saveWithResult("v\(index)", for: "tab\(index)").evictedDestinationID)
+    }
+    let sixth = store.saveWithResult("v4", for: "tab4")
+    XCTAssertTrue(sixth.saved)
+    XCTAssertEqual(sixth.evictedDestinationID, "home")
+    XCTAssertEqual(store.count, 5)
+    XCTAssertNil(store.draft(for: "home"))
+
+    // Coordinator structured saveDraftResult distinguishes unknown, oversize, and tornDown.
+    var shell = try coordinator(.perTab)
+    XCTAssertEqual(shell.saveDraftResult("x", for: "unknown").failure, .unknownDestination)
+    XCTAssertEqual(shell.saveDraftResult("x", for: "").failure, .emptyDestination)
+    XCTAssertTrue(shell.saveDraftResult(cjkExact, for: "home").saved)
+    let oversize = shell.saveDraftResult(cjkOver2, for: "home")
+    XCTAssertFalse(oversize.saved)
+    XCTAssertEqual(oversize.failure, .oversize)
+    XCTAssertTrue(oversize.preservedPreviousDraft)
+    XCTAssertEqual(shell.drafts.draft(for: "home"), cjkExact)
+    shell.teardown()
+    let afterTeardown = shell.saveDraftResult("x", for: "home")
+    XCTAssertFalse(afterTeardown.saved)
+    XCTAssertEqual(afterTeardown.failure, .tornDown)
+  }
+
+  func testRecoveryStateDistinguishesRecoverableProcessFromUnrecoverableMemory() throws {
+    var shell = try connectedShell(.perTab)
+    XCTAssertEqual(shell.recoveryState(for: "home").memoryState, .healthy)
+    XCTAssertEqual(shell.recoveryState(for: "home").reason, .active)
+
+    // WebContent termination with a host-saved draft is a recoverable process state.
+    XCTAssertTrue(shell.saveDraft("keep me", for: "home"))
+    shell.handleWebContentProcessTerminated(for: "home")
+    let recoverable = shell.recoveryState(for: "home")
+    XCTAssertEqual(recoverable.memoryState, .recoverableProcess)
+    XCTAssertEqual(recoverable.reason, .processTerminated)
+    XCTAssertTrue(recoverable.canRecoverURL)
+    XCTAssertEqual(recoverable.recoveryURL, url("/"))
+    XCTAssertTrue(recoverable.hasInMemoryDraft)
+    let rec = try XCTUnwrap(shell.beginRecovery(for: "home", epoch: "rec-1"))
+    commit(rec, in: &shell)
+    XCTAssertEqual(shell.recoveryState(for: "home").memoryState, .healthy)
+
+    // WebContent termination with unsaved editing state and no saved draft is unrecoverable memory.
+    try follow(shell.selectDestination("guide"), epoch: "g1", in: &shell)
+    shell.setEditing(true, for: "guide")
+    shell.handleWebContentProcessTerminated(for: "guide")
+    let unsavedLost = shell.recoveryState(for: "guide")
+    XCTAssertEqual(unsavedLost.memoryState, .unrecoverableMemory)
+    XCTAssertEqual(unsavedLost.reason, .unsavedWebContentLost)
+    XCTAssertTrue(unsavedLost.canRecoverURL)
+    XCTAssertFalse(unsavedLost.hasInMemoryDraft)
+    let guideRec = try XCTUnwrap(shell.beginRecovery(for: "guide", epoch: "g2"))
+    commit(guideRec, in: &shell)
+
+    // Oversize draft save rejection surfaces unrecoverable memory state until resolved.
+    XCTAssertEqual(
+      shell.saveDraftResult(String(repeating: "\u{6C49}", count: 21_846), for: "guide").failure,
+      .oversize)
+    XCTAssertEqual(shell.recoveryState(for: "guide").memoryState, .unrecoverableMemory)
+    XCTAssertEqual(shell.recoveryState(for: "guide").reason, .draftCapacityRejected)
+    XCTAssertTrue(shell.saveDraft("fits", for: "guide"))
+    XCTAssertEqual(shell.recoveryState(for: "guide").memoryState, .healthy)
+
+    // Clean inactive per-tab eviction is recoverable.
+    try follow(shell.selectDestination("notes"), epoch: "n1", in: &shell)
+    try follow(shell.selectDestination("search"), epoch: "s1", in: &shell)
+    XCTAssertEqual(shell.evictCleanInactive(keeping: 1), ["notes"])
+    let evicted = shell.recoveryState(for: "notes")
+    XCTAssertEqual(evicted.memoryState, .recoverableProcess)
+    XCTAssertEqual(evicted.reason, .cleanViewEvicted)
+    XCTAssertTrue(evicted.canRecoverURL)
+
+    // Teardown (app eviction) is unrecoverable memory state.
+    shell.teardown()
+    let tornDown = shell.recoveryState(for: "home")
+    XCTAssertEqual(tornDown.memoryState, .unrecoverableMemory)
+    XCTAssertEqual(tornDown.reason, .shellTornDown)
+    XCTAssertFalse(tornDown.canRecoverURL)
+    XCTAssertNil(tornDown.recoveryURL)
+    XCTAssertFalse(tornDown.hasInMemoryDraft)
+  }
+
+  func testProvisionalNavigationTrackerHandlesNilWebViewURLAndSingleResponseCancel() throws {
+    var shell = try connectedShell(.perTab)
+    var tracker = ProvisionalNavigationTracker()
+
+    // 1. Page-initiated navigation where webView.url is nil at didStartProvisionalNavigation.
+    let target = url("/guide")
+    tracker.recordAllowedMainFrameAction(url: target, kind: .link, isSameDocument: false)
+    let start = tracker.resolveProvisionalStart(token: 10, webViewURL: nil)
+    XCTAssertEqual(start, .beginPageLoad(url: target, kind: .link))
+    let transition = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: target, kind: .link, epoch: "page-1"))
+    tracker.markStarted(token: 10, transition: transition)
+
+    // Same-document fragment action must not clobber pending action URL or kind.
+    tracker.recordAllowedMainFrameAction(
+      url: url("/guide#part"), kind: .link, isSameDocument: true)
+    XCTAssertNil(tracker.nextActionURL)
+
+    // 2. Main-frame error response cancels once; subsequent WebKit error 102 does not double-cancel.
+    let cancelled = try XCTUnwrap(tracker.cancelStartedForDisallowedResponse())
+    XCTAssertEqual(cancelled, transition)
+    XCTAssertEqual(shell.cancel(transitionID: cancelled.id, epoch: cancelled.epoch), .applied)
+    XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
+
+    // Simulated WebKit didFailProvisionalNavigation (code 102) for token 10 after response cancel.
+    let lateFail = tracker.fail(10)
+    XCTAssertNil(lateFail.transition)
+    XCTAssertFalse(lateFail.isCommitted)
+    XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
+    // A late didStartProvisionalNavigation for the retired token is also ignored.
+    XCTAssertEqual(tracker.resolveProvisionalStart(token: 10, webViewURL: target), .ignore)
+
+    // 3. Subsequent valid commit clears nextActionURL and tracks committedToken.
+    tracker.recordAllowedMainFrameAction(url: url("/ok"), kind: .link, isSameDocument: false)
+    XCTAssertEqual(
+      tracker.resolveProvisionalStart(token: 11, webViewURL: nil),
+      .beginPageLoad(url: url("/ok"), kind: .link))
+    let okTransition = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: url("/ok"), kind: .link, epoch: "page-2"))
+    tracker.markStarted(token: 11, transition: okTransition)
+    XCTAssertEqual(shell.markReady(transitionID: okTransition.id, epoch: okTransition.epoch), .applied)
+    let commitOutcome = tracker.commit(11)
+    XCTAssertFalse(commitOutcome.isDuplicate)
+    XCTAssertEqual(commitOutcome.transition, okTransition)
+    XCTAssertEqual(
+      shell.commit(transitionID: okTransition.id, epoch: okTransition.epoch, url: url("/ok")),
+      .applied)
+    XCTAssertTrue(tracker.commit(11).isDuplicate)
+    XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
   }
 }

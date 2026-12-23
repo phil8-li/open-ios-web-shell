@@ -1025,6 +1025,26 @@ export function waitForBridgeHandshake(
 
 export type WarmTabState = { draft: string; scrollX?: number; scrollY?: number }
 export type WarmTabSnapshot = [string, WarmTabState][]
+export type WarmTabByteAccounting = "json-entry" | "utf8-draft"
+export type WarmTabStoreOptions = {
+  maxTabs?: number
+  maxEntryBytes?: number
+  byteAccounting?: WarmTabByteAccounting
+}
+export type WarmTabSaveFailureReason =
+  | "invalid-tab"
+  | "invalid-state"
+  | "oversize"
+  | "unknown-destination"
+  | "disposed"
+export type WarmTabSaveResult = {
+  ok: boolean
+  reason: WarmTabSaveFailureReason | null
+  bytes: number
+  maxEntryBytes: number
+  evictedKey: string | null
+  preservedPrevious: boolean
+}
 
 // UTF-8 bytes between JSON quotes. Unpaired UTF-16 surrogates become six-byte escapes.
 function jsonStringBytes(text: string): number {
@@ -1044,27 +1064,58 @@ function jsonStringBytes(text: string): number {
   return bytes
 }
 
+// Raw UTF-8 byte length matching TextEncoder and Swift String.utf8.count.
+function utf8StringBytes(text: string): number {
+  let bytes = text.length
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 0x80) continue
+    if (c < 0x800) bytes++
+    else if (c < 0xd800 || c > 0xdfff) bytes += 2
+    else if (c < 0xdc00 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 2
+      i++
+    } else bytes += 2
+  }
+  return bytes
+}
+
 /** In-memory only. The app chooses whether and where to persist a snapshot. */
-export function createWarmTabStateStore({ maxTabs = 5, maxEntryBytes = 65536 } = {}) {
+export function createWarmTabStateStore({
+  maxTabs = 5,
+  maxEntryBytes = 65536,
+  byteAccounting = "json-entry",
+}: WarmTabStoreOptions = {}) {
   if (!Number.isSafeInteger(maxTabs) || maxTabs <= 0 ||
-      !Number.isSafeInteger(maxEntryBytes) || maxEntryBytes <= 0) {
+      !Number.isSafeInteger(maxEntryBytes) || maxEntryBytes <= 0 ||
+      (byteAccounting !== "json-entry" && byteAccounting !== "utf8-draft")) {
     throw new RangeError("Warm tab limits must be positive safe integers")
   }
   const entries = new Map<string, WarmTabState>()
+  const fixed = '["",{"draft":""}]'.length
+  const measureBytes = (tab: string, state: WarmTabState): number => {
+    if (byteAccounting === "utf8-draft") return utf8StringBytes(state.draft)
+    let bytes = fixed + jsonStringBytes(tab) + jsonStringBytes(state.draft)
+    if (state.scrollX !== undefined) bytes += ',"scrollX":'.length + String(state.scrollX).length
+    if (state.scrollY !== undefined) bytes += ',"scrollY":'.length + String(state.scrollY).length
+    return bytes
+  }
   const validate = (tab: string, state: WarmTabState): WarmTabState | null => {
-    if (typeof tab !== "string" || !tab || tab.length > maxEntryBytes || !isPlainObject(state)) return null
+    if (typeof tab !== "string" || !tab || !isPlainObject(state)) return null
     const { draft, scrollX, scrollY } = state
-    if (typeof draft !== "string" || draft.length > maxEntryBytes - tab.length ||
+    if (typeof draft !== "string" ||
         (scrollX !== undefined && !Number.isFinite(scrollX)) ||
         (scrollY !== undefined && !Number.isFinite(scrollY))) return null
-    // Six bytes per code unit and 25 characters per finite number are upper bounds.
-    // For entries near the limit, count the exact same bytes as JSON serialization.
-    const fixed = '["",{"draft":""}]'.length
-    if (fixed + 6 * (tab.length + draft.length) + 2 * (11 + 25) > maxEntryBytes) {
-      let bytes = fixed + jsonStringBytes(tab) + jsonStringBytes(draft)
-      if (scrollX !== undefined) bytes += ',"scrollX":'.length + String(scrollX).length
-      if (scrollY !== undefined) bytes += ',"scrollY":'.length + String(scrollY).length
-      if (bytes > maxEntryBytes) return null
+    if (byteAccounting === "utf8-draft") {
+      if (draft.length > maxEntryBytes) return null
+      if (3 * draft.length > maxEntryBytes && utf8StringBytes(draft) > maxEntryBytes) return null
+    } else {
+      if (tab.length > maxEntryBytes || draft.length > maxEntryBytes - tab.length) return null
+      // Six bytes per code unit and 25 characters per finite number are upper bounds.
+      // For entries near the limit, count the exact same bytes as JSON serialization.
+      if (fixed + 6 * (tab.length + draft.length) + 2 * (11 + 25) > maxEntryBytes) {
+        if (measureBytes(tab, state) > maxEntryBytes) return null
+      }
     }
     const copy: WarmTabState = { draft }
     if (scrollX !== undefined) copy.scrollX = scrollX
@@ -1079,14 +1130,67 @@ export function createWarmTabStateStore({ maxTabs = 5, maxEntryBytes = 65536 } =
     entries.set(tab, copy)
     return true
   }
+  const setDetailed = (tab: string, state: WarmTabState): WarmTabSaveResult => {
+    if (typeof tab !== "string" || !tab) {
+      const draftLen = isPlainObject(state) && typeof state.draft === "string"
+        ? (byteAccounting === "utf8-draft" ? utf8StringBytes(state.draft) : measureBytes("", state as WarmTabState))
+        : 0
+      return {
+        ok: false, reason: "invalid-tab", bytes: draftLen, maxEntryBytes,
+        evictedKey: null, preservedPrevious: false,
+      }
+    }
+    const hadPrevious = entries.has(tab)
+    if (!isPlainObject(state)) {
+      return {
+        ok: false, reason: "invalid-state", bytes: 0, maxEntryBytes,
+        evictedKey: null, preservedPrevious: hadPrevious,
+      }
+    }
+    const { draft, scrollX, scrollY } = state
+    if (typeof draft !== "string" ||
+        (scrollX !== undefined && !Number.isFinite(scrollX)) ||
+        (scrollY !== undefined && !Number.isFinite(scrollY))) {
+      return {
+        ok: false, reason: "invalid-state", bytes: 0, maxEntryBytes,
+        evictedKey: null, preservedPrevious: hadPrevious,
+      }
+    }
+    const bytes = measureBytes(tab, state)
+    if (bytes > maxEntryBytes) {
+      return {
+        ok: false, reason: "oversize", bytes, maxEntryBytes,
+        evictedKey: null, preservedPrevious: hadPrevious,
+      }
+    }
+    const copy: WarmTabState = { draft }
+    if (scrollX !== undefined) copy.scrollX = scrollX
+    if (scrollY !== undefined) copy.scrollY = scrollY
+    entries.delete(tab)
+    let evictedKey: string | null = null
+    if (entries.size >= maxTabs) {
+      evictedKey = entries.keys().next().value!
+      entries.delete(evictedKey)
+    }
+    entries.set(tab, copy)
+    return {
+      ok: true, reason: null, bytes, maxEntryBytes,
+      evictedKey, preservedPrevious: false,
+    }
+  }
   return {
     set,
+    setDetailed,
     get(tab: string): WarmTabState | undefined {
       const state = entries.get(tab)
       if (!state) return undefined
       entries.delete(tab)
       entries.set(tab, state)
       return { ...state }
+    },
+    peek(tab: string): WarmTabState | undefined {
+      const state = entries.get(tab)
+      return state ? { ...state } : undefined
     },
     get size() { return entries.size },
     delete: (tab: string) => entries.delete(tab),
@@ -1212,9 +1316,28 @@ export type ShellConfig = ShellOriginOptions & {
   supportedVersions?: readonly BridgeProtocolVersion[]
   timeoutMs?: number
 }
-export type ShellFrameInfo = { isMainFrame: boolean; sourceOrigin: string }
+export type ShellFrameInfo = { isMainFrame: boolean; sourceOrigin: string; tab?: string }
 export type ShellViewport = Omit<ViewportEvent, "type" | "seq">
 export type ShellLifecycle = "active" | "inactive" | "background"
+export type ShellMemoryState = "healthy" | "recoverable-process" | "unrecoverable-memory"
+export type ShellMemoryReason =
+  | "active"
+  | "process-terminated"
+  | "load-failed"
+  | "clean-view-evicted"
+  | "unsaved-webcontent-lost"
+  | "draft-capacity-rejected"
+  | "draft-capacity-evicted"
+  | "shell-disposed"
+  | "unknown-destination"
+export type ShellRecoveryState = {
+  tab: string
+  memoryState: ShellMemoryState
+  reason: ShellMemoryReason
+  canRecoverUrl: boolean
+  recoveryUrl: string | null
+  hasInMemoryDraft: boolean
+}
 export type ShellTransition = {
   transitionId: number
   epoch: string
@@ -1267,20 +1390,38 @@ export function createShellLifecycleController(config: ShellConfig) {
   const acceptsTab = createTabGuard(destinations.map(d => d.id))
   const start = new Map(destinations.map(d => [d.id, new URL(d.path, origin).href]))
   const last = new Map<string, string>()
-  const drafts = createWarmTabStateStore()
+  const drafts = createWarmTabStateStore({ maxTabs: 5, maxEntryBytes: 65536, byteAccounting: "utf8-draft" })
+  const draftCapacityIssues = new Map<string, ShellMemoryReason>()
   const clock = config.clock ?? {
     now: () => performance.now(),
     setTimeout: (fn: () => void, ms: number) => globalThis.setTimeout(fn, ms),
     clearTimeout: (id: number) => globalThis.clearTimeout(id),
   }
-  let activeTab = destinations[0].id, epoch = initialEpoch, url = start.get(activeTab)!
-  last.set(activeTab, url)
+  type Slot = {
+    key: string
+    epoch: string
+    url: string
+    hasDocument: boolean
+    terminated: boolean
+    chrome: boolean
+    focus: string | null
+    selection: [number, number] | null
+    mayHoldDraft: boolean
+    sheet: ShellState["sheet"]
+    pending: (ShellTransition & Timing) | null
+    reader: BatchReader<BridgeEvent<string>>
+    handshake: HandshakeController
+    timer: number | undefined
+    version: BridgeProtocolVersion | null
+    lastLossReason: ShellMemoryReason | null
+    lostUnsavedDraft: boolean
+  }
+  const slotKey = (tab: string) => mode === "shared" ? "" : tab
+  let activeTab = destinations[0].id
+  last.set(activeTab, start.get(activeTab)!)
   let lifecycle: ShellLifecycle = "active"
-  let terminated = false, disposed = false, chrome = false
-  let focus: string | null = null, selection: [number, number] | null = null
+  let disposed = false
   let viewport: ShellViewport = { width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, keyboard: 0 }
-  let sheet: ShellState["sheet"] = null
-  let pending: (ShellTransition & Timing) | null = null
   let issued = 0, committed = 0
   const journal: HistoryEntry[] = []
   let cursor = 0
@@ -1292,29 +1433,72 @@ export function createShellLifecycleController(config: ShellConfig) {
     return stacks.get(key)!
   }
   const views = new Set([activeTab])
+  const lastUsed = new Map<string, number>([[activeTab, 1]])
+  let useCounter = 1
+  const touchTab = (tab: string) => { lastUsed.set(tab, ++useCounter) }
   const listeners = new Set<(state: ShellState) => void>()
   const metrics = {
     duplicateCommits: 0, staleEpochAccepts: 0, rejectedNonMainFrame: 0, rejectedUnknownTab: 0,
     rejectedOrigin: 0, rejectedStaleEpoch: 0, rejectedCommits: 0, restoredDrafts: 0,
     nativeTransitionMs: 0, pageContentMs: 0, transitionsProcessed: 0,
   }
-  const reader = createNavigationEventReader(epoch, acceptsTab, { structured: true, capabilities: [] })
-  let handshake: HandshakeController
-  let timer: number | undefined
-  let version: BridgeProtocolVersion | null = null
-  const shouldHideWebControls = () => !disposed && !terminated && version === 2 && chrome
+  const slots = new Map<string, Slot>()
+  let latestPendingSlotKey: string | null = null
+  const createSlot = (key: string, tab: string, initial: boolean): Slot => ({
+    key,
+    epoch: initial ? initialEpoch : "",
+    url: start.get(tab)!,
+    hasDocument: initial,
+    terminated: false,
+    chrome: false,
+    focus: null,
+    selection: null,
+    mayHoldDraft: false,
+    sheet: null,
+    pending: null,
+    reader: createNavigationEventReader(initial ? initialEpoch : "", acceptsTab, { structured: true, capabilities: [] }),
+    handshake: createHandshakeController({ supportedVersions: versions }),
+    timer: undefined,
+    version: null,
+    lastLossReason: null,
+    lostUnsavedDraft: false,
+  })
+  if (mode === "shared") {
+    slots.set("", createSlot("", activeTab, true))
+  } else {
+    for (const d of destinations) {
+      slots.set(d.id, createSlot(d.id, d.id, d.id === activeTab))
+    }
+  }
+  const activeSlot = (): Slot => slots.get(slotKey(activeTab))!
+  const shouldHideWebControls = () => {
+    const slot = activeSlot()
+    return !disposed && !slot.terminated && slot.version === 2 && slot.chrome
+  }
   const descriptor = ({ transitionId, epoch, tab, url, kind }: ShellTransition): ShellTransition =>
     ({ transitionId, epoch, tab, url, kind })
+  const currentPending = (): (ShellTransition & Timing) | null => {
+    const slot = activeSlot()
+    if (slot.pending) return slot.pending
+    if (latestPendingSlotKey !== null) {
+      const pending = slots.get(latestPendingSlotKey)?.pending ?? null
+      if (pending) return pending
+    }
+    return null
+  }
   const getState = (): ShellState => {
+    const slot = activeSlot()
+    const pending = currentPending()
     const { top, right, bottom, left, keyboard } = viewport
     const effectiveBottom = Math.max(bottom, keyboard)
     return {
-      activeTab, epoch, url, pending: pending && descriptor(pending), lifecycle, terminated, disposed,
-      handshake: version ? "connected" : disposed || terminated ? "fallback" : handshake.getState(),
-      version, chromeTakeoverConfirmed: shouldHideWebControls(), viewport: { ...viewport }, effectiveBottom,
+      activeTab, epoch: slot.epoch, url: slot.url, pending: pending && descriptor(pending),
+      lifecycle, terminated: slot.terminated, disposed,
+      handshake: slot.version ? "connected" : disposed || slot.terminated ? "fallback" : slot.handshake.getState(),
+      version: slot.version, chromeTakeoverConfirmed: shouldHideWebControls(), viewport: { ...viewport }, effectiveBottom,
       insets: { top, right, left, bottom: Math.min(effectiveBottom, 1000) },
-      sheet: sheet && { id: sheet.id, detents: [...sheet.detents] }, focus,
-      selection: selection && [...selection], backDepth: stacks.get(stackKey(activeTab))?.length ?? 0,
+      sheet: slot.sheet && { id: slot.sheet.id, detents: [...slot.sheet.detents] }, focus: slot.focus,
+      selection: slot.selection && [...slot.selection], backDepth: stacks.get(stackKey(activeTab))?.length ?? 0,
     }
   }
   function notify() {
@@ -1322,38 +1506,43 @@ export function createShellLifecycleController(config: ShellConfig) {
       if (listeners.has(listener)) listener(getState())
     }
   }
-  function clearDeadline() {
-    if (timer !== undefined) clock.clearTimeout(timer)
-    timer = undefined
+  function clearSlotDeadline(slot: Slot) {
+    if (slot.timer !== undefined) clock.clearTimeout(slot.timer)
+    slot.timer = undefined
   }
-  function invalidate() {
-    clearDeadline()
-    handshake.dispose()
-    chrome = false
-    version = null
-    reader.reset(epoch, { capabilities: [] })
+  function invalidateSlot(slot: Slot) {
+    clearSlotDeadline(slot)
+    slot.handshake.dispose()
+    slot.chrome = false
+    slot.version = null
+    slot.reader.reset(slot.epoch, { capabilities: [] })
   }
-  function fallback() {
-    if (disposed || terminated) return
-    invalidate()
-    handshake = createHandshakeController()
-    handshake.fallback("timeout")
+  function fallbackSlot(slot: Slot) {
+    if (disposed || slot.terminated) return
+    invalidateSlot(slot)
+    slot.handshake = createHandshakeController()
+    slot.handshake.fallback("timeout")
     notify()
   }
-  function beginSession() {
+  function fallback() {
+    fallbackSlot(activeSlot())
+  }
+  function beginSlotSession(slot: Slot) {
+    clearSlotDeadline(slot)
     const session = createHandshakeController({ supportedVersions: versions })
-    handshake = session
+    slot.handshake = session
     // Own the deadline here rather than starting a second, non-injectable host timer.
-    timer = clock.setTimeout(() => {
-      if (session === handshake && session.getState() === "pending") fallback()
+    slot.timer = clock.setTimeout(() => {
+      if (session === slot.handshake && session.getState() === "pending") fallbackSlot(slot)
     }, timeoutMs)
   }
-  beginSession()
+  beginSlotSession(activeSlot())
   function acceptBridge(candidate: unknown): boolean {
-    const session = handshake
-    if (terminated || disposed || session.getState() !== "pending" || !isPlainObject(candidate)) return false
+    const slot = activeSlot()
+    const session = slot.handshake
+    if (slot.terminated || disposed || session.getState() !== "pending" || !isPlainObject(candidate)) return false
     const identity = candidate.epoch
-    if (identity !== epoch || session !== handshake) return false
+    if (identity !== slot.epoch || session !== slot.handshake) return false
     const post = candidate.postMessage
     if (typeof post !== "function") return false
     const accepted = session.acceptBridge({
@@ -1362,10 +1551,12 @@ export function createShellLifecycleController(config: ShellConfig) {
       postMessage: (message: Record<string, unknown>) => post.call(candidate, message),
     })
     const result = session.getResult()
-    if (!accepted || session !== handshake || result?.mode !== "native" || result.epoch !== epoch) return false
-    clearDeadline()
-    version = result.version
-    reader.reset(epoch, { version, capabilities: result.capabilities, snapshotCapabilities: true, requireSeq: version === 2 })
+    if (!accepted || session !== slot.handshake || result?.mode !== "native" || result.epoch !== slot.epoch) return false
+    clearSlotDeadline(slot)
+    slot.version = result.version
+    slot.reader.reset(slot.epoch, {
+      version: slot.version, capabilities: result.capabilities, snapshotCapabilities: true, requireSeq: slot.version === 2,
+    })
     notify()
     return true
   }
@@ -1375,32 +1566,54 @@ export function createShellLifecycleController(config: ShellConfig) {
     cursor = (cursor + 1) % historyLimit
     metrics.transitionsProcessed++
   }
-  function discard() {
-    if (pending) record(pending, "cancelled")
-    pending = null
+  function discardSlotPending(slot: Slot) {
+    if (slot.pending) record(slot.pending, "cancelled")
+    slot.pending = null
+    if (latestPendingSlotKey === slot.key) latestPendingSlotKey = null
+  }
+  function interruptOtherRecoveries(selectingTab: string) {
+    for (const slot of slots.values()) {
+      if (!slot.pending || slot.pending.tab === selectingTab) continue
+      if (mode === "shared" || slot.pending.kind === "recovery") {
+        discardSlotPending(slot)
+      }
+    }
+  }
+  function findPendingSlot(id: number, document: string): Slot | null {
+    for (const slot of slots.values()) {
+      if (slot.pending && slot.pending.transitionId === id && slot.pending.epoch === document) return slot
+    }
+    return null
   }
   function begin(tab: string, target: string | undefined, kind: ShellTransition["kind"]): ShellTransition | null {
     if (disposed || lifecycle !== "active") return null
     if (!acceptsTab(tab)) { metrics.rejectedUnknownTab++; return null }
     const next = target ?? last.get(tab) ?? start.get(tab)!
     if (!trusted(next)) { metrics.rejectedOrigin++; return null }
-    discard()
+    interruptOtherRecoveries(tab)
+    const slot = slots.get(slotKey(tab))!
+    discardSlotPending(slot)
     const transitionId = ++issued
-    pending = { transitionId, epoch: `${initialEpoch}:${transitionId}`, tab, url: new URL(next).href,
-      kind, started: clock.now(), ready: null }
-    const result = descriptor(pending)
+    slot.pending = {
+      transitionId, epoch: `${initialEpoch}:${transitionId}`, tab, url: new URL(next).href,
+      kind, started: clock.now(), ready: null,
+    }
+    latestPendingSlotKey = slot.key
+    const result = descriptor(slot.pending)
     notify()
     return result
   }
   const beginTransition = (tab: string, target?: string) => begin(tab, target, "navigate")
   function markReady(id: number, document: string): boolean {
-    if (!pending || pending.transitionId !== id || pending.epoch !== document || pending.ready !== null) return false
-    pending.ready = clock.now()
+    const slot = findPendingSlot(id, document)
+    if (!slot || !slot.pending || slot.pending.ready !== null) return false
+    slot.pending.ready = clock.now()
     return true
   }
   function cancelTransition(id: number, document: string): boolean {
-    if (!pending || pending.transitionId !== id || pending.epoch !== document) return false
-    discard()
+    const slot = findPendingSlot(id, document)
+    if (!slot) return false
+    discardSlotPending(slot)
     notify()
     return true
   }
@@ -1414,34 +1627,44 @@ export function createShellLifecycleController(config: ShellConfig) {
     back.push({ tab, url: previous })
   }
   function commitTransition(id: number, document: string): boolean {
-    const item = pending
-    if (!item || item.transitionId !== id || item.epoch !== document || item.ready === null) {
+    const slot = findPendingSlot(id, document)
+    const item = slot?.pending
+    if (!slot || !item || item.ready === null) {
       metrics.rejectedCommits++
       return false
     }
-    pending = null
+    slot.pending = null
+    if (latestPendingSlotKey === slot.key) latestPendingSlotKey = null
     if (id <= committed) metrics.duplicateCommits++
     committed = id
     metrics.pageContentMs += Math.max(0, item.ready - item.started)
     metrics.nativeTransitionMs += Math.max(0, clock.now() - item.ready)
-    if (item.kind === "back") stack().pop()
+    if (item.kind === "back") stack(item.tab).pop()
     else if (item.kind === "navigate") pushLocation(item)
-    const sameDocument = activeTab === item.tab && item.kind !== "recovery" && isSameDocumentNavigation(url, item.url,
-      { hasActiveSession: !terminated, isBackForward: item.kind === "back" })
+    const sameDocument = slot.hasDocument && (mode === "per-tab" || activeTab === item.tab) &&
+      item.kind !== "recovery" && isSameDocumentNavigation(slot.url, item.url,
+        { hasActiveSession: !slot.terminated, isBackForward: item.kind === "back" })
     if (!sameDocument) {
-      invalidate()
-      epoch = item.epoch
-      if (item.kind !== "recovery") { focus = null; selection = null }
-      sheet = null
-      beginSession()
+      invalidateSlot(slot)
+      slot.epoch = item.epoch
+      if (item.kind !== "recovery") { slot.focus = null; slot.selection = null; slot.mayHoldDraft = false }
+      slot.sheet = null
+      beginSlotSession(slot)
     }
     if (mode === "shared") views.clear()
     activeTab = item.tab
+    touchTab(activeTab)
     views.add(activeTab)
-    url = item.url
-    last.set(activeTab, url)
-    terminated = false
-    if (item.kind === "recovery" && drafts.get(activeTab)) metrics.restoredDrafts++
+    slot.hasDocument = true
+    slot.url = item.url
+    last.set(activeTab, slot.url)
+    slot.terminated = false
+    slot.lastLossReason = null
+    slot.lostUnsavedDraft = false
+    if (item.kind === "recovery") {
+      draftCapacityIssues.delete(activeTab)
+      if (drafts.peek(activeTab)) metrics.restoredDrafts++
+    }
     record(item, "committed")
     notify()
     return true
@@ -1450,42 +1673,64 @@ export function createShellLifecycleController(config: ShellConfig) {
     commitTransition(item.transitionId, item.epoch)
   function switchTab(tab: string): boolean {
     if (disposed || lifecycle !== "active") return false
-    if (tab === activeTab && !terminated) {
-      if (pending) cancelTransition(pending.transitionId, pending.epoch)
+    if (!acceptsTab(tab)) { metrics.rejectedUnknownTab++; return false }
+    interruptOtherRecoveries(tab)
+    const targetSlot = slots.get(slotKey(tab))!
+    if (tab === activeTab && !targetSlot.terminated) {
+      if (targetSlot.pending) cancelTransition(targetSlot.pending.transitionId, targetSlot.pending.epoch)
+      return true
+    }
+    // In per-tab mode, switching to an already-loaded healthy tab preserves its committed
+    // epoch, handshake, chrome state, sequence watermark, focus, and back stack.
+    if (mode === "per-tab" && targetSlot.hasDocument && !targetSlot.terminated) {
+      activeTab = tab
+      touchTab(tab)
+      views.add(tab)
+      notify()
       return true
     }
     return finish(beginTransition(tab))
   }
   function beginBackGesture() {
+    const slot = activeSlot()
     const back = stack().at(-1)
-    return !pending && !terminated && back ? begin(back.tab, back.url, "back") : null
+    return !slot.pending && !slot.terminated && back ? begin(back.tab, back.url, "back") : null
   }
   function commitBackGesture(id: number, document: string): boolean {
-    if (pending?.kind !== "back") return false
+    const slot = findPendingSlot(id, document)
+    if (slot?.pending?.kind !== "back") return false
     markReady(id, document)
     return commitTransition(id, document)
   }
   function cancelBackGesture(id: number, document: string): boolean {
-    return pending?.kind === "back" && cancelTransition(id, document)
+    const slot = findPendingSlot(id, document)
+    return slot?.pending?.kind === "back" && cancelTransition(id, document)
   }
   function handleWebContentTermination() {
     if (disposed) return
-    discard()
-    invalidate()
-    terminated = true
-    sheet = null
+    const slot = activeSlot()
+    const hadUnsaved = (slot.mayHoldDraft || slot.focus !== null) && !drafts.peek(activeTab)
+    discardSlotPending(slot)
+    invalidateSlot(slot)
+    slot.terminated = true
+    slot.lastLossReason = "process-terminated"
+    slot.lostUnsavedDraft = hadUnsaved
+    slot.sheet = null
     views.delete(activeTab)
     notify()
   }
   function beginRecovery() {
-    if (!terminated) return null
-    const target = resolveRetryUrl(url, last.get(activeTab), start.get(activeTab)!, origin, policy)
+    const slot = activeSlot()
+    if (!slot.terminated) return null
+    const target = resolveRetryUrl(slot.url, last.get(activeTab), start.get(activeTab)!, origin, policy)
     return target ? begin(activeTab, target, "recovery") : null
   }
   function setAppLifecycle(state: ShellLifecycle) {
     if (disposed || (state !== "active" && state !== "inactive" && state !== "background")) return false
     lifecycle = state
-    if (state !== "active") discard()
+    if (state !== "active") {
+      for (const slot of slots.values()) discardSlotPending(slot)
+    }
     notify()
     return true
   }
@@ -1498,23 +1743,27 @@ export function createShellLifecycleController(config: ShellConfig) {
   }
   const setKeyboardInset = (keyboard: number) => setViewport({ ...viewport, keyboard })
   function setFocus(id: string | null, start = 0, end = start) {
-    if (disposed || terminated || !isSequence(start) || !isSequence(end) || start > end) return false
-    focus = id
-    selection = id === null ? null : [start, end]
+    const slot = activeSlot()
+    if (disposed || slot.terminated || !isSequence(start) || !isSequence(end) || start > end) return false
+    slot.focus = id
+    slot.selection = id === null ? null : [start, end]
+    if (id !== null) slot.mayHoldDraft = true
     notify()
     return true
   }
   function openSheet(id: string, detents: readonly SheetDetent[]) {
-    if (disposed || terminated || lifecycle !== "active" || sheet) return false
+    const slot = activeSlot()
+    if (disposed || slot.terminated || lifecycle !== "active" || slot.sheet) return false
     const request = parseRequest({ id, detents }, "sheet", 0)
     if (request?.type !== "sheet") return false
-    sheet = { id: request.id, detents: request.detents }
+    slot.sheet = { id: request.id, detents: request.detents }
     notify()
     return true
   }
   function dismissSheet() {
-    if (disposed || !sheet) return false
-    sheet = null
+    const slot = activeSlot()
+    if (disposed || !slot.sheet) return false
+    slot.sheet = null
     notify()
     return true
   }
@@ -1527,27 +1776,39 @@ export function createShellLifecycleController(config: ShellConfig) {
     return intent.action === "same-origin" && finish(beginTransition(activeTab, intent.url))
   }
   function handleIncomingMessage(message: unknown, frame?: ShellFrameInfo): boolean {
-    if (disposed || terminated || !version) return false
+    if (disposed) return false
     if (frame?.isMainFrame !== true) { metrics.rejectedNonMainFrame++; return false }
+    if (frame.tab !== undefined) {
+      if (!acceptsTab(frame.tab)) { metrics.rejectedUnknownTab++; return false }
+      if (frame.tab !== activeTab) {
+        if (!isPlainObject(message)) return false
+        // Hidden tabs cannot cause visible effects or advance sequence watermarks.
+        if (message.type !== "lifecycle" && !(message.type === "chrome" && message.status === "released")) {
+          return false
+        }
+      }
+    }
+    const slot = activeSlot()
+    if (slot.terminated || !slot.version) return false
     const source = frame.sourceOrigin
-    if (typeof source !== "string" || !trusted(source) || new URL(source).origin !== new URL(url).origin) {
+    if (typeof source !== "string" || !trusted(source) || new URL(source).origin !== new URL(slot.url).origin) {
       metrics.rejectedOrigin++
       return false
     }
     if (!isPlainObject(message)) return false
-    const current = epoch
+    const current = slot.epoch
     if (message.epoch !== current) { metrics.rejectedStaleEpoch++; return false }
     if (lifecycle !== "active" && message.type !== "lifecycle" &&
         !(message.type === "chrome" && message.status === "released")) return false
     // A busy presenter has not accepted the request. Do not consume its sequence.
-    if (sheet && message.type === "sheet") return false
-    const event = reader(message)
-    if (!event || current !== epoch || disposed || terminated || !version) return false
-    if (reader.getEpoch() !== current) metrics.staleEpochAccepts++
+    if (slot.sheet && message.type === "sheet") return false
+    const event = slot.reader(message)
+    if (!event || current !== slot.epoch || disposed || slot.terminated || !slot.version) return false
+    if (slot.reader.getEpoch() !== current) metrics.staleEpochAccepts++
     switch (event.type) {
       case "navigate": return switchTab(event.tab)
       case "chrome":
-        chrome = event.status === "confirmed"
+        slot.chrome = event.status === "confirmed"
         notify()
         return true
       case "lifecycle": return setAppLifecycle(event.state)
@@ -1557,20 +1818,126 @@ export function createShellLifecycleController(config: ShellConfig) {
       default: return true
     }
   }
+  function saveDraftDetailed(tab: string, draft: string, meta?: Omit<WarmTabState, "draft">): WarmTabSaveResult {
+    const bytes = typeof draft === "string" ? utf8StringBytes(draft) : 0
+    if (disposed) {
+      return {
+        ok: false, reason: "disposed", bytes, maxEntryBytes: 65536,
+        evictedKey: null, preservedPrevious: false,
+      }
+    }
+    if (!acceptsTab(tab)) {
+      return {
+        ok: false, reason: "unknown-destination", bytes, maxEntryBytes: 65536,
+        evictedKey: null, preservedPrevious: false,
+      }
+    }
+    const result = drafts.setDetailed(tab, { ...meta, draft })
+    if (result.ok) {
+      draftCapacityIssues.delete(tab)
+      if (result.evictedKey) draftCapacityIssues.set(result.evictedKey, "draft-capacity-evicted")
+    } else if (result.reason === "oversize") {
+      draftCapacityIssues.set(tab, "draft-capacity-rejected")
+    }
+    return result
+  }
+  function getRecoveryState(tab = activeTab): ShellRecoveryState {
+    if (disposed) {
+      return {
+        tab, memoryState: "unrecoverable-memory", reason: "shell-disposed",
+        canRecoverUrl: false, recoveryUrl: null, hasInMemoryDraft: false,
+      }
+    }
+    if (!acceptsTab(tab)) {
+      return {
+        tab, memoryState: "unrecoverable-memory", reason: "unknown-destination",
+        canRecoverUrl: false, recoveryUrl: null, hasInMemoryDraft: false,
+      }
+    }
+    const slot = slots.get(slotKey(tab))!
+    const hasInMemoryDraft = drafts.peek(tab) !== undefined
+    const recoveryUrl = resolveRetryUrl(slot.url, last.get(tab), start.get(tab)!, origin, policy)
+    if (slot.terminated) {
+      if (slot.lostUnsavedDraft && !hasInMemoryDraft) {
+        return {
+          tab, memoryState: "unrecoverable-memory", reason: "unsaved-webcontent-lost",
+          canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft: false,
+        }
+      }
+      return {
+        tab, memoryState: "recoverable-process", reason: slot.lastLossReason ?? "process-terminated",
+        canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft,
+      }
+    }
+    if (!slot.hasDocument && slot.lastLossReason === "clean-view-evicted") {
+      return {
+        tab, memoryState: "recoverable-process", reason: "clean-view-evicted",
+        canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft,
+      }
+    }
+    const issue = draftCapacityIssues.get(tab)
+    if (issue) {
+      return {
+        tab, memoryState: "unrecoverable-memory", reason: issue,
+        canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft,
+      }
+    }
+    return {
+      tab, memoryState: "healthy", reason: "active",
+      canRecoverUrl: false, recoveryUrl, hasInMemoryDraft,
+    }
+  }
+  function evictCleanInactive(keeping = 1): string[] {
+    if (disposed || mode !== "per-tab") return []
+    const keep = Math.max(1, Math.floor(keeping))
+    let excess = views.size - keep
+    const oldestFirst = destinations.map(d => d.id).sort((a, b) => (lastUsed.get(a) ?? 0) - (lastUsed.get(b) ?? 0))
+    const evicted: string[] = []
+    for (const id of oldestFirst) {
+      if (excess <= 0) break
+      if (id === activeTab || !views.has(id)) continue
+      const slot = slots.get(id)!
+      if (slot.pending !== null || slot.mayHoldDraft || slot.focus !== null || drafts.peek(id) !== undefined) continue
+      invalidateSlot(slot)
+      slot.hasDocument = false
+      slot.epoch = ""
+      slot.terminated = false
+      slot.lastLossReason = "clean-view-evicted"
+      slot.lostUnsavedDraft = false
+      slot.focus = slot.selection = null
+      slot.sheet = null
+      views.delete(id)
+      stacks.delete(id)
+      evicted.push(id)
+      excess--
+    }
+    if (evicted.length > 0) notify()
+    return evicted
+  }
   function dispose() {
     if (disposed) return
     disposed = true
-    discard()
-    invalidate()
+    for (const slot of slots.values()) {
+      discardSlotPending(slot)
+      invalidateSlot(slot)
+      slot.sheet = null
+      slot.focus = slot.selection = null
+      slot.mayHoldDraft = false
+    }
+    latestPendingSlotKey = null
     listeners.clear()
     views.clear()
     stacks.clear()
-    sheet = null
-    focus = selection = null
     drafts.clear()
+    draftCapacityIssues.clear()
   }
   return {
-    getState, getMetrics: () => ({ ...metrics, rejectedUnknownTab: metrics.rejectedUnknownTab + reader.stats().droppedUnknownTab }),
+    getState,
+    getMetrics: () => {
+      let droppedUnknown = 0
+      for (const slot of slots.values()) droppedUnknown += slot.reader.stats().droppedUnknownTab
+      return { ...metrics, rejectedUnknownTab: metrics.rejectedUnknownTab + droppedUnknown }
+    },
     getHistory: () => [...journal.slice(cursor), ...journal.slice(0, cursor)].map(entry => ({ ...entry })),
     subscribe(listener: (state: ShellState) => void) {
       if (!disposed) listeners.add(listener)
@@ -1582,8 +1949,16 @@ export function createShellLifecycleController(config: ShellConfig) {
     beginBackGesture, commitBackGesture, cancelBackGesture, handleWebContentTermination, beginRecovery,
     setAppLifecycle, setViewport, setKeyboardInset, setFocus, routeDeepLink, handlePopup, openSheet, dismissSheet,
     saveDraft: (tab: string, draft: string, meta?: Omit<WarmTabState, "draft">) =>
-      !disposed && acceptsTab(tab) && drafts.set(tab, { ...meta, draft }),
+      saveDraftDetailed(tab, draft, meta).ok,
+    saveDraftDetailed,
     getDraft: (tab: string) => drafts.get(tab),
+    clearDraft: (tab: string) => {
+      if (disposed) return
+      drafts.delete(tab)
+      draftCapacityIssues.delete(tab)
+    },
+    getRecoveryState,
+    evictCleanInactive,
     dispose,
   }
 }
@@ -1635,22 +2010,30 @@ export function createLifecycleTestHarness(options: LifecycleTestOptions) {
   const capabilities = options.capabilities ?? [
     ...new Set(Object.values(EVENT_CAPABILITY)), ...Object.values(STRUCTURED_CAPABILITY),
   ]
-  let isMainFrame = options.isMainFrame ?? true, seq = 0
+  let isMainFrame = options.isMainFrame ?? true
+  const seqByEpoch = new Map<string, number>()
+  const setEpochSeq = (epoch: string, value: number) => {
+    seqByEpoch.delete(epoch)
+    if (seqByEpoch.size >= 16) seqByEpoch.delete(seqByEpoch.keys().next().value!)
+    seqByEpoch.set(epoch, value)
+  }
   function connect() {
     if (peer === "none") return false
+    const currentEpoch = controller.getState().epoch
     const accepted = controller.acceptBridge({
-      platform: "ios", version: 1, epoch: controller.getState().epoch,
+      platform: "ios", version: 1, epoch: currentEpoch,
       supportedVersions: peer === "v1" ? [1] : [1, 2], capabilities, postMessage() {},
     })
-    if (accepted) seq = 0
+    if (accepted) setEpochSeq(currentEpoch, 0)
     return accepted
   }
   connect()
   function send(message: Record<string, unknown>, frameInfo?: ShellFrameInfo) {
     const { version, epoch, url } = controller.getState()
-    const sample = { version, epoch, seq: seq + 1, ...message }
+    const lastSeq = seqByEpoch.get(epoch) ?? 0
+    const sample = { version, epoch, seq: lastSeq + 1, ...message }
     const accepted = controller.handleIncomingMessage(sample, frameInfo ?? { isMainFrame, sourceOrigin: new URL(url).origin })
-    if (accepted && isSequence(sample.seq)) seq = Math.max(seq, sample.seq)
+    if (accepted && isSequence(sample.seq)) setEpochSeq(epoch, Math.max(lastSeq, sample.seq))
     return accepted
   }
   function recover() {

@@ -47,7 +47,7 @@ const DESTINATIONS = [
   { id: "tasks", path: "/tasks" },
   { id: "settings", path: "/settings" },
 ]
-const CAPS = ["navigation", "chrome", "viewport", "lifecycle", "insets", "haptics", "sheet"]
+const CAPS = ["navigation", "menu", "action", "chrome", "viewport", "lifecycle", "insets", "haptics", "sheet"]
 
 function assertDraftsIntact(controller, expectedDrafts, context) {
   for (const [tab, expected] of expectedDrafts) {
@@ -90,8 +90,8 @@ function runUserJourney(mode, rng) {
   let switches = 0
   let backGesturesCancelled = 0
 
-  // 5 destinations x 100 switches = 500 switches
-  for (let round = 0; round < 100; round++) {
+  // 5 destinations x 200 switches = 1,000 switches
+  for (let round = 0; round < 200; round++) {
     for (let d = 0; d < DESTINATIONS.length; d++) {
       const dest = DESTINATIONS[d]
       const prevEpoch = c.getState().epoch
@@ -190,13 +190,41 @@ function runUserJourney(mode, rng) {
     }
   }
 
+  // 100 background round-trips verifying hidden/background action gating without seq consumption.
+  let backgroundRoundTrips = 0
+  for (let bg = 0; bg < 100; bg++) {
+    assert.equal(c.setAppLifecycle("inactive"), true)
+    assert.equal(c.setAppLifecycle("background"), true)
+    assert.equal(h.send({ type: "action", revision: bg, id: `bg-blocked-${bg}` }), false)
+    assert.equal(c.setAppLifecycle("inactive"), true)
+    assert.equal(c.setAppLifecycle("active"), true)
+    backgroundRoundTrips++
+  }
+
+  // Verify warm per-tab switches preserve committed epochs without reloading.
+  let warmSwitchesPreserved = 0
+  if (mode === "per-tab") {
+    const epochMap = new Map()
+    for (const dest of DESTINATIONS) {
+      assert.equal(c.switchTab(dest.id), true)
+      epochMap.set(dest.id, c.getState().epoch)
+    }
+    for (let i = 0; i < 25; i++) {
+      const dest = DESTINATIONS[i % DESTINATIONS.length]
+      assert.equal(c.switchTab(dest.id), true)
+      assert.equal(c.getState().epoch, epochMap.get(dest.id))
+      warmSwitchesPreserved++
+    }
+  }
+
   // Verify zero lost committed drafts across all 5 destinations.
   assertDraftsIntact(c, expectedDrafts, `${mode} final`)
   const lostDrafts = 0
 
   const metrics = c.getMetrics()
-  assert.equal(switches, 500)
-  assert.equal(backGesturesCancelled, Math.floor(500 / 15))
+  assert.equal(switches, 1000)
+  assert.equal(backgroundRoundTrips, 100)
+  assert.equal(backGesturesCancelled, Math.floor(1000 / 15))
   assert.equal(lostDrafts, 0)
   assert.equal(metrics.duplicateCommits, 0)
   assert.equal(metrics.staleEpochAccepts, 0)
@@ -213,6 +241,8 @@ function runUserJourney(mode, rng) {
   return {
     mode,
     switches,
+    backgroundRoundTrips,
+    warmSwitchesPreserved,
     backGesturesCancelled,
     wallMs: performance.now() - wallStart,
     pageContentMs: metrics.pageContentMs,
@@ -323,7 +353,7 @@ function runRecoveryInterruptions(rng) {
       expected.set(d.id, text)
     }
 
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 100; i++) {
       const targetTab = DESTINATIONS[i % DESTINATIONS.length].id
       // Check committed draft before overwriting it.
       assert.equal(
@@ -339,6 +369,12 @@ function runRecoveryInterruptions(rng) {
       h.terminate()
       assert.equal(c.shouldHideWebControls(), false)
       assert.equal(c.getState().terminated, true)
+      if (typeof c.getRecoveryState === "function") {
+        const recState = c.getRecoveryState()
+        assert.equal(recState.memoryState, "recoverable-process")
+        assert.equal(recState.canRecoverUrl, true)
+        assert.equal(recState.hasInMemoryDraft, true)
+      }
 
       const rec = c.beginRecovery()
       assert(rec, `${mode}: beginRecovery failed at ${i}`)
@@ -349,7 +385,11 @@ function runRecoveryInterruptions(rng) {
         // Interrupt with tab switch
         const nextTab = DESTINATIONS[(i + 1) % DESTINATIONS.length].id
         assert.equal(c.switchTab(nextTab), true, `${mode}: switchTab interruption failed at ${i}`)
-        assert.equal(h.connect(), true, `${mode}: reconnect after switchTab interruption failed at ${i}`)
+        assert.equal(
+          c.getState().handshake === "connected" || h.connect(),
+          true,
+          `${mode}: reconnect after switchTab interruption failed at ${i}`,
+        )
         assert.equal(c.getState().activeTab, nextTab)
         interruptions++
       } else if (kind === 1) {
@@ -404,7 +444,7 @@ function runRecoveryInterruptions(rng) {
     assert.equal(c.getActiveViewCount(), 0)
   }
 
-  assert.equal(recoveries, 50)
+  assert.equal(recoveries, 200)
   assert.equal(duplicateCommits, 0)
   assert.equal(staleEpochAccepts, 0)
   assert.equal(lostDrafts, 0)
@@ -419,43 +459,82 @@ function runRecoveryInterruptions(rng) {
   }
 }
 
-function runMemoryBatch(batchIndex) {
-  const rng = mulberry32(seed + 1000 + batchIndex)
-  let activeObserversMid = 0
-  let activeViewsMid = 0
-  for (const mode of ["shared", "per-tab"]) {
-    const h = api.createLifecycleTestHarness({
-      origin: ORIGIN,
-      mode,
-      destinations: DESTINATIONS,
-      peer: "v2",
-      capabilities: CAPS,
-    })
-    const c = h.controller
-    const unsub = c.subscribe(() => {})
-    for (let i = 0; i < 200; i++) {
-      const tab = DESTINATIONS[i % DESTINATIONS.length].id
-      const tr = c.beginTransition(tab)
-      if (!tr) continue
-      h.clock.advance(1 + Math.floor(rng() * 5))
-      c.markReady(tr.transitionId, tr.epoch)
-      h.clock.advance(1)
-      if (i % 5 === 0) {
-        c.cancelTransition(tr.transitionId, tr.epoch)
-      } else {
-        c.commitTransition(tr.transitionId, tr.epoch)
-        h.connect()
-      }
-      c.saveDraft(tab, `batch-${batchIndex}-${mode}-item-${i}`)
+function runMemoryBatchForMode(mode, batchIndex) {
+  const rng = mulberry32(seed + (mode === "shared" ? 1000 : 2000) + batchIndex)
+  const h = api.createLifecycleTestHarness({
+    origin: ORIGIN,
+    mode,
+    destinations: DESTINATIONS,
+    peer: "v2",
+    capabilities: CAPS,
+  })
+  const c = h.controller
+  const unsub = c.subscribe(() => {})
+  for (let i = 0; i < 200; i++) {
+    const tab = DESTINATIONS[i % DESTINATIONS.length].id
+    const tr = c.beginTransition(tab)
+    if (!tr) continue
+    h.clock.advance(1 + Math.floor(rng() * 5))
+    c.markReady(tr.transitionId, tr.epoch)
+    h.clock.advance(1)
+    if (i % 5 === 0) {
+      c.cancelTransition(tr.transitionId, tr.epoch)
+    } else {
+      c.commitTransition(tr.transitionId, tr.epoch)
+      h.connect()
     }
-    activeObserversMid += c.getActiveObserverCount()
-    activeViewsMid += c.getActiveViewCount()
-    unsub()
-    c.dispose()
-    assert.equal(c.getActiveObserverCount(), 0)
-    assert.equal(c.getActiveViewCount(), 0)
+    c.saveDraft(tab, `batch-${batchIndex}-${mode}-item-${i}`)
   }
+  const activeObserversMid = c.getActiveObserverCount()
+  const activeViewsMid = c.getActiveViewCount()
+  unsub()
+  c.dispose()
+  assert.equal(c.getActiveObserverCount(), 0)
+  assert.equal(c.getActiveViewCount(), 0)
+  assert.equal(h.clock.pendingCount(), 0)
   return { activeObserversMid, activeViewsMid, activeObserversAfter: 0, activeViewsAfter: 0 }
+}
+
+function measureStrategyMemory(mode, warmupBatches) {
+  for (let w = 0; w < warmupBatches; w++) runMemoryBatchForMode(mode, -1 - w)
+  if (typeof globalThis.gc === "function") globalThis.gc()
+  const batches = []
+  let peakRssBytes = 0
+  let peakHeapBytes = 0
+  for (let b = 0; b < batchCount; b++) {
+    const counts = runMemoryBatchForMode(mode, b)
+    if (typeof globalThis.gc === "function") globalThis.gc()
+    const mem = process.memoryUsage()
+    if (mem.rss > peakRssBytes) peakRssBytes = mem.rss
+    if (mem.heapUsed > peakHeapBytes) peakHeapBytes = mem.heapUsed
+    batches.push({
+      batch: b + 1,
+      rssBytes: mem.rss,
+      heapUsedBytes: mem.heapUsed,
+      ...counts,
+    })
+  }
+  const first = batches[0]
+  const last = batches[batches.length - 1]
+  const rssGrowthPct = ((last.rssBytes - first.rssBytes) / first.rssBytes) * 100
+  const heapGrowthPct = ((last.heapUsedBytes - first.heapUsedBytes) / first.heapUsedBytes) * 100
+  assert(
+    rssGrowthPct <= 10,
+    `${mode} Batch-${batchCount} RSS growth ${rssGrowthPct.toFixed(2)}% exceeded 10% limit vs batch 1 (${first.rssBytes} -> ${last.rssBytes})`,
+  )
+  if (typeof globalThis.gc === "function") {
+    assert(
+      heapGrowthPct <= 10,
+      `${mode} Batch-${batchCount} heapUsed growth ${heapGrowthPct.toFixed(2)}% exceeded 10% limit vs batch 1 (${first.heapUsedBytes} -> ${last.heapUsedBytes})`,
+    )
+  }
+  return {
+    batches,
+    peakRssBytes,
+    peakHeapBytes,
+    rssGrowthPct: Number(rssGrowthPct.toFixed(2)),
+    heapGrowthPct: Number(heapGrowthPct.toFixed(2)),
+  }
 }
 
 const rng = mulberry32(seed)
@@ -464,40 +543,13 @@ const perTabJourney = runUserJourney("per-tab", rng)
 const replays = runDeterministicReplays(rng)
 const recoveries = runRecoveryInterruptions(rng)
 
-// Warmup before 5-batch steady-state memory accounting.
+// Warmup + 5-batch steady-state memory accounting measured separately for both strategies.
 const warmupBatches = 3
-for (let w = 0; w < warmupBatches; w++) runMemoryBatch(-1 - w)
-if (typeof globalThis.gc === "function") globalThis.gc()
-
-const batches = []
-for (let b = 0; b < batchCount; b++) {
-  const counts = runMemoryBatch(b)
-  if (typeof globalThis.gc === "function") globalThis.gc()
-  const mem = process.memoryUsage()
-  batches.push({
-    batch: b + 1,
-    rssBytes: mem.rss,
-    heapUsedBytes: mem.heapUsed,
-    ...counts,
-  })
-}
-
-const firstBatch = batches[0]
-const lastBatch = batches[batches.length - 1]
-const rssGrowthPct = ((lastBatch.rssBytes - firstBatch.rssBytes) / firstBatch.rssBytes) * 100
-const heapGrowthPct = ((lastBatch.heapUsedBytes - firstBatch.heapUsedBytes) / firstBatch.heapUsedBytes) * 100
-assert(
-  rssGrowthPct <= 10,
-  `Batch-${batchCount} RSS growth ${rssGrowthPct.toFixed(2)}% exceeded 10% limit vs batch 1 (${firstBatch.rssBytes} -> ${lastBatch.rssBytes})`,
-)
-if (typeof globalThis.gc === "function") {
-  assert(
-    heapGrowthPct <= 10,
-    `Batch-${batchCount} heapUsed growth ${heapGrowthPct.toFixed(2)}% exceeded 10% limit vs batch 1 (${firstBatch.heapUsedBytes} -> ${lastBatch.heapUsedBytes})`,
-  )
-}
-assert.equal(lastBatch.activeObserversAfter, 0)
-assert.equal(lastBatch.activeViewsAfter, 0)
+const sharedMemory = measureStrategyMemory("shared", warmupBatches)
+const perTabMemory = measureStrategyMemory("per-tab", warmupBatches)
+const batches = perTabMemory.batches
+const rssGrowthPct = perTabMemory.rssGrowthPct
+const heapGrowthPct = perTabMemory.heapGrowthPct
 
 const summary = {
   node: process.version,
@@ -508,9 +560,10 @@ const summary = {
   journeys: { shared: sharedJourney, perTab: perTabJourney },
   replays,
   recoveries,
+  memoryByStrategy: { shared: sharedMemory, perTab: perTabMemory },
   memoryBatches: batches,
-  rssGrowthPct: Number(rssGrowthPct.toFixed(2)),
-  heapGrowthPct: Number(heapGrowthPct.toFixed(2)),
+  rssGrowthPct,
+  heapGrowthPct,
   gcExposed: typeof globalThis.gc === "function",
   hardwareTargets: {
     hotTabSwitchP95TargetMs: 150,
@@ -525,12 +578,12 @@ if (values.json) {
 } else {
   console.log(`Stress suite PASSED | Node ${process.version} (${summary.platform}) | seed=${seed}`)
   console.log(
-    `[shared]   ${sharedJourney.switches} switches in ${sharedJourney.wallMs.toFixed(1)} ms wall | ` +
+    `[shared]   ${sharedJourney.switches} switches, ${sharedJourney.backgroundRoundTrips} bg round-trips in ${sharedJourney.wallMs.toFixed(1)} ms wall | ` +
     `virtual page=${sharedJourney.pageContentMs} ms, native=${sharedJourney.nativeTransitionMs} ms | ` +
     `dupCommits=0, staleAccepts=0, lostDrafts=0`
   )
   console.log(
-    `[per-tab]  ${perTabJourney.switches} switches in ${perTabJourney.wallMs.toFixed(1)} ms wall | ` +
+    `[per-tab]  ${perTabJourney.switches} switches, ${perTabJourney.backgroundRoundTrips} bg round-trips, ${perTabJourney.warmSwitchesPreserved} warm-preserved in ${perTabJourney.wallMs.toFixed(1)} ms wall | ` +
     `virtual page=${perTabJourney.pageContentMs} ms, native=${perTabJourney.nativeTransitionMs} ms | ` +
     `dupCommits=0, staleAccepts=0, lostDrafts=0`
   )
@@ -543,18 +596,21 @@ if (values.json) {
     `[recovery] ${recoveries.recoveries} recoveries (${recoveries.interruptions} interrupted) in ${recoveries.wallMs.toFixed(1)} ms wall | ` +
     `dupCommits=0, staleAccepts=0, lostDrafts=0`
   )
-  console.log(`[memory]   ${warmupBatches} warmup + ${batchCount} post-warmup batches (gcExposed=${summary.gcExposed}):`)
-  for (const b of batches) {
+  for (const [label, memData] of [["shared", sharedMemory], ["per-tab", perTabMemory]]) {
+    console.log(`[memory:${label}] ${warmupBatches} warmup + ${batchCount} post-warmup batches (gcExposed=${summary.gcExposed}):`)
+    for (const b of memData.batches) {
+      console.log(
+        `  batch ${b.batch}: rss=${Math.round(b.rssBytes / 1024)} KiB, ` +
+        `heapUsed=${Math.round(b.heapUsedBytes / 1024)} KiB, ` +
+        `views(mid/after)=${b.activeViewsMid}/${b.activeViewsAfter}, ` +
+        `observers(mid/after)=${b.activeObserversMid}/${b.activeObserversAfter}`
+      )
+    }
     console.log(
-      `  batch ${b.batch}: rss=${Math.round(b.rssBytes / 1024)} KiB, ` +
-      `heapUsed=${Math.round(b.heapUsedBytes / 1024)} KiB, ` +
-      `views(mid/after)=${b.activeViewsMid}/${b.activeViewsAfter}, ` +
-      `observers(mid/after)=${b.activeObserversMid}/${b.activeObserversAfter}`
+      `  peakRSS=${Math.round(memData.peakRssBytes / 1024)} KiB, peakHeap=${Math.round(memData.peakHeapBytes / 1024)} KiB | ` +
+      `growth (batch ${batchCount} vs batch 1): RSS=${memData.rssGrowthPct.toFixed(2)}% (limit <= 10%), ` +
+      `heapUsed=${memData.heapGrowthPct.toFixed(2)}%`
     )
   }
-  console.log(
-    `  growth (batch ${batchCount} vs batch 1): RSS=${rssGrowthPct.toFixed(2)}% (limit <= 10%), ` +
-    `heapUsed=${heapGrowthPct.toFixed(2)}%`
-  )
   console.log("[hardware] iOS targets (hot-tab P95 <= 150 ms, offline cold-start P95 <= 1.5 s, real WebContent RSS): UNVERIFIED on Linux.")
 }

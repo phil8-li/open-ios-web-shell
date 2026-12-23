@@ -42,8 +42,23 @@
   const drafts = new Map();
   const checkedTasks = new Set();
   const MAX_DRAFT_TABS = 5;
-  const MAX_DRAFT_CHARS = 16384;
+  const MAX_DRAFT_BYTES = 65536;
   const MAX_LOG_ENTRIES = 16;
+  const textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+
+  function utf8ByteLength(text) {
+    if (textEncoder) return textEncoder.encode(text).length;
+    let bytes = text.length;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c < 0x80) continue;
+      if (c < 0x800) bytes++;
+      else if (c < 0xd800 || c > 0xdfff) bytes += 2;
+      else if (c < 0xdc00 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) { bytes += 2; i++; }
+      else bytes += 2;
+    }
+    return bytes;
+  }
 
   // Track epochs that already completed a handshake or were retired by pagehide/bfcache.
   const handshakedEpochs = new Set();
@@ -121,8 +136,8 @@
         el("h1", { textContent: "Field notes" }),
         el("p", { className: "muted", textContent: "No-account demo with no external dependencies. Page-only drafts stay in memory during a session and do not survive a real WebContent termination." }),
         el("label", { for: "home-draft", textContent: "Draft (home — in page memory)" }),
-        el("textarea", { id: "home-draft", "data-draft": "", "data-draft-tab": "home", rows: "6", maxlength: String(MAX_DRAFT_CHARS), placeholder: "Write an observation…", textContent: drafts.has("home") ? getDraft("home") : "Ridge trail check: clear sky, pack spare battery." }),
-        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 16,384 chars. Stored only in page memory (lost on real process restart unless persisted by the host)." }),
+        el("textarea", { id: "home-draft", "data-draft": "", "data-draft-tab": "home", rows: "6", placeholder: "Write an observation…", textContent: drafts.has("home") ? getDraft("home") : "Ridge trail check: clear sky, pack spare battery." }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 65,536 UTF-8 bytes. Stored only in page memory (lost on real process restart unless persisted by the host)." }),
         el("div", { className: "row" }, [
           el("button", { type: "button", className: "primary", "data-action": "open-sheet", "data-sheet-id": "quick-actions", textContent: "Open native sheet" }),
           el("button", { type: "button", "data-action": "haptic", "data-haptic-style": "selection", textContent: "Selection haptic" }),
@@ -172,8 +187,8 @@
         el("h2", { textContent: "Back gesture & focus check" }),
         el("p", { textContent: "Begin an interactive swipe-back gesture from the left edge, then cancel it halfway. Your committed epoch and typed input must stay intact." }),
         el("label", { for: "guide-draft", textContent: "Scratchpad (guide — in page memory)" }),
-        el("textarea", { id: "guide-draft", "data-draft": "", "data-draft-tab": "guide", rows: "4", maxlength: String(MAX_DRAFT_CHARS), placeholder: "Type text, start a swipe-back gesture, then cancel it…", textContent: getDraft("guide") }),
-        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 16,384 chars (page memory only)." }),
+        el("textarea", { id: "guide-draft", "data-draft": "", "data-draft-tab": "guide", rows: "4", placeholder: "Type text, start a swipe-back gesture, then cancel it…", textContent: getDraft("guide") }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 65,536 UTF-8 bytes (page memory only)." }),
       ]));
       wrap.appendChild(el("section", { className: "card", id: "popup-target" }, [
         el("h2", { textContent: "Popup target" }),
@@ -193,8 +208,8 @@
         el("h1", { textContent: "Draft editor" }),
         el("p", { className: "muted", textContent: "Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs; lost on real process restart)." }),
         el("label", { for: "notes-draft", textContent: "Draft (notes — in page memory)" }),
-        el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", maxlength: String(MAX_DRAFT_CHARS), placeholder: "Capture field notes…", textContent: drafts.has("notes") ? getDraft("notes") : "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
-        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 16,384 chars (page memory only)." }),
+        el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", placeholder: "Capture field notes…", textContent: drafts.has("notes") ? getDraft("notes") : "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 65,536 UTF-8 bytes (page memory only)." }),
         el("div", { className: "row" }, [
           el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "note-info", textContent: "Note info sheet" }),
           el("button", { type: "button", "data-action": "clear-drafts", textContent: "Clear in-memory drafts" }),
@@ -231,8 +246,8 @@
       wrap.appendChild(el("section", { className: "card" }, [
         el("h2", { textContent: "Quick note & sheet" }),
         el("label", { for: "tasks-draft", textContent: "Task note (tasks — in page memory)" }),
-        el("textarea", { id: "tasks-draft", "data-draft": "", "data-draft-tab": "tasks", rows: "4", maxlength: String(MAX_DRAFT_CHARS), placeholder: "Add follow-up items…", textContent: getDraft("tasks") }),
-        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 16,384 chars (page memory only)." }),
+        el("textarea", { id: "tasks-draft", "data-draft": "", "data-draft-tab": "tasks", rows: "4", placeholder: "Add follow-up items…", textContent: getDraft("tasks") }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 65,536 UTF-8 bytes (page memory only)." }),
         el("div", { className: "row" }, [
           el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "task-filters", textContent: "Filter sheet" }),
           el("button", { type: "button", "data-action": "haptic", "data-haptic-style": "success", textContent: "Success haptic" }),
@@ -366,16 +381,28 @@
     renderLogs();
   }
 
-  function saveDraft(tab, value) {
-    if (!TAB_IDS.has(tab)) return false;
+  function saveDraftDetailed(tab, value) {
     const text = String(value);
-    if (text.length > MAX_DRAFT_CHARS) return false;
+    const bytes = utf8ByteLength(text);
+    if (!TAB_IDS.has(tab)) {
+      return { ok: false, reason: "unknown-destination", bytes, maxEntryBytes: MAX_DRAFT_BYTES, evictedKey: null, preservedPrevious: false };
+    }
+    const hadPrevious = drafts.has(tab);
+    if (bytes > MAX_DRAFT_BYTES) {
+      return { ok: false, reason: "oversize", bytes, maxEntryBytes: MAX_DRAFT_BYTES, evictedKey: null, preservedPrevious: hadPrevious };
+    }
     drafts.delete(tab);
+    let evictedKey = null;
     if (drafts.size >= MAX_DRAFT_TABS) {
-      drafts.delete(drafts.keys().next().value);
+      evictedKey = drafts.keys().next().value;
+      drafts.delete(evictedKey);
     }
     drafts.set(tab, text);
-    return true;
+    return { ok: true, reason: null, bytes, maxEntryBytes: MAX_DRAFT_BYTES, evictedKey, preservedPrevious: false };
+  }
+
+  function saveDraft(tab, value) {
+    return saveDraftDetailed(tab, value).ok;
   }
 
   function getDraft(tab) {
@@ -693,13 +720,13 @@
       const target = event.target;
       if (!(target instanceof HTMLTextAreaElement) || !target.hasAttribute("data-draft")) return;
       const tab = target.dataset.draftTab || state.activeTab;
-      const saved = saveDraft(tab, target.value);
+      const result = saveDraftDetailed(tab, target.value);
       const panel = target.closest(".shared-panel") || document;
       const status = panel.querySelector("[data-draft-status]");
       if (status) {
-        status.textContent = saved
-          ? `Saved in page memory (${target.value.length.toLocaleString("en-US")} / 16,384 chars) for "${tab}".`
-          : `Not saved to bounded map: ${target.value.length.toLocaleString("en-US")} chars exceeds the 16,384-char limit (kept in editor without truncation).`;
+        status.textContent = result.ok
+          ? `Saved in page memory (${result.bytes.toLocaleString("en-US")} / 65,536 UTF-8 bytes) for "${tab}"${result.evictedKey ? ` (evicted "${result.evictedKey}")` : ""}.`
+          : `Not saved (${result.reason}): ${result.bytes.toLocaleString("en-US")} / 65,536 UTF-8 bytes exceeds limit (${result.preservedPrevious ? "previous draft preserved in memory; " : ""}editor text kept without truncation).`;
       }
     });
 
