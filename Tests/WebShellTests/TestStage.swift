@@ -11,7 +11,7 @@
   @MainActor
   final class TestStage: ShellStage {
     let runtime: ShellRuntime
-    let host = TestHost()
+    let host = HostLog()
     let base: String
     private let window: NSWindow
     private(set) var selected = ""
@@ -95,19 +95,15 @@
     @discardableResult
     func js(_ body: String, in view: WKWebView? = nil) async throws -> String {
       let web = view ?? self.web
-      return try await withCheckedThrowingContinuation { reply in
-        var isOpen = true
-        func finish(_ result: Result<String, any Error>) {
-          guard isOpen else { return }
-          isOpen = false
-          reply.resume(with: result)
-        }
+      return try await withCheckedThrowingContinuation { continuation in
+        let answer = PageAnswer(continuation)
         web.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { result in
-          finish(result.map { "\($0)" })
+          answer.finish(result.map { "\($0)" })
         }
         Task { @MainActor in
           try? await Task.sleep(nanoseconds: 20_000_000_000)
-          finish(.failure(LiveTestError(description: "no answer from the page: \(body.prefix(60))")))
+          answer.finish(
+            .failure(LiveTestError(description: "no answer from the page: \(body.prefix(60))")))
         }
       }
     }
@@ -156,10 +152,25 @@
     }
   }
 
+  /// Takes the first of an answer and a time limit.
+  @MainActor
+  private final class PageAnswer {
+    private var continuation: CheckedContinuation<String, any Error>?
+
+    init(_ continuation: CheckedContinuation<String, any Error>) {
+      self.continuation = continuation
+    }
+
+    func finish(_ result: Result<String, any Error>) {
+      continuation?.resume(with: result)
+      continuation = nil
+    }
+  }
+
   struct LiveTestError: Error, CustomStringConvertible { let description: String }
 
   /// Records what the host app hears.
-  final class TestHost: BridgeProvider, NavigationProvider, HapticProvider, @unchecked Sendable {
+  final class HostLog: BridgeProvider, NavigationProvider, HapticProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [String] = []
     private var refused: [NavigationRefusal] = []

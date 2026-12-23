@@ -58,6 +58,8 @@
     }
     /// Recovery that backgrounding interrupted, to restart when the app is active again.
     private var recoveryToResume: String?
+    /// Tab whose process ended while the app was not active, to recover without a tap.
+    private var lossToRecover: String?
     /// Last reported keyboard frame in screen coordinates. Kept here because the keyboard can
     /// close while its tab is hidden.
     private var keyboardFrame: CGRect?
@@ -105,6 +107,7 @@
       hosts.removeAll()
       snapshots.removeAll()
       recoveryToResume = nil
+      lossToRecover = nil
       coordinator.teardown()
       center.teardown()
     }
@@ -188,6 +191,12 @@
         showRetry(on: host)
       case .show:
         showWeb(on: host)
+        // The page was behind another tab's Retry button and has its session again.
+        if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty,
+          epoch != host.documentEpoch
+        {
+          documentResumed(on: host)
+        }
       case .load(let url, let kind):
         load(url, kind: kind, for: id)
       case .postNavigate(let request):
@@ -262,7 +271,7 @@
     /// WebKit did not start a load for this gesture, so allow the next one.
     func settleBack(_ gestureID: UInt64) { coordinator.settleBack(id: gestureID) }
 
-    func openPopup(_ request: URLRequest, from host: WebViewHost) {
+    func openPopup(_ request: URLRequest, isUserTap: Bool, from host: WebViewHost) {
       let id = host.destinationID
       guard coordinator.canCauseVisibleEffects(id) else { return }
       let decision = NavigationPolicy.popup(
@@ -283,7 +292,7 @@
         // For example a `mailto:` link that asks for a new window.
         refused(
           request.url, because: NavigationRefusal.Reason(.untrustedOrigin, url: request.url),
-          isUserTap: false, on: host)
+          isUserTap: isUserTap, on: host)
       case .cancel:
         break
       }
@@ -360,16 +369,16 @@
       if !host.load(transition) { cancel(transition, on: host) }
     }
 
-    /// Recovers without a tap, unless the tab failed too often in the last minute.
-    private func recoverAutomatically(_ destinationID: String) {
+    /// Recovers without a tap. Returns `false` if the tab failed too often in the last minute.
+    private func recoverAutomatically(_ destinationID: String) -> Bool {
       let now = DispatchTime.now().uptimeNanoseconds
-      var starts = automaticRecoveries[destinationID, default: []]
-      starts.removeAll { now - $0 > Self.automaticRecoveryWindow }
-      if starts.count < Self.maximumAutomaticRecoveries {
-        starts.append(now)
-        recover(destinationID)
+      let starts = automaticRecoveries[destinationID, default: []].filter {
+        now - $0 <= Self.automaticRecoveryWindow
       }
-      automaticRecoveries[destinationID] = starts
+      guard starts.count < Self.maximumAutomaticRecoveries else { return false }
+      automaticRecoveries[destinationID] = starts + [now]
+      recover(destinationID)
+      return true
     }
 
     func recover(_ destinationID: String) {
@@ -527,13 +536,14 @@
       coordinator.handleWebContentProcessTerminated(for: id)
       documentChanged(on: host)
       host.loseDocument()
-      showRetry(on: host)
-      guard options.recoversAutomatically, id == coordinator.activeDestinationID else { return }
-      if coordinator.lifecycleState == .active {
-        recoverAutomatically(id)
-      } else {
-        recoveryToResume = id
+      if options.recoversAutomatically, id == coordinator.activeDestinationID {
+        if coordinator.lifecycleState != .active {
+          lossToRecover = id
+        } else if recoverAutomatically(id) {
+          return
+        }
       }
+      showRetry(on: host)
     }
 
     // MARK: Bridge
@@ -725,9 +735,11 @@
       guard state == .active else { return }
       if let id = recoveryToResume {
         recoveryToResume = nil
-        if id == active {
-          if options.recoversAutomatically { recoverAutomatically(id) } else { recover(id) }
-        }
+        if id == active { recover(id) }
+      }
+      if let id = lossToRecover {
+        lossToRecover = nil
+        if id == active { _ = recoverAutomatically(id) }
       }
       if let host = activeHost {
         publishGeometry(on: host)

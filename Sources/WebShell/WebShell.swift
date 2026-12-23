@@ -17,7 +17,7 @@
   @MainActor
   public final class WebShellController: UITabBarController {
     private nonisolated let runtime: ShellRuntime
-    private nonisolated let observers = ObserverBag()
+    private nonisolated let observers: ObserverBag
     private var pages: [String: WebPage] = [:]
     private weak var questionGate: DialogGate?
     private weak var question: UIAlertController?
@@ -25,6 +25,7 @@
     init(config: ShellConfig, options: ShellOptions) {
       let runtime = ShellRuntime(config: config, options: options)
       self.runtime = runtime
+      observers = ObserverBag()
       super.init(nibName: nil, bundle: nil)
       runtime.stage = self
       installObservers()
@@ -159,17 +160,26 @@
   /// Asks the system for time to finish the draft files, because it may suspend the app at once.
   @MainActor
   private func finishDraftWrites(of runtime: ShellRuntime) {
-    let app = UIApplication.shared
-    var task = UIBackgroundTaskIdentifier.invalid
-    func end() {
-      guard task != .invalid else { return }
-      app.endBackgroundTask(task)
-      task = .invalid
-    }
-    task = app.beginBackgroundTask(withName: "Save drafts") { end() }
+    let time = BackgroundTime(name: "Save drafts")
     Task { @MainActor in
       await runtime.finishDraftWrites(seconds: 5)
-      end()
+      time.end()
+    }
+  }
+
+  /// A background task of the app, ended once by its owner or by the system.
+  @MainActor
+  private final class BackgroundTime {
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String) {
+      task = UIApplication.shared.beginBackgroundTask(withName: name) { self.end() }
+    }
+
+    func end() {
+      guard task != .invalid else { return }
+      UIApplication.shared.endBackgroundTask(task)
+      task = .invalid
     }
   }
 
@@ -261,8 +271,6 @@
   @MainActor
   private final class ObserverBag {
     private var tokens: [any NSObjectProtocol] = []
-
-    nonisolated init() {}
 
     var count: Int { tokens.count }
 

@@ -280,8 +280,23 @@
         let text = await stage.typed
         XCTAssertEqual(text, "unsaved")
         XCTAssertEqual(stage.host.count("commit"), 1)
-        TestSite.isLooping.set(false)
         stage.runtime.teardown()
+
+        // With a bridge the page is connected again.
+        let connected = try TestStage(base: base, tabs: ["home", "loop"]) { $0.sharedWebView = true }
+        try await connected.ready("/p/home")
+        try await connected.type("unsaved")
+        XCTAssertTrue(connected.runtime.openDeepLink(connected.url("/p/loop")))
+        try await connected.until("Retry") { connected.retryTabs.contains("loop") }
+        connected.selectTab("home")
+        let hello = try await connected.js("return JSON.stringify(await p.ask('shell.hello'))")
+        XCTAssertTrue(hello.contains("\"ok\":true"), hello)
+        try await connected.js("p.send('haptic', { style: 'light' }); return 0")
+        try await connected.until("haptic") { connected.host.count("haptic") == 1 }
+        let kept = await connected.typed
+        XCTAssertEqual(kept, "unsaved")
+        TestSite.isLooping.set(false)
+        connected.runtime.teardown()
       }
     }
 

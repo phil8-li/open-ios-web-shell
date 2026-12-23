@@ -286,7 +286,7 @@
       let epoch = documentEpoch
       dispatch(payload) { [weak self] in
         guard let self, self.documentEpoch == epoch else { return }
-        self.openNotices -= 1
+        self.openNotices = max(0, self.openNotices - 1)
       }
     }
 
@@ -411,7 +411,8 @@
       guard let runtime else { return .cancel }
       guard let targetFrame = action.targetFrame else {
         // A link that wants a new window. Cancelling means createWebViewWith is not called too.
-        runtime.openPopup(action.request, from: self)
+        runtime.openPopup(
+          action.request, isUserTap: action.navigationType == .linkActivated, from: self)
         return .cancel
       }
       let refusal = runtime.refusal(of: action, isMainFrame: targetFrame.isMainFrame, on: self)
@@ -601,7 +602,9 @@
       for navigationAction: WKNavigationAction,
       windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-      runtime?.openPopup(navigationAction.request, from: self)
+      runtime?.openPopup(
+        navigationAction.request, isUserTap: navigationAction.navigationType == .linkActivated,
+        from: self)
       return nil
     }
 
