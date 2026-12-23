@@ -719,6 +719,7 @@
     document.addEventListener("input", (event) => {
       const target = event.target;
       if (!(target instanceof HTMLTextAreaElement) || !target.hasAttribute("data-draft")) return;
+      if (target.dataset.clientManaged === "true") return;
       const tab = target.dataset.draftTab || state.activeTab;
       const result = saveDraftDetailed(tab, target.value);
       const panel = target.closest(".shared-panel") || document;

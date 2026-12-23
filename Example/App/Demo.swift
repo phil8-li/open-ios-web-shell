@@ -20,15 +20,29 @@ private struct DemoSheetRequest: Identifiable, Sendable {
   let detents: [SheetDetent]
 }
 
+private struct PendingSafariPrompt: Identifiable, Sendable {
+  let id = UUID()
+  let url: URL
+  let destinationID: String
+}
+
 @MainActor
 private final class DemoShellHolder: ObservableObject {
+  @Published var sharedWebView = false
+  #if DEBUG
+    @Published var enableBridge = true
+  #else
+    @Published var enableBridge = false
+  #endif
   @Published var activeSheet: DemoSheetRequest?
+  @Published var pendingSafari: PendingSafariPrompt?
+  @Published var storageNotice: String?
   weak var shell: WebShellController?
 }
 
 private struct DemoBridgeProvider: BridgeProvider {
   var capabilities: [String] {
-    ["navigation", "viewport", "insets", "lifecycle", "chrome", "haptics", "sheet"]
+    ["navigation", "viewport", "insets", "lifecycle", "chrome", "haptics", "sheet", "requests", "drafts"]
   }
 }
 
@@ -64,7 +78,7 @@ private struct DemoSheetProvider: SheetProvider {
     ),
     "note-info": (
       "Note info",
-      "Drafts live only in page memory. No account or persistent storage is used."
+      "Notes drafts save to this device in Application Support when the bridge is enabled. No account or network sync is used."
     ),
     "task-filters": (
       "Task filters",
@@ -91,14 +105,96 @@ private struct DemoSheetProvider: SheetProvider {
   }
 }
 
+private struct DemoNavigationProvider: NavigationProvider {
+  let onExternalPrompt: @MainActor @Sendable (PendingSafariPrompt) -> Void
+
+  func didRequestExternalURL(_ url: URL, destinationID: String) {
+    promptIfSupported(url: url, destinationID: destinationID)
+  }
+
+  func didRefuseNavigation(_ refusal: NavigationRefusal) {
+    guard let url = refusal.url else { return }
+    switch refusal.reason {
+    case .untrustedOrigin, .externalScheme, .download:
+      guard refusal.isUserTap else { return }
+      promptIfSupported(url: url, destinationID: refusal.destinationID)
+    case .httpStatus, .unsupportedType, .deniedByHost, .unansweredTabChange:
+      break
+    }
+  }
+
+  private func promptIfSupported(url: URL, destinationID: String) {
+    guard let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel"
+    else { return }
+    let prompt = PendingSafariPrompt(url: url, destinationID: destinationID)
+    Task { @MainActor in
+      onExternalPrompt(prompt)
+    }
+  }
+}
+
+private struct DemoRequestProvider: RequestProvider {
+  private struct ShareParams: Decodable, Sendable {
+    let text: String
+  }
+
+  private struct ShareReply: Encodable, Sendable {
+    let shared: Bool
+  }
+
+  let presenter: @MainActor @Sendable () -> UIViewController?
+
+  var methods: [String] { ["share"] }
+
+  @MainActor
+  func respond(to request: ShellRequest) async throws -> any Encodable & Sendable {
+    guard request.method == "share" else {
+      throw ShellRequestError(.unsupported, "Method \"\(request.method)\" is not supported by Demo.")
+    }
+    let params = try request.decode(ShareParams.self)
+    let trimmed = params.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw ShellRequestError(.invalid, "Write some text before sharing.")
+    }
+    guard let host = presenter() else {
+      throw ShellRequestError(.inactive, "No active view controller is on screen to present the share sheet.")
+    }
+    return await withCheckedContinuation { continuation in
+      let activity = UIActivityViewController(activityItems: [params.text], applicationActivities: nil)
+      if let popover = activity.popoverPresentationController {
+        popover.sourceView = host.view
+        popover.sourceRect = CGRect(
+          x: host.view.bounds.midX,
+          y: host.view.bounds.midY,
+          width: 1,
+          height: 1
+        )
+      }
+      var resumed = false
+      activity.completionWithItemsHandler = { _, completed, _, _ in
+        guard !resumed else { return }
+        resumed = true
+        continuation.resume(returning: ShareReply(shared: completed))
+      }
+      host.present(activity, animated: true)
+    }
+  }
+}
+
 @MainActor
 private struct DemoRootView: View {
   @StateObject private var holder = DemoShellHolder()
-  @State private var sharedWebView = false
-  @State private var enableBridge = false
 
   private var originConfig: (origin: String, allowLoopback: Bool, allowsDemoBridge: Bool) {
     #if DEBUG
+      let args = ProcessInfo.processInfo.arguments
+      if let idx = args.firstIndex(of: "-DemoOrigin"), idx + 1 < args.count {
+        let candidate = args[idx + 1]
+        if let parsed = URL(string: candidate), parsed.host == "127.0.0.1" {
+          return (candidate, true, true)
+        }
+      }
       return ("http://127.0.0.1:8080", true, true)
     #else
       // https://example.org is a placeholder, not a host-controlled origin.
@@ -111,7 +207,7 @@ private struct DemoRootView: View {
     let config = originConfig
     VStack(spacing: 0) {
       HStack(spacing: 12) {
-        Picker("Shell mode", selection: $sharedWebView) {
+        Picker("Shell mode", selection: $holder.sharedWebView) {
           Text("Per-Tab").tag(false)
           Text("Shared").tag(true)
         }
@@ -119,13 +215,15 @@ private struct DemoRootView: View {
         .labelsHidden()
         .frame(maxWidth: 180)
         .accessibilityLabel("Shell mode")
+        .accessibilityIdentifier("demo-mode-picker")
 
         Spacer(minLength: 8)
 
-        Toggle("Bridge", isOn: $enableBridge)
+        Toggle("Bridge", isOn: $holder.enableBridge)
           .labelsHidden()
           .disabled(!config.allowsDemoBridge)
           .accessibilityLabel("Enable opt-in bridge")
+          .accessibilityIdentifier("demo-bridge-toggle")
         Text("Bridge")
           .font(.subheadline)
           .foregroundStyle(.secondary)
@@ -134,16 +232,26 @@ private struct DemoRootView: View {
       .padding(.vertical, 8)
       .background(Color(uiColor: .secondarySystemBackground))
 
+      if let storageNotice = holder.storageNotice {
+        Text(storageNotice)
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          .background(Color(uiColor: .tertiarySystemBackground))
+      }
+
       Divider()
 
       ShellContainer(
         origin: config.origin,
         allowLoopback: config.allowLoopback,
-        sharedWebView: sharedWebView,
-        enableBridge: enableBridge && config.allowsDemoBridge,
+        sharedWebView: holder.sharedWebView,
+        enableBridge: holder.enableBridge && config.allowsDemoBridge,
         holder: holder
       )
-      .id("\(sharedWebView)-\(enableBridge && config.allowsDemoBridge)")
+      .id("\(config.origin)-\(holder.sharedWebView)-\(holder.enableBridge && config.allowsDemoBridge)")
       .ignoresSafeArea(edges: .bottom)
     }
     .onOpenURL { url in
@@ -152,22 +260,51 @@ private struct DemoRootView: View {
       }
     }
     .sheet(item: $holder.activeSheet) { request in
-      VStack(spacing: 12) {
-        Text(request.title)
-          .font(.headline)
-        Text(request.message)
-          .font(.body)
-          .multilineTextAlignment(.center)
-        Text("Destination: \(request.destinationID)")
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-        Button("Done") {
-          holder.activeSheet = nil
+      NavigationStack {
+        ScrollView {
+          VStack(spacing: 12) {
+            Text(request.message)
+              .font(.body)
+              .multilineTextAlignment(.center)
+            Text("Destination: \(request.destinationID)")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(20)
         }
-        .buttonStyle(.borderedProminent)
+        .navigationTitle(request.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Done") {
+              holder.activeSheet = nil
+            }
+            .accessibilityIdentifier("demo-sheet-done")
+          }
+        }
       }
-      .padding(20)
       .presentationDetents(detentSet(for: request.detents))
+      .presentationDragIndicator(.visible)
+    }
+    .alert(
+      "Open in Safari?",
+      isPresented: Binding(
+        get: { holder.pendingSafari != nil },
+        set: { if !$0 { holder.pendingSafari = nil } }
+      ),
+      presenting: holder.pendingSafari
+    ) { prompt in
+      Button("Open in Safari") {
+        let url = prompt.url
+        holder.pendingSafari = nil
+        UIApplication.shared.open(url)
+      }
+      Button("Cancel", role: .cancel) {
+        holder.pendingSafari = nil
+      }
+    } message: { prompt in
+      Text(prompt.url.absoluteString)
     }
   }
 
@@ -222,6 +359,15 @@ private struct ShellContainer: UIViewControllerRepresentable {
     .init(id: "settings", title: "Settings", path: "/settings.html"),
   ]
 
+  private static func draftsDirectory() -> URL? {
+    guard let support = FileManager.default.urls(
+      for: .applicationSupportDirectory, in: .userDomainMask
+    ).first else {
+      return nil
+    }
+    return support.appendingPathComponent("WebShellDemoDrafts", isDirectory: true)
+  }
+
   func makeUIViewController(context: Context) -> UITabBarController {
     do {
       let config = try ShellConfig(
@@ -230,12 +376,27 @@ private struct ShellContainer: UIViewControllerRepresentable {
         allowLoopback: allowLoopback
       )
       var options = ShellOptions(sharedWebView: sharedWebView)
+      options.navigationProvider = DemoNavigationProvider { [weak holder] prompt in
+        holder?.pendingSafari = prompt
+      }
       if enableBridge {
         options.bridgeProvider = DemoBridgeProvider()
         options.hapticProvider = DemoHapticProvider()
         options.sheetProvider = DemoSheetProvider { [weak holder] request in
           holder?.activeSheet = request
         }
+        options.requestProvider = DemoRequestProvider { [weak holder] in
+          holder?.shell
+        }
+        let storage: (any DraftPersistence)? = Self.draftsDirectory().map {
+          FileDraftStorage(directory: $0)
+        }
+        options.drafts = ShellDraftOptions(
+          storage: storage,
+          storageFailed: { [weak holder] failure in
+            holder?.storageNotice = "Draft storage \(failure.operation.rawValue) failed: \(failure.message)"
+          }
+        )
       }
       let controller = makeWebShell(config, options: options)
       holder.shell = controller as? WebShellController
@@ -257,6 +418,8 @@ private struct ShellContainer: UIViewControllerRepresentable {
     notice.view.backgroundColor = .systemBackground
     let label = UILabel()
     label.text = message
+    label.font = UIFont.preferredFont(forTextStyle: .body)
+    label.adjustsFontForContentSizeCategory = true
     label.numberOfLines = 0
     label.textAlignment = .center
     label.translatesAutoresizingMaskIntoConstraints = false
