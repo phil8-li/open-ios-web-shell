@@ -1,0 +1,207 @@
+import Foundation
+
+/// Names one draft. Swift treats "é" and "e" plus an accent as equal, but the page and a file name do
+/// not. So names and texts are compared by their bytes.
+struct DraftID: Hashable, Sendable {
+  let destinationID: String
+  let key: String
+
+  static func == (lhs: DraftID, rhs: DraftID) -> Bool {
+    lhs.key.hasSameBytes(as: rhs.key) && lhs.destinationID.hasSameBytes(as: rhs.destinationID)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    for var part in [destinationID, key] {
+      part.withUTF8 {
+        hasher.combine($0.count)
+        hasher.combine(bytes: UnsafeRawBufferPointer($0))
+      }
+    }
+  }
+}
+
+extension DraftRecord {
+  var id: DraftID { DraftID(destinationID: destinationID, key: key) }
+}
+
+extension String {
+  func hasSameBytes(as other: String) -> Bool {
+    var lhs = self
+    var rhs = other
+    return lhs.withUTF8 { a in
+      rhs.withUTF8 { b in
+        a.count == b.count && (a.isEmpty || memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0)
+      }
+    }
+  }
+}
+
+extension Date {
+  /// Draft files keep milliseconds. A record in memory has the same precision, so it is equal to
+  /// the record that a later start reads.
+  var wholeMilliseconds: Date {
+    Date(timeIntervalSinceReferenceDate: (timeIntervalSinceReferenceDate * 1_000).rounded() / 1_000)
+  }
+}
+
+/// The drafts in memory, with a revision for each. It decides; it does not store or report.
+struct DraftBook: Equatable, Sendable {
+  enum Limit: String, Sendable {
+    case entryBytes = "entry-bytes"
+    case totalBytes = "total-bytes"
+    case entries
+  }
+
+  enum SaveOutcome: Equatable, Sendable {
+    case saved(DraftRecord), unchanged(DraftRecord)
+    case conflict(revision: Int, current: DraftRecord?)
+    case refused(revision: Int, limit: Limit, size: Int, max: Int)
+  }
+
+  /// How many revision numbers of removed drafts are remembered one by one.
+  static let maxRemoved = 1_000
+  /// A page reads a revision as a JavaScript number.
+  private static let revisions = 1..<(1 << 52)
+
+  let limits: DraftLimits
+  private var entries: [DraftID: DraftRecord] = [:]
+  private var removed: [DraftID: Int] = [:]
+  /// The revision of a draft that has no number here. It never goes down.
+  private var floor = 0
+  private(set) var totalBytes = 0
+
+  init(limits: DraftLimits) { self.limits = limits }
+
+  var count: Int { entries.count }
+
+  /// Newest first.
+  var records: [DraftRecord] { entries.values.sorted(by: Self.isNewer) }
+
+  func record(destinationID: String, key: String) -> DraftRecord? {
+    entries[DraftID(destinationID: destinationID, key: key)]
+  }
+
+  /// The number that the next page save must name as its base.
+  func revision(destinationID: String, key: String) -> Int {
+    revision(DraftID(destinationID: destinationID, key: key))
+  }
+
+  private func revision(_ id: DraftID) -> Int { entries[id]?.revision ?? removed[id] ?? floor }
+
+  /// `base` is the revision that the writer saw last. `nil` is the host app's own save, which always
+  /// replaces what is stored. Nothing changes unless the outcome is `saved`.
+  mutating func save(
+    _ text: String, destinationID: String, key: String, base: Int?, now: Date
+  ) -> SaveOutcome {
+    let id = DraftID(destinationID: destinationID, key: key)
+    let current = entries[id]
+    let revision = revision(id)
+    if let current, current.text.hasSameBytes(as: text) { return .unchanged(current) }
+    if let base, base != revision { return .conflict(revision: revision, current: current) }
+
+    let size = text.utf8.count
+    let total = totalBytes - (current?.text.utf8.count ?? 0) + size
+    if size > limits.entryBytes {
+      return .refused(revision: revision, limit: .entryBytes, size: size, max: limits.entryBytes)
+    }
+    if total > limits.totalBytes {
+      return .refused(revision: revision, limit: .totalBytes, size: total, max: limits.totalBytes)
+    }
+    if current == nil, entries.count >= limits.entries {
+      return .refused(
+        revision: revision, limit: .entries, size: entries.count + 1, max: limits.entries)
+    }
+    let record = DraftRecord(
+      destinationID: destinationID, key: key, text: text, revision: revision + 1,
+      savedAt: now.wholeMilliseconds)
+    entries[id] = record
+    removed[id] = nil
+    totalBytes = total
+    return .saved(record)
+  }
+
+  /// Returns the revision after the remove. A draft that never existed keeps its number.
+  @discardableResult
+  mutating func remove(destinationID: String, key: String) -> Int {
+    let id = DraftID(destinationID: destinationID, key: key)
+    guard let number = entries[id]?.revision ?? removed[id] else { return floor }
+    totalBytes -= entries[id]?.text.utf8.count ?? 0
+    entries[id] = nil
+    retire(id, at: number + 1)
+    return number + 1
+  }
+
+  /// Every number that any draft had is now in the past.
+  mutating func removeAll() {
+    let newest = max(entries.values.map(\.revision).max() ?? 0, removed.values.max() ?? 0)
+    if newest > 0 { floor = max(floor, newest + 1) }
+    entries = [:]
+    removed = [:]
+    totalBytes = 0
+  }
+
+  /// Takes over what a storage held, newest first, inside the limits. What the host saved or removed
+  /// before this call wins. The caller deletes the `expired` records from the storage; the refused
+  /// ones stay there.
+  mutating func restore(
+    _ records: [DraftRecord], now: Date, expiresAfter: TimeInterval?
+  ) -> (kept: Int, expired: [DraftRecord], refused: Int) {
+    let own = Set(entries.keys).union(removed.keys)
+    var seen = Set<DraftID>()
+    var kept = 0
+    var refused = 0
+    var expired: [DraftRecord] = []
+    for record in records.sorted(by: Self.isNewer) {
+      let id = record.id
+      guard Self.revisions.contains(record.revision), seen.insert(id).inserted else {
+        refused += 1
+        continue
+      }
+      let size = record.text.utf8.count
+      if own.contains(id) {
+        raise(id, above: record.revision)
+      } else if let expiresAfter, now.timeIntervalSince(record.savedAt) > expiresAfter {
+        expired.append(record)
+        retire(id, at: record.revision + 1)
+      } else if size > limits.entryBytes || totalBytes + size > limits.totalBytes
+        || entries.count >= limits.entries
+      {
+        refused += 1
+        retire(id, at: record.revision)
+      } else {
+        entries[id] = record
+        totalBytes += size
+        kept += 1
+      }
+    }
+    return (kept, expired, refused)
+  }
+
+  private mutating func raise(_ id: DraftID, above revision: Int) {
+    if let entry = entries[id] {
+      guard entry.revision <= revision else { return }
+      entries[id] = DraftRecord(
+        destinationID: entry.destinationID, key: entry.key, text: entry.text,
+        revision: revision + 1, savedAt: entry.savedAt)
+    } else if let number = removed[id] {
+      removed[id] = max(number, revision + 1)
+    }
+  }
+
+  /// Remembers the number of a draft that is not here any more. When the list is full, the smallest
+  /// number goes into `floor`, so a late save with an old base is still a conflict.
+  private mutating func retire(_ id: DraftID, at revision: Int) {
+    removed[id] = revision
+    guard removed.count > Self.maxRemoved,
+      let smallest = removed.min(by: { $0.value < $1.value })
+    else { return }
+    removed[smallest.key] = nil
+    floor = max(floor, smallest.value)
+  }
+
+  private static func isNewer(_ lhs: DraftRecord, _ rhs: DraftRecord) -> Bool {
+    if lhs.savedAt != rhs.savedAt { return lhs.savedAt > rhs.savedAt }
+    if lhs.revision != rhs.revision { return lhs.revision > rhs.revision }
+    return (lhs.destinationID, lhs.key) < (rhs.destinationID, rhs.key)
+  }
+}
