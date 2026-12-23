@@ -2,7 +2,7 @@
 
 > Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript helpers validate messages between your web pages and the app.
 
-1–5 native tabs · 2 protocol versions (v1 and v2) · 44 Node tests · 69 XCTest methods
+1–5 native tabs · 2 protocol versions (v1 and v2) · 45 Node tests · 70 XCTest methods
 
 ## Who is it for?
 

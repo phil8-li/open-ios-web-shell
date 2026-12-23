@@ -1464,6 +1464,13 @@ test("draft store parity: 65,536 UTF-8 byte boundary (ASCII & 3-byte CJK), 6th-e
   })
   assert.equal(c.getDraft("home")?.draft, cjkExact)
   assert.equal(c.saveDraftDetailed("unknown", "x").reason, "unknown-destination")
+  // Exact optional property compatibility: explicit undefined options fall back to defaults.
+  const storeUndefined = api.createWarmTabStateStore({
+    maxTabs: undefined,
+    maxEntryBytes: undefined,
+    byteAccounting: undefined,
+  })
+  assert.equal(storeUndefined.set("home", { draft: "ok" }), true)
   c.dispose()
   assert.equal(c.saveDraftDetailed("home", "x").reason, "disposed")
 })
@@ -1615,4 +1622,78 @@ test("background and inactive lifecycles block action, navigate, menu, haptic, a
     assert.equal(h.send({ type: "action", revision: 1, id: "save", seq: 1 }), true)
     c.dispose()
   }
+})
+
+test("per-tab hidden load cannot take over selection and shared getRecoveryState resolves per-destination URL", () => {
+  // Mirror Swift testAHiddenLoadCannotTakeOverTheSelection in per-tab mode.
+  const h = api.createLifecycleTestHarness({ ...config, mode: "per-tab" })
+  const c = h.controller
+  const guide = c.beginTransition("guide")
+  assert(guide)
+  assert.equal(c.markReady(guide.transitionId, guide.epoch), true)
+  // User selects notes before guide finishes committing.
+  assert.equal(c.switchTab("notes"), true)
+  const notesEpoch = c.getState().epoch
+  assert.equal(c.getState().activeTab, "notes")
+  assert.equal(c.getState().url, `${origin}/notes`)
+  assert.equal(c.getState().pending, null)
+  // Hidden guide commits in its own slot without hijacking activeTab or counting a duplicate commit.
+  assert.equal(c.commitTransition(guide.transitionId, guide.epoch), true)
+  assert.equal(c.getState().activeTab, "notes")
+  assert.equal(c.getState().epoch, notesEpoch)
+  assert.equal(c.getState().url, `${origin}/notes`)
+  assert.equal(c.getState().pending, null)
+  assert.equal(c.getMetrics().duplicateCommits, 0)
+  assert.equal(c.getMetrics().rejectedCommits, 0)
+  // Switching to guide later uses the warm hidden-committed document without reloading.
+  assert.equal(c.switchTab("guide"), true)
+  assert.equal(c.getState().epoch, guide.epoch)
+  assert.equal(c.getState().url, `${origin}/guide`)
+  assert.equal(c.getMetrics().duplicateCommits, 0)
+
+  // Also verify when switching to an ALREADY warm tab while another tab has a pending load.
+  const tasks = c.beginTransition("tasks", `${origin}/tasks/1`)
+  assert(tasks)
+  assert.equal(c.markReady(tasks.transitionId, tasks.epoch), true)
+  assert.equal(c.switchTab("notes"), true)
+  assert.equal(c.getState().activeTab, "notes")
+  assert.equal(c.getState().epoch, notesEpoch)
+  assert.equal(c.getState().pending, null)
+  assert.equal(c.commitTransition(tasks.transitionId, tasks.epoch), true)
+  assert.equal(c.getState().activeTab, "notes")
+  assert.equal(c.getState().epoch, notesEpoch)
+  assert.equal(c.getMetrics().duplicateCommits, 0)
+  assert.equal(c.switchTab("tasks"), true)
+  assert.equal(c.getState().epoch, tasks.epoch)
+  assert.equal(c.getState().url, `${origin}/tasks/1`)
+  // Re-committing an already committed transition is rejected (never counted as duplicateCommit).
+  assert.equal(c.commitTransition(tasks.transitionId, tasks.epoch), false)
+  assert.equal(c.getMetrics().duplicateCommits, 0)
+  assert.equal(c.getMetrics().rejectedCommits, 1)
+  c.dispose()
+
+  // Shared mode getRecoveryState resolves each destination's own recovery URL, not active shared slot URL.
+  const sh = api.createLifecycleTestHarness({ ...config, mode: "shared" })
+  const sc = sh.controller
+  assert.equal(sc.routeDeepLink(`${origin}/home/42`), true)
+  assert.equal(sc.switchTab("notes"), true)
+  assert.equal(sc.getState().activeTab, "notes")
+  assert.equal(sc.getState().url, `${origin}/notes`)
+  assert.equal(sc.getRecoveryState("notes").recoveryUrl, `${origin}/notes`)
+  assert.equal(sc.getRecoveryState("home").recoveryUrl, `${origin}/home/42`)
+  assert.equal(sc.getRecoveryState("guide").recoveryUrl, `${origin}/guide`)
+
+  // Unsaved-edit termination on notes in shared mode attributes unsaved loss to notes, not home.
+  assert.equal(sh.connect(), true)
+  assert.equal(sc.setFocus("notes-input", 0, 3), true)
+  sh.terminate()
+  const notesState = sc.getRecoveryState("notes")
+  assert.equal(notesState.memoryState, "unrecoverable-memory")
+  assert.equal(notesState.reason, "unsaved-webcontent-lost")
+  assert.equal(notesState.recoveryUrl, `${origin}/notes`)
+  const homeState = sc.getRecoveryState("home")
+  assert.equal(homeState.memoryState, "recoverable-process")
+  assert.equal(homeState.reason, "process-terminated")
+  assert.equal(homeState.recoveryUrl, `${origin}/home/42`)
+  sc.dispose()
 })

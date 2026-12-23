@@ -1093,6 +1093,21 @@ final class ShellCoordinatorTests: XCTestCase {
     XCTAssertFalse(tornDown.canRecoverURL)
     XCTAssertNil(tornDown.recoveryURL)
     XCTAssertFalse(tornDown.hasInMemoryDraft)
+
+    // Shared web view resolves per-destination recovery URLs and scopes unsaved loss to the active tab.
+    var shared = try connectedShell(.sharedWebView)
+    shared.noteCurrentURL(url("/home/42"), for: "home")
+    try follow(shared.selectDestination("notes"), epoch: "sh-notes", in: &shared)
+    XCTAssertEqual(shared.recoveryState(for: "home").recoveryURL, url("/home/42"))
+    XCTAssertEqual(shared.recoveryState(for: "guide").recoveryURL, url("/guide"))
+    XCTAssertEqual(shared.recoveryState(for: "notes").recoveryURL, url("/notes"))
+    shared.setEditing(true, for: "notes")
+    shared.handleWebContentProcessTerminated(for: "notes")
+    XCTAssertEqual(shared.recoveryState(for: "notes").memoryState, .unrecoverableMemory)
+    XCTAssertEqual(shared.recoveryState(for: "notes").reason, .unsavedWebContentLost)
+    XCTAssertEqual(shared.recoveryState(for: "home").memoryState, .recoverableProcess)
+    XCTAssertEqual(shared.recoveryState(for: "home").reason, .processTerminated)
+    XCTAssertEqual(shared.recoveryState(for: "home").recoveryURL, url("/home/42"))
   }
 
   func testProvisionalNavigationTrackerHandlesNilWebViewURLAndSingleResponseCancel() throws {
@@ -1143,6 +1158,66 @@ final class ShellCoordinatorTests: XCTestCase {
       shell.commit(transitionID: okTransition.id, epoch: okTransition.epoch, url: url("/ok")),
       .applied)
     XCTAssertTrue(tracker.commit(11).isDuplicate)
+    XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
+  }
+
+  func testProvisionalNavigationTrackerRetainsRetirementAcrossResetAndLargeLoadCounts() throws {
+    var shell = try connectedShell(.perTab)
+    var tracker = ProvisionalNavigationTracker()
+
+    // Commit token 1 so committedToken remains pinned across many subsequent failed loads.
+    let initial = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: url("/start"), kind: .link, epoch: "p0"))
+    tracker.recordRequested(token: 1, transition: initial)
+    XCTAssertEqual(tracker.resolveProvisionalStart(token: 1, webViewURL: url("/start")), .promoteRequested(initial))
+    tracker.markStarted(token: 1, transition: initial)
+    XCTAssertEqual(shell.markReady(transitionID: initial.id, epoch: initial.epoch), .applied)
+    XCTAssertEqual(tracker.commit(1).transition, initial)
+    XCTAssertEqual(shell.commit(transitionID: initial.id, epoch: initial.epoch), .applied)
+
+    // Retire 80 loads (>64) via disallowed responses; early tombstones must never be dropped.
+    for index in 2...81 {
+      let token = UInt64(index)
+      let target = url("/err/\(index)")
+      tracker.recordAllowedMainFrameAction(url: target, kind: .link, isSameDocument: false)
+      XCTAssertEqual(
+        tracker.resolveProvisionalStart(token: token, webViewURL: nil),
+        .beginPageLoad(url: target, kind: .link))
+      let tr = try XCTUnwrap(
+        shell.begin(destinationID: "home", url: target, kind: .link, epoch: "err-\(index)"))
+      tracker.markStarted(token: token, transition: tr)
+      let cancelled = try XCTUnwrap(tracker.cancelStartedForDisallowedResponse())
+      XCTAssertEqual(shell.cancel(transitionID: cancelled.id, epoch: cancelled.epoch), .applied)
+    }
+    XCTAssertFalse(tracker.isRetired(1))
+    XCTAssertTrue(tracker.commit(1).isDuplicate)
+    XCTAssertTrue(tracker.isRetired(2))
+    XCTAssertEqual(tracker.resolveProvisionalStart(token: 2, webViewURL: url("/err/2")), .ignore)
+    XCTAssertNil(tracker.fail(2).transition)
+
+    // A new monotonic token after >64 retirements still starts cleanly.
+    tracker.recordAllowedMainFrameAction(url: url("/after80"), kind: .link, isSameDocument: false)
+    XCTAssertEqual(
+      tracker.resolveProvisionalStart(token: 82, webViewURL: nil),
+      .beginPageLoad(url: url("/after80"), kind: .link))
+    let active = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: url("/after80"), kind: .link, epoch: "after80"))
+    tracker.markStarted(token: 82, transition: active)
+
+    // resetForLostDocument() must retain retirement of previously seen tokens (including 82 & 1).
+    tracker.resetForLostDocument()
+    XCTAssertTrue(tracker.isRetired(1))
+    XCTAssertTrue(tracker.isRetired(2))
+    XCTAssertTrue(tracker.isRetired(82))
+    XCTAssertEqual(tracker.resolveProvisionalStart(token: 82, webViewURL: url("/after80")), .ignore)
+    XCTAssertNil(tracker.fail(82).transition)
+    XCTAssertFalse(tracker.fail(82).isCommitted)
+
+    // A brand-new monotonic token after reset starts cleanly.
+    tracker.recordAllowedMainFrameAction(url: url("/recovered"), kind: .recovery, isSameDocument: false)
+    XCTAssertEqual(
+      tracker.resolveProvisionalStart(token: 83, webViewURL: nil),
+      .beginPageLoad(url: url("/recovered"), kind: .recovery))
     XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
   }
 }

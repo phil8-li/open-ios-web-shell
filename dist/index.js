@@ -1132,7 +1132,7 @@ export function createShellLifecycleController(config) {
     let lifecycle = "active";
     let disposed = false;
     let viewport = { width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, keyboard: 0 };
-    let issued = 0, committed = 0;
+    let issued = 0;
     const journal = [];
     let cursor = 0;
     const stacks = new Map();
@@ -1160,6 +1160,7 @@ export function createShellLifecycleController(config) {
         epoch: initial ? initialEpoch : "",
         url: start.get(tab),
         hasDocument: initial,
+        committedTransitionId: 0,
         terminated: false,
         chrome: false,
         focus: null,
@@ -1172,7 +1173,7 @@ export function createShellLifecycleController(config) {
         timer: undefined,
         version: null,
         lastLossReason: null,
-        lostUnsavedDraft: false,
+        lostUnsavedDraftTab: null,
     });
     if (mode === "shared") {
         slots.set("", createSlot("", activeTab, true));
@@ -1183,6 +1184,11 @@ export function createShellLifecycleController(config) {
         }
     }
     const activeSlot = () => slots.get(slotKey(activeTab));
+    const recoveryUrlFor = (tab) => {
+        const slot = slots.get(slotKey(tab));
+        const current = mode === "per-tab" || tab === activeTab ? slot.url : null;
+        return resolveRetryUrl(current, last.get(tab), start.get(tab), origin, policy);
+    };
     const shouldHideWebControls = () => {
         const slot = activeSlot();
         return !disposed && !slot.terminated && slot.version === 2 && slot.chrome;
@@ -1194,7 +1200,7 @@ export function createShellLifecycleController(config) {
             return slot.pending;
         if (latestPendingSlotKey !== null) {
             const pending = slots.get(latestPendingSlotKey)?.pending ?? null;
-            if (pending)
+            if (pending && pending.activates)
                 return pending;
         }
         return null;
@@ -1293,12 +1299,17 @@ export function createShellLifecycleController(config) {
         if (latestPendingSlotKey === slot.key)
             latestPendingSlotKey = null;
     }
-    function interruptOtherRecoveries(selectingTab) {
+    function interruptLoads(selectingTab, demoteOtherActivates = true) {
         for (const slot of slots.values()) {
             if (!slot.pending || slot.pending.tab === selectingTab)
                 continue;
             if (mode === "shared" || slot.pending.kind === "recovery") {
                 discardSlotPending(slot);
+            }
+            else if (demoteOtherActivates) {
+                slot.pending.activates = false;
+                if (latestPendingSlotKey === slot.key)
+                    latestPendingSlotKey = null;
             }
         }
     }
@@ -1321,15 +1332,17 @@ export function createShellLifecycleController(config) {
             metrics.rejectedOrigin++;
             return null;
         }
-        interruptOtherRecoveries(tab);
+        const activates = (kind === "navigate" || (kind === "back" && mode === "shared")) && tab !== activeTab;
+        interruptLoads(tab, activates);
         const slot = slots.get(slotKey(tab));
         discardSlotPending(slot);
         const transitionId = ++issued;
         slot.pending = {
             transitionId, epoch: `${initialEpoch}:${transitionId}`, tab, url: new URL(next).href,
-            kind, started: clock.now(), ready: null,
+            kind, started: clock.now(), ready: null, activates,
         };
-        latestPendingSlotKey = slot.key;
+        if (activates || slot.key === slotKey(activeTab))
+            latestPendingSlotKey = slot.key;
         const result = descriptor(slot.pending);
         notify();
         return result;
@@ -1371,9 +1384,9 @@ export function createShellLifecycleController(config) {
         slot.pending = null;
         if (latestPendingSlotKey === slot.key)
             latestPendingSlotKey = null;
-        if (id <= committed)
+        if (id <= slot.committedTransitionId)
             metrics.duplicateCommits++;
-        committed = id;
+        slot.committedTransitionId = id;
         metrics.pageContentMs += Math.max(0, item.ready - item.started);
         metrics.nativeTransitionMs += Math.max(0, clock.now() - item.ready);
         if (item.kind === "back")
@@ -1395,18 +1408,21 @@ export function createShellLifecycleController(config) {
         }
         if (mode === "shared")
             views.clear();
-        activeTab = item.tab;
-        touchTab(activeTab);
-        views.add(activeTab);
+        if (item.activates) {
+            interruptLoads(item.tab, true);
+            activeTab = item.tab;
+            touchTab(activeTab);
+        }
+        views.add(item.tab);
         slot.hasDocument = true;
         slot.url = item.url;
-        last.set(activeTab, slot.url);
+        last.set(item.tab, slot.url);
         slot.terminated = false;
         slot.lastLossReason = null;
-        slot.lostUnsavedDraft = false;
+        slot.lostUnsavedDraftTab = null;
         if (item.kind === "recovery") {
-            draftCapacityIssues.delete(activeTab);
-            if (drafts.peek(activeTab))
+            draftCapacityIssues.delete(item.tab);
+            if (drafts.peek(item.tab))
                 metrics.restoredDrafts++;
         }
         record(item, "committed");
@@ -1422,7 +1438,7 @@ export function createShellLifecycleController(config) {
             metrics.rejectedUnknownTab++;
             return false;
         }
-        interruptOtherRecoveries(tab);
+        interruptLoads(tab, true);
         const targetSlot = slots.get(slotKey(tab));
         if (tab === activeTab && !targetSlot.terminated) {
             if (targetSlot.pending)
@@ -1465,7 +1481,7 @@ export function createShellLifecycleController(config) {
         invalidateSlot(slot);
         slot.terminated = true;
         slot.lastLossReason = "process-terminated";
-        slot.lostUnsavedDraft = hadUnsaved;
+        slot.lostUnsavedDraftTab = hadUnsaved ? activeTab : null;
         slot.sheet = null;
         views.delete(activeTab);
         notify();
@@ -1474,7 +1490,7 @@ export function createShellLifecycleController(config) {
         const slot = activeSlot();
         if (!slot.terminated)
             return null;
-        const target = resolveRetryUrl(slot.url, last.get(activeTab), start.get(activeTab), origin, policy);
+        const target = recoveryUrlFor(activeTab);
         return target ? begin(activeTab, target, "recovery") : null;
     }
     function setAppLifecycle(state) {
@@ -1556,7 +1572,7 @@ export function createShellLifecycleController(config) {
                 }
             }
         }
-        const slot = activeSlot();
+        const slot = frame.tab !== undefined ? slots.get(slotKey(frame.tab)) : activeSlot();
         if (slot.terminated || !slot.version)
             return false;
         const source = frame.sourceOrigin;
@@ -1635,9 +1651,9 @@ export function createShellLifecycleController(config) {
         }
         const slot = slots.get(slotKey(tab));
         const hasInMemoryDraft = drafts.peek(tab) !== undefined;
-        const recoveryUrl = resolveRetryUrl(slot.url, last.get(tab), start.get(tab), origin, policy);
+        const recoveryUrl = recoveryUrlFor(tab);
         if (slot.terminated) {
-            if (slot.lostUnsavedDraft && !hasInMemoryDraft) {
+            if (slot.lostUnsavedDraftTab === tab && !hasInMemoryDraft) {
                 return {
                     tab, memoryState: "unrecoverable-memory", reason: "unsaved-webcontent-lost",
                     canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft: false,
@@ -1686,7 +1702,7 @@ export function createShellLifecycleController(config) {
             slot.epoch = "";
             slot.terminated = false;
             slot.lastLossReason = "clean-view-evicted";
-            slot.lostUnsavedDraft = false;
+            slot.lostUnsavedDraftTab = null;
             slot.focus = slot.selection = null;
             slot.sheet = null;
             views.delete(id);

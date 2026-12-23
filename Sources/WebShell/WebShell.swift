@@ -713,6 +713,11 @@
     /// Monotonic identity per live `WKNavigation`, weakly keyed so deallocated navigations
     /// are reclaimed automatically without `ObjectIdentifier` reuse collisions.
     private let navigationIDs = NSMapTable<WKNavigation, NSNumber>.weakToStrongObjects()
+    /// Weak set of retired `WKNavigation` instances retained across `loseDocument()` and
+    /// arbitrary load counts until WebKit deallocates them.
+    private let retiredNavigations = NSHashTable<WKNavigation>.weakObjects()
+    private weak var requestedNavigation: WKNavigation?
+    private weak var startedNavigation: WKNavigation?
     private var nextNavigationID: UInt64 = 0
 
     private var handshakeGeneration = TimeoutGeneration()
@@ -813,6 +818,14 @@
     func loseDocument() {
       cancelTimers()
       cancelDialog()
+      if let prev = requestedNavigation {
+        retiredNavigations.add(prev)
+        requestedNavigation = nil
+      }
+      if let prev = startedNavigation {
+        retiredNavigations.add(prev)
+        startedNavigation = nil
+      }
       tracker.resetForLostDocument()
       stagedHandshake = nil
       committedHandshake = nil
@@ -829,12 +842,24 @@
         navigation = web.reload()
       }
       navigation = navigation ?? web.load(URLRequest(url: transition.url))
-      guard let token = navigationToken(navigation) else { return false }
+      guard let navigation, let token = navigationToken(navigation) else { return false }
+      if let prev = requestedNavigation, prev !== navigation {
+        retiredNavigations.add(prev)
+      }
+      requestedNavigation = navigation
       tracker.recordRequested(token: token, transition: transition)
       return true
     }
 
     func stopLoading() {
+      if let prev = requestedNavigation {
+        retiredNavigations.add(prev)
+        requestedNavigation = nil
+      }
+      if let prev = startedNavigation {
+        retiredNavigations.add(prev)
+        startedNavigation = nil
+      }
       tracker.stopLoading()
       web.stopLoading()
       restoreCommittedHandshake()
@@ -943,6 +968,10 @@
         if targetFrame.isMainFrame,
           let cancelled = tracker.cancelMainFrameAction(url: action.request.url)
         {
+          if let prev = requestedNavigation {
+            retiredNavigations.add(prev)
+            requestedNavigation = nil
+          }
           runtime.cancel(cancelled, on: self)
         }
         return .cancel
@@ -993,6 +1022,10 @@
       // Clear and retire the active load once so WebKit's subsequent error-102 callback does
       // not double-cancel and inflate metrics.rejectedStaleCallbacks.
       if let cancelled = tracker.cancelStartedForDisallowedResponse() {
+        if let prev = startedNavigation {
+          retiredNavigations.add(prev)
+          startedNavigation = nil
+        }
         runtime.cancel(cancelled, on: self)
       }
       return .cancel
@@ -1003,20 +1036,39 @@
     func webView(
       _ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!
     ) {
-      guard let runtime, let token = navigationToken(navigation) else { return }
+      guard let runtime, let navigation, !retiredNavigations.contains(navigation),
+        let token = navigationToken(navigation)
+      else { return }
       switch tracker.resolveProvisionalStart(token: token, webViewURL: webView.url) {
       case .ignore:
         return
       case .promoteRequested(let transition):
-        tracker.markStarted(
-          token: token, transition: runtime.isCurrent(transition) ? transition : nil)
+        requestedNavigation = nil
+        if let prev = startedNavigation, prev !== navigation {
+          retiredNavigations.add(prev)
+        }
+        let active = runtime.isCurrent(transition) ? transition : nil
+        startedNavigation = active == nil ? nil : navigation
+        tracker.markStarted(token: token, transition: active)
       case .beginPageLoad(let url, let kind):
+        if let prev = requestedNavigation, prev !== navigation {
+          retiredNavigations.add(prev)
+          requestedNavigation = nil
+        }
+        if let prev = startedNavigation, prev !== navigation {
+          retiredNavigations.add(prev)
+        }
         let transition = runtime.beginPageLoad(url, kind: kind, on: self)
+        startedNavigation = transition == nil ? nil : navigation
         tracker.markStarted(token: token, transition: transition)
       }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+      if let navigation {
+        if navigation === startedNavigation { startedNavigation = nil }
+        if navigation === requestedNavigation { requestedNavigation = nil }
+      }
       let result = tracker.commit(navigationToken(navigation))
       if result.isDuplicate { return }
       cancelDialog()
@@ -1044,6 +1096,11 @@
 
     private func loadFailed(_ navigation: WKNavigation?, error: Error) {
       if let navigation, navigation === backNavigation { settleBack() }
+      if let navigation {
+        if navigation === startedNavigation { startedNavigation = nil }
+        if navigation === requestedNavigation { requestedNavigation = nil }
+        if retiredNavigations.contains(navigation) { return }
+      }
       let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
       let outcome = tracker.fail(navigationToken(navigation))
       if let transition = outcome.transition {

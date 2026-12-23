@@ -1027,9 +1027,9 @@ export type WarmTabState = { draft: string; scrollX?: number; scrollY?: number }
 export type WarmTabSnapshot = [string, WarmTabState][]
 export type WarmTabByteAccounting = "json-entry" | "utf8-draft"
 export type WarmTabStoreOptions = {
-  maxTabs?: number
-  maxEntryBytes?: number
-  byteAccounting?: WarmTabByteAccounting
+  maxTabs?: number | undefined
+  maxEntryBytes?: number | undefined
+  byteAccounting?: WarmTabByteAccounting | undefined
 }
 export type WarmTabSaveFailureReason =
   | "invalid-tab"
@@ -1316,7 +1316,7 @@ export type ShellConfig = ShellOriginOptions & {
   supportedVersions?: readonly BridgeProtocolVersion[]
   timeoutMs?: number
 }
-export type ShellFrameInfo = { isMainFrame: boolean; sourceOrigin: string; tab?: string }
+export type ShellFrameInfo = { isMainFrame: boolean; sourceOrigin: string; tab?: string | undefined }
 export type ShellViewport = Omit<ViewportEvent, "type" | "seq">
 export type ShellLifecycle = "active" | "inactive" | "background"
 export type ShellMemoryState = "healthy" | "recoverable-process" | "unrecoverable-memory"
@@ -1397,24 +1397,26 @@ export function createShellLifecycleController(config: ShellConfig) {
     setTimeout: (fn: () => void, ms: number) => globalThis.setTimeout(fn, ms),
     clearTimeout: (id: number) => globalThis.clearTimeout(id),
   }
+  type PendingTransition = ShellTransition & Timing & { activates: boolean }
   type Slot = {
     key: string
     epoch: string
     url: string
     hasDocument: boolean
+    committedTransitionId: number
     terminated: boolean
     chrome: boolean
     focus: string | null
     selection: [number, number] | null
     mayHoldDraft: boolean
     sheet: ShellState["sheet"]
-    pending: (ShellTransition & Timing) | null
+    pending: PendingTransition | null
     reader: BatchReader<BridgeEvent<string>>
     handshake: HandshakeController
     timer: number | undefined
     version: BridgeProtocolVersion | null
     lastLossReason: ShellMemoryReason | null
-    lostUnsavedDraft: boolean
+    lostUnsavedDraftTab: string | null
   }
   const slotKey = (tab: string) => mode === "shared" ? "" : tab
   let activeTab = destinations[0].id
@@ -1422,7 +1424,7 @@ export function createShellLifecycleController(config: ShellConfig) {
   let lifecycle: ShellLifecycle = "active"
   let disposed = false
   let viewport: ShellViewport = { width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, keyboard: 0 }
-  let issued = 0, committed = 0
+  let issued = 0
   const journal: HistoryEntry[] = []
   let cursor = 0
   const stacks = new Map<string, Location[]>()
@@ -1449,6 +1451,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     epoch: initial ? initialEpoch : "",
     url: start.get(tab)!,
     hasDocument: initial,
+    committedTransitionId: 0,
     terminated: false,
     chrome: false,
     focus: null,
@@ -1461,7 +1464,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     timer: undefined,
     version: null,
     lastLossReason: null,
-    lostUnsavedDraft: false,
+    lostUnsavedDraftTab: null,
   })
   if (mode === "shared") {
     slots.set("", createSlot("", activeTab, true))
@@ -1471,18 +1474,23 @@ export function createShellLifecycleController(config: ShellConfig) {
     }
   }
   const activeSlot = (): Slot => slots.get(slotKey(activeTab))!
+  const recoveryUrlFor = (tab: string): string | null => {
+    const slot = slots.get(slotKey(tab))!
+    const current = mode === "per-tab" || tab === activeTab ? slot.url : null
+    return resolveRetryUrl(current, last.get(tab), start.get(tab)!, origin, policy)
+  }
   const shouldHideWebControls = () => {
     const slot = activeSlot()
     return !disposed && !slot.terminated && slot.version === 2 && slot.chrome
   }
   const descriptor = ({ transitionId, epoch, tab, url, kind }: ShellTransition): ShellTransition =>
     ({ transitionId, epoch, tab, url, kind })
-  const currentPending = (): (ShellTransition & Timing) | null => {
+  const currentPending = (): PendingTransition | null => {
     const slot = activeSlot()
     if (slot.pending) return slot.pending
     if (latestPendingSlotKey !== null) {
       const pending = slots.get(latestPendingSlotKey)?.pending ?? null
-      if (pending) return pending
+      if (pending && pending.activates) return pending
     }
     return null
   }
@@ -1571,11 +1579,14 @@ export function createShellLifecycleController(config: ShellConfig) {
     slot.pending = null
     if (latestPendingSlotKey === slot.key) latestPendingSlotKey = null
   }
-  function interruptOtherRecoveries(selectingTab: string) {
+  function interruptLoads(selectingTab: string, demoteOtherActivates = true) {
     for (const slot of slots.values()) {
       if (!slot.pending || slot.pending.tab === selectingTab) continue
       if (mode === "shared" || slot.pending.kind === "recovery") {
         discardSlotPending(slot)
+      } else if (demoteOtherActivates) {
+        slot.pending.activates = false
+        if (latestPendingSlotKey === slot.key) latestPendingSlotKey = null
       }
     }
   }
@@ -1590,15 +1601,16 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (!acceptsTab(tab)) { metrics.rejectedUnknownTab++; return null }
     const next = target ?? last.get(tab) ?? start.get(tab)!
     if (!trusted(next)) { metrics.rejectedOrigin++; return null }
-    interruptOtherRecoveries(tab)
+    const activates = (kind === "navigate" || (kind === "back" && mode === "shared")) && tab !== activeTab
+    interruptLoads(tab, activates)
     const slot = slots.get(slotKey(tab))!
     discardSlotPending(slot)
     const transitionId = ++issued
     slot.pending = {
       transitionId, epoch: `${initialEpoch}:${transitionId}`, tab, url: new URL(next).href,
-      kind, started: clock.now(), ready: null,
+      kind, started: clock.now(), ready: null, activates,
     }
-    latestPendingSlotKey = slot.key
+    if (activates || slot.key === slotKey(activeTab)) latestPendingSlotKey = slot.key
     const result = descriptor(slot.pending)
     notify()
     return result
@@ -1635,8 +1647,8 @@ export function createShellLifecycleController(config: ShellConfig) {
     }
     slot.pending = null
     if (latestPendingSlotKey === slot.key) latestPendingSlotKey = null
-    if (id <= committed) metrics.duplicateCommits++
-    committed = id
+    if (id <= slot.committedTransitionId) metrics.duplicateCommits++
+    slot.committedTransitionId = id
     metrics.pageContentMs += Math.max(0, item.ready - item.started)
     metrics.nativeTransitionMs += Math.max(0, clock.now() - item.ready)
     if (item.kind === "back") stack(item.tab).pop()
@@ -1652,18 +1664,21 @@ export function createShellLifecycleController(config: ShellConfig) {
       beginSlotSession(slot)
     }
     if (mode === "shared") views.clear()
-    activeTab = item.tab
-    touchTab(activeTab)
-    views.add(activeTab)
+    if (item.activates) {
+      interruptLoads(item.tab, true)
+      activeTab = item.tab
+      touchTab(activeTab)
+    }
+    views.add(item.tab)
     slot.hasDocument = true
     slot.url = item.url
-    last.set(activeTab, slot.url)
+    last.set(item.tab, slot.url)
     slot.terminated = false
     slot.lastLossReason = null
-    slot.lostUnsavedDraft = false
+    slot.lostUnsavedDraftTab = null
     if (item.kind === "recovery") {
-      draftCapacityIssues.delete(activeTab)
-      if (drafts.peek(activeTab)) metrics.restoredDrafts++
+      draftCapacityIssues.delete(item.tab)
+      if (drafts.peek(item.tab)) metrics.restoredDrafts++
     }
     record(item, "committed")
     notify()
@@ -1674,7 +1689,7 @@ export function createShellLifecycleController(config: ShellConfig) {
   function switchTab(tab: string): boolean {
     if (disposed || lifecycle !== "active") return false
     if (!acceptsTab(tab)) { metrics.rejectedUnknownTab++; return false }
-    interruptOtherRecoveries(tab)
+    interruptLoads(tab, true)
     const targetSlot = slots.get(slotKey(tab))!
     if (tab === activeTab && !targetSlot.terminated) {
       if (targetSlot.pending) cancelTransition(targetSlot.pending.transitionId, targetSlot.pending.epoch)
@@ -1714,7 +1729,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     invalidateSlot(slot)
     slot.terminated = true
     slot.lastLossReason = "process-terminated"
-    slot.lostUnsavedDraft = hadUnsaved
+    slot.lostUnsavedDraftTab = hadUnsaved ? activeTab : null
     slot.sheet = null
     views.delete(activeTab)
     notify()
@@ -1722,7 +1737,7 @@ export function createShellLifecycleController(config: ShellConfig) {
   function beginRecovery() {
     const slot = activeSlot()
     if (!slot.terminated) return null
-    const target = resolveRetryUrl(slot.url, last.get(activeTab), start.get(activeTab)!, origin, policy)
+    const target = recoveryUrlFor(activeTab)
     return target ? begin(activeTab, target, "recovery") : null
   }
   function setAppLifecycle(state: ShellLifecycle) {
@@ -1788,7 +1803,7 @@ export function createShellLifecycleController(config: ShellConfig) {
         }
       }
     }
-    const slot = activeSlot()
+    const slot = frame.tab !== undefined ? slots.get(slotKey(frame.tab))! : activeSlot()
     if (slot.terminated || !slot.version) return false
     const source = frame.sourceOrigin
     if (typeof source !== "string" || !trusted(source) || new URL(source).origin !== new URL(slot.url).origin) {
@@ -1856,9 +1871,9 @@ export function createShellLifecycleController(config: ShellConfig) {
     }
     const slot = slots.get(slotKey(tab))!
     const hasInMemoryDraft = drafts.peek(tab) !== undefined
-    const recoveryUrl = resolveRetryUrl(slot.url, last.get(tab), start.get(tab)!, origin, policy)
+    const recoveryUrl = recoveryUrlFor(tab)
     if (slot.terminated) {
-      if (slot.lostUnsavedDraft && !hasInMemoryDraft) {
+      if (slot.lostUnsavedDraftTab === tab && !hasInMemoryDraft) {
         return {
           tab, memoryState: "unrecoverable-memory", reason: "unsaved-webcontent-lost",
           canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft: false,
@@ -1903,7 +1918,7 @@ export function createShellLifecycleController(config: ShellConfig) {
       slot.epoch = ""
       slot.terminated = false
       slot.lastLossReason = "clean-view-evicted"
-      slot.lostUnsavedDraft = false
+      slot.lostUnsavedDraftTab = null
       slot.focus = slot.selection = null
       slot.sheet = null
       views.delete(id)

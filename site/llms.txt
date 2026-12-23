@@ -10,7 +10,7 @@
 
 ## Facts
 
-1–5 native tabs · 2 protocol versions (v1 and v2) · 44 Node tests · 69 XCTest methods
+1–5 native tabs · 2 protocol versions (v1 and v2) · 45 Node tests · 70 XCTest methods
 
 - WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Authentication, message injection and persistent storage belong to the app.
 - @phil8-li/open-ios-web-shell: TypeScript helpers, Node.js 24+ for tests. The browser demo is not an iOS runtime.

@@ -326,7 +326,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     var viewport: ShellViewport?
     var insetBottom: Double?
     var lastLossReason: ShellMemoryReason?
-    var lostUnsavedDraft = false
+    var lostUnsavedDraftDestinationID: String?
 
     mutating func resetDocumentState() {
       viewport = nil
@@ -457,7 +457,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     let hasDraft = drafts.draft(for: destinationID) != nil
     let targetURL = recoveryURL(for: destinationID)
     if slot.needsRecovery {
-      if slot.lostUnsavedDraft && !hasDraft {
+      if slot.lostUnsavedDraftDestinationID == destinationID && !hasDraft {
         return ShellRecoveryState(
           destinationID: destinationID,
           memoryState: .unrecoverableMemory,
@@ -629,7 +629,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     slot.hasDocument = true
     slot.needsRecovery = false
     slot.lastLossReason = nil
-    slot.lostUnsavedDraft = false
+    slot.lostUnsavedDraftDestinationID = nil
     slot.resetDocumentState()
 
     var shown = transition.destinationID
@@ -704,7 +704,7 @@ public struct ShellCoordinator: Equatable, Sendable {
   }
 
   private mutating func loseDocument(
-    _ key: String, reason: ShellMemoryReason, lostUnsavedDraft: Bool = false
+    _ key: String, reason: ShellMemoryReason, lostUnsavedDraftDestinationID: String? = nil
   ) {
     guard var slot = slots[key] else { return }
     slot.session.invalidate()
@@ -712,7 +712,7 @@ public struct ShellCoordinator: Equatable, Sendable {
     slot.documentDestinationID = nil
     slot.needsRecovery = true
     slot.lastLossReason = reason
-    slot.lostUnsavedDraft = lostUnsavedDraft
+    slot.lostUnsavedDraftDestinationID = lostUnsavedDraftDestinationID
     slot.resetDocumentState()
     slots[key] = slot
     if key == slotKey(for: activeDestinationID) { clearBack() }
@@ -1023,7 +1023,9 @@ public struct ShellCoordinator: Equatable, Sendable {
       if interrupted.kind != .recovery { failedURLs[interrupted.destinationID] = interrupted.url }
       discardProvisional(key)
     }
-    loseDocument(key, reason: .processTerminated, lostUnsavedDraft: hadUnsavedDraft)
+    loseDocument(
+      key, reason: .processTerminated,
+      lostUnsavedDraftDestinationID: hadUnsavedDraft ? destinationID : nil)
   }
 
   /// Begins reloading the active tab after a failure. Interrupting it leaves the tab
@@ -1123,7 +1125,7 @@ public struct ShellCoordinator: Equatable, Sendable {
       slot.isLive = false
       slot.historyDepth = 0
       slot.lastLossReason = .cleanViewEvicted
-      slot.lostUnsavedDraft = false
+      slot.lostUnsavedDraftDestinationID = nil
       slot.resetDocumentState()
       slots[id] = slot
       evicted.append(id)
@@ -1170,17 +1172,45 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
   private(set) var requested: Tracked?
   private(set) var started: Tracked?
   private(set) var committedToken: UInt64?
-  private var retired: [UInt64] = []
+  private var retired: Set<UInt64> = []
+  private var retiredThrough: UInt64?
+  private var highestSeenToken: UInt64?
   private(set) var nextKind: ShellTransitionKind = .link
   private(set) var nextActionURL: URL?
 
+  private mutating func observe(_ token: UInt64) {
+    highestSeenToken = highestSeenToken.map { max($0, token) } ?? token
+  }
+
+  func isRetired(_ token: UInt64) -> Bool {
+    if token == committedToken { return false }
+    if let retiredThrough, token <= retiredThrough { return true }
+    return retired.contains(token)
+  }
+
   private mutating func retire(_ token: UInt64) {
-    guard !retired.contains(token) else { return }
-    retired.append(token)
-    if retired.count > 64 { retired.removeFirst(retired.count - 64) }
+    observe(token)
+    if let retiredThrough, token <= retiredThrough { return }
+    retired.insert(token)
+    if retired.count > 64 { compactRetired() }
+  }
+
+  private mutating func compactRetired() {
+    let minPending = [requested?.token, started?.token].compactMap { $0 }.min()
+    if let minPending {
+      guard minPending > 0 else { return }
+      let floor = minPending - 1
+      let cutoff = retiredThrough.map { max($0, floor) } ?? floor
+      retiredThrough = cutoff
+      retired = retired.filter { $0 > cutoff }
+    } else if let highest = highestSeenToken {
+      retiredThrough = retiredThrough.map { max($0, highest) } ?? highest
+      retired.removeAll()
+    }
   }
 
   mutating func recordRequested(token: UInt64, transition: ShellTransition) {
+    observe(token)
     if let requested { retire(requested.token) }
     requested = Tracked(token: token, transition: transition)
   }
@@ -1205,7 +1235,8 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
   }
 
   mutating func resolveProvisionalStart(token: UInt64, webViewURL: URL?) -> StartResolution {
-    guard !retired.contains(token) else { return .ignore }
+    observe(token)
+    guard !isRetired(token), token != committedToken else { return .ignore }
     let kind = nextKind
     let actionURL = nextActionURL
     nextKind = .link
@@ -1216,12 +1247,15 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
         return .promoteRequested(load.transition)
       }
       guard load.hasReachedPage else { return .ignore }
+      retire(load.token)
       requested = nil
     }
     return .beginPageLoad(url: actionURL ?? webViewURL, kind: kind)
   }
 
   mutating func markStarted(token: UInt64, transition: ShellTransition?) {
+    observe(token)
+    if let prev = started, prev.token != token { retire(prev.token) }
     started = transition.map { Tracked(token: token, transition: $0) }
   }
 
@@ -1247,6 +1281,7 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
   }
 
   mutating func commit(_ token: UInt64?) -> (isDuplicate: Bool, transition: ShellTransition?) {
+    if let token { observe(token) }
     if let token, token == committedToken { return (true, nil) }
     nextActionURL = nil
     let transition = takeLoad(token)
@@ -1255,8 +1290,10 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
   }
 
   mutating func fail(_ token: UInt64?) -> (transition: ShellTransition?, isCommitted: Bool) {
+    if let token { observe(token) }
     let transition = takeLoad(token)
     let isCommitted = token != nil && token == committedToken
+    if let token, transition != nil { retire(token) }
     if transition != nil || isCommitted { nextActionURL = nil }
     return (transition, isCommitted)
   }
@@ -1270,6 +1307,12 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
   }
 
   mutating func resetForLostDocument() {
+    if let requested { observe(requested.token) }
+    if let started { observe(started.token) }
+    if let committedToken { observe(committedToken) }
+    if let highest = highestSeenToken {
+      retiredThrough = retiredThrough.map { max($0, highest) } ?? highest
+    }
     requested = nil
     started = nil
     committedToken = nil

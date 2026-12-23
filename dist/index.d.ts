@@ -238,9 +238,9 @@ export type WarmTabState = {
 export type WarmTabSnapshot = [string, WarmTabState][];
 export type WarmTabByteAccounting = "json-entry" | "utf8-draft";
 export type WarmTabStoreOptions = {
-    maxTabs?: number;
-    maxEntryBytes?: number;
-    byteAccounting?: WarmTabByteAccounting;
+    maxTabs?: number | undefined;
+    maxEntryBytes?: number | undefined;
+    byteAccounting?: WarmTabByteAccounting | undefined;
 };
 export type WarmTabSaveFailureReason = "invalid-tab" | "invalid-state" | "oversize" | "unknown-destination" | "disposed";
 export type WarmTabSaveResult = {
@@ -312,7 +312,7 @@ export type ShellConfig = ShellOriginOptions & {
 export type ShellFrameInfo = {
     isMainFrame: boolean;
     sourceOrigin: string;
-    tab?: string;
+    tab?: string | undefined;
 };
 export type ShellViewport = Omit<ViewportEvent, "type" | "seq">;
 export type ShellLifecycle = "active" | "inactive" | "background";
