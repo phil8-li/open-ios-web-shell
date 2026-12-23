@@ -55,7 +55,14 @@ const server = http.createServer((req, res) => {
     return
   }
 
-  const url = new URL(req.url ?? "/", "http://127.0.0.1")
+  let url
+  try {
+    url = new URL(req.url ?? "/", "http://127.0.0.1")
+  } catch {
+    res.writeHead(400, { "content-type": "text/plain; charset=utf-8" })
+    res.end("Bad Request\n")
+    return
+  }
   const pathname = url.pathname
 
   let filePath = null

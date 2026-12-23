@@ -143,6 +143,23 @@ private struct DemoRequestProvider: RequestProvider {
     let shared: Bool
   }
 
+  @MainActor
+  private final class ShareContinuationBox {
+    var continuation: CheckedContinuation<ShareReply, Error>?
+
+    func resume(returning reply: ShareReply) {
+      guard let c = continuation else { return }
+      continuation = nil
+      c.resume(returning: reply)
+    }
+
+    func resume(throwing error: Error) {
+      guard let c = continuation else { return }
+      continuation = nil
+      c.resume(throwing: error)
+    }
+  }
+
   let presenter: @MainActor @Sendable () -> UIViewController?
 
   var methods: [String] { ["share"] }
@@ -157,28 +174,42 @@ private struct DemoRequestProvider: RequestProvider {
     guard !trimmed.isEmpty else {
       throw ShellRequestError(.invalid, "Write some text before sharing.")
     }
-    guard let host = presenter() else {
+    guard let host = presenter(), host.view.window != nil else {
       throw ShellRequestError(.inactive, "No active view controller is on screen to present the share sheet.")
     }
-    return await withCheckedContinuation { continuation in
-      let activity = UIActivityViewController(activityItems: [params.text], applicationActivities: nil)
-      if let popover = activity.popoverPresentationController {
-        popover.sourceView = host.view
-        popover.sourceRect = CGRect(
-          x: host.view.bounds.midX,
-          y: host.view.bounds.midY,
-          width: 1,
-          height: 1
-        )
-      }
-      var resumed = false
-      activity.completionWithItemsHandler = { _, completed, _, _ in
-        guard !resumed else { return }
-        resumed = true
-        continuation.resume(returning: ShareReply(shared: completed))
-      }
-      host.present(activity, animated: true)
+    guard host.presentedViewController == nil else {
+      throw ShellRequestError(.busy, "Another sheet is already open; dismiss it before sharing.")
     }
+    let box = ShareContinuationBox()
+    let activity = UIActivityViewController(activityItems: [params.text], applicationActivities: nil)
+    if let popover = activity.popoverPresentationController {
+      popover.sourceView = host.view
+      popover.sourceRect = CGRect(
+        x: host.view.bounds.midX,
+        y: host.view.bounds.midY,
+        width: 1,
+        height: 1
+      )
+    }
+    let reply: ShareReply = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ShareReply, Error>) in
+        box.continuation = continuation
+        activity.completionWithItemsHandler = { _, completed, _, _ in
+          Task { @MainActor in
+            box.resume(returning: ShareReply(shared: completed))
+          }
+        }
+        host.present(activity, animated: true)
+      }
+    } onCancel: {
+      Task { @MainActor in
+        if host.presentedViewController === activity {
+          activity.dismiss(animated: false)
+        }
+        box.resume(throwing: CancellationError())
+      }
+    }
+    return reply
   }
 }
 

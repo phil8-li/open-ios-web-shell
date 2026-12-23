@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const BASE_COMMIT = "300d5ea"
+const BASE_COMMIT = "300d5ea13766645a655ffb211b40537a033a0152"
 const { values } = parseArgs({
   options: {
     strict: { type: "boolean", default: false },

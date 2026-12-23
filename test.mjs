@@ -1882,11 +1882,294 @@ test("200 seeded event sequences match Swift ShellCoordinator across tab, epoch 
     const recoveryReasons = Object.fromEntries(
       table.destinations.map((d) => [d.id, c.getRecoveryState(d.id).reason]),
     )
+    const recoveryUrls = Object.fromEntries(
+      table.destinations.map((d) => [
+        d.id,
+        (c.getRecoveryState(d.id).recoveryUrl ?? "null").replace(/^(https:\/\/[^/]+)$/, "$1/"),
+      ]),
+    )
     assert.equal(tab, item.expected.tab, `case ${item.id} (${item.mode}): activeTab`)
     assert.deepEqual(epochOrder, item.expected.epochOrder, `case ${item.id} (${item.mode}): epochOrder`)
     assert.deepEqual(commitResults, item.expected.commitResults, `case ${item.id} (${item.mode}): commitResults`)
     assert.equal(recoveryReasons[tab], item.expected.recoveryReason, `case ${item.id} (${item.mode}): recoveryReason`)
     assert.deepEqual(recoveryReasons, item.expected.recoveryReasons, `case ${item.id} (${item.mode}): recoveryReasons`)
+    assert.deepEqual(recoveryUrls, item.expected.recoveryUrls, `case ${item.id} (${item.mode}): recoveryUrls`)
     c.dispose()
+  }
+})
+
+test("backgrounding ends an open back gesture in both shared and per-tab modes", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode })
+    const c = h.controller
+    const nav = c.beginTransition("home", `${origin}/p1`)
+    assert.ok(nav)
+    assert.equal(c.markReady(nav.transitionId, nav.epoch), true)
+    assert.equal(c.commitTransition(nav.transitionId, nav.epoch), true)
+    const back = c.beginBackGesture()
+    assert.ok(back)
+    assert.equal(c.setAppLifecycle("background"), true)
+    assert.equal(c.getState().pending, null)
+    assert.equal(c.setAppLifecycle("active"), true)
+    assert.equal(c.commitBackGesture(back.transitionId, back.epoch), false)
+    assert.equal(c.getState().url, `${origin}/p1`)
+    c.dispose()
+  }
+})
+
+test("termination during a provisional load recovers to the pending target URL", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode })
+    const c = h.controller
+    const p1 = c.beginTransition("home", `${origin}/p1`)
+    assert.ok(p1)
+    assert.equal(c.markReady(p1.transitionId, p1.epoch), true)
+    assert.equal(c.commitTransition(p1.transitionId, p1.epoch), true)
+
+    const p2 = c.beginTransition("home", `${origin}/p2`)
+    assert.ok(p2)
+    c.handleWebContentTermination()
+    assert.equal(c.getRecoveryState("home").recoveryUrl, `${origin}/p2`)
+
+    const rec = c.beginRecovery()
+    assert.ok(rec)
+    assert.equal(rec.url, `${origin}/p2`)
+    assert.equal(c.markReady(rec.transitionId, rec.epoch), true)
+    assert.equal(c.commitTransition(rec.transitionId, rec.epoch), true)
+    assert.equal(c.getState().url, `${origin}/p2`)
+    c.dispose()
+  }
+})
+
+test("Example/serve.mjs answers 400 on malformed request URLs without crashing", async () => {
+  const { spawn } = await import("node:child_process")
+  const net = await import("node:net")
+  const { fileURLToPath } = await import("node:url")
+  const serverPath = fileURLToPath(new URL("./Example/serve.mjs", import.meta.url))
+  const child = spawn(process.execPath, [serverPath, "--port", "0"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  let dead = null
+  child.on("exit", (code) => { dead = code })
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let buf = ""
+      child.stdout.on("data", (chunk) => {
+        buf += chunk
+        const m = /127\.0\.0\.1:(\d+)/.exec(buf)
+        if (m) resolve(Number(m[1]))
+      })
+      child.on("error", reject)
+      child.on("exit", (code) => reject(new Error(`serve.mjs exited early with ${code}`)))
+    })
+    const sendRaw = (reqLine) =>
+      new Promise((resolve, reject) => {
+        const sock = net.connect(port, "127.0.0.1", () => {
+          sock.write(`${reqLine} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`)
+        })
+        let data = ""
+        sock.on("data", (d) => { data += d })
+        sock.on("close", () => resolve(data.split("\r\n")[0]))
+        sock.on("error", reject)
+      })
+
+    assert.equal(await sendRaw("GET //"), "HTTP/1.1 400 Bad Request")
+    assert.equal(dead, null)
+    assert.equal(await sendRaw("GET /"), "HTTP/1.1 200 OK")
+  } finally {
+    if (dead === null) child.kill()
+  }
+})
+
+test("compatibility.mjs uses a full 40-character SHA so shallow fetch hints work", () => {
+  const source = readFileSync(new URL("./compatibility.mjs", import.meta.url), "utf8")
+  const match = /const BASE_COMMIT = "([0-9a-f]+)"/.exec(source)
+  assert.ok(match, "BASE_COMMIT must be declared")
+  assert.equal(match[1], "300d5ea13766645a655ffb211b40537a033a0152")
+})
+
+test("Example/web/notes-client.js preserves early edits, handles cancelled share, removed conflict, and late connect", async () => {
+  const { attachNotesClient } = await import("./Example/web/notes-client.js")
+
+  function makeFakeDOM(defaultValue = "sample") {
+    const mk = (extra = {}) => {
+      const listeners = new Map()
+      return {
+        hidden: false,
+        textContent: "",
+        dataset: {},
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, [])
+          listeners.get(type).push(fn)
+        },
+        dispatch(type) {
+          for (const fn of listeners.get(type) ?? []) fn()
+        },
+        ...extra,
+      }
+    }
+    const nodes = {
+      "#notes-draft": mk({ defaultValue, value: defaultValue }),
+      "[data-draft-status]": mk(),
+      "[data-draft-restore]": mk({ hidden: true }),
+      "[data-draft-restore-text]": mk(),
+      "[data-draft-apply]": mk(),
+      "[data-draft-dismiss]": mk(),
+      "[data-draft-conflict]": mk({ hidden: true }),
+      "[data-draft-conflict-text]": mk(),
+      "[data-conflict-keep-saved]": mk(),
+      "[data-conflict-overwrite]": mk(),
+      "[data-share-note]": mk({ hidden: true }),
+      "[data-clear-saved-draft]": mk(),
+    }
+    return {
+      nodes,
+      root: { querySelector: (sel) => nodes[sel] ?? null },
+    }
+  }
+
+  // Clean helper with controllable ready, load, mode transitions, share, and conflict.
+  function makeMockClient({ initialMode = "native", stored = null, loadGate = null, shareReply = { shared: false } } = {}) {
+    let onModeCb = null
+    let onStatusCb = null
+    let saved = []
+    let shareCall = null
+    let currentStored = stored
+    let resolveReady
+    const readyPromise = new Promise((r) => { resolveReady = r })
+    const client = {
+      mode: "connecting",
+      info: null,
+      ready: readyPromise,
+      async request(method, params, opts) {
+        if (method === "share") {
+          shareCall = { params, opts }
+          return shareReply
+        }
+        return {}
+      },
+      draft(_key, opts) {
+        onStatusCb = opts?.onStatus
+        return {
+          async load() {
+            if (loadGate) await loadGate
+            return currentStored
+          },
+          update(text) {
+            saved.push(text)
+            onStatusCb?.("disk", { revision: saved.length })
+          },
+          async overwrite(text) {
+            saved.push(text)
+            onStatusCb?.("disk", { revision: saved.length })
+            return "disk"
+          },
+          async clear() {
+            currentStored = null
+          },
+        }
+      },
+    }
+    const connect = (mode = initialMode) => {
+      client.mode = mode
+      if (mode === "native") {
+        client.info = {
+          lifecycle: "active",
+          visible: true,
+          methods: ["share"],
+          limits: { messageBytes: 1_114_112, draftBytes: 65536, concurrentRequests: 16 },
+        }
+      }
+      resolveReady(mode)
+      if (mode === "native") onModeCb?.("native")
+    }
+    return {
+      clientModule: {
+        createShellClient(opts) {
+          onModeCb = opts?.onMode ?? null
+          return client
+        },
+      },
+      connect,
+      lateNative() {
+        client.mode = "native"
+        client.info = {
+          lifecycle: "active",
+          visible: true,
+          methods: ["share"],
+          limits: { messageBytes: 1_114_112, draftBytes: 65536, concurrentRequests: 16 },
+        }
+        onModeCb?.("native")
+      },
+      triggerConflict(current) {
+        currentStored = current
+        onStatusCb?.("conflict", { revision: 2, current })
+      },
+      setStored(v) { currentStored = v },
+      get saved() { return saved },
+      get shareCall() { return shareCall },
+    }
+  }
+
+  // Early edit before ready: typed text stays intact and restore box is shown.
+  {
+    const { nodes, root } = makeFakeDOM("sample")
+    const mock = makeMockClient({ stored: { text: "old saved note", revision: 1, savedAt: "2026-12-23T00:00:00Z" } })
+    const h = attachNotesClient(root, { clientModule: mock.clientModule })
+    nodes["#notes-draft"].value = "typed before ready"
+    nodes["#notes-draft"].dispatch("input")
+    mock.connect("native")
+    await h.ready
+    assert.equal(nodes["#notes-draft"].value, "typed before ready")
+    assert.equal(nodes["[data-draft-restore]"].hidden, false)
+  }
+
+  // Edit while load() is in flight with no stored draft: saved automatically once load() finishes.
+  {
+    const { nodes, root } = makeFakeDOM("sample")
+    let finishLoad
+    const mock = makeMockClient({ stored: null, loadGate: new Promise((r) => { finishLoad = r }) })
+    const h = attachNotesClient(root, { clientModule: mock.clientModule })
+    mock.connect("native")
+    await new Promise((r) => setTimeout(r, 5))
+    nodes["#notes-draft"].value = "typed during load"
+    nodes["#notes-draft"].dispatch("input")
+    finishLoad()
+    await h.ready
+    assert.deepEqual(mock.saved, ["typed during load"])
+    assert.equal(nodes["[data-draft-status]"].textContent, "Saved on this iPhone")
+  }
+
+  // Cancelled share reports "Share cancelled" with a 5-minute timeout; removed draft in conflict does not claim restore.
+  {
+    const { nodes, root } = makeFakeDOM("sample")
+    const mock = makeMockClient({ stored: { text: "a note", revision: 1, savedAt: "2026-12-23T00:00:00Z" }, shareReply: { shared: false } })
+    const h = attachNotesClient(root, { clientModule: mock.clientModule })
+    mock.connect("native")
+    await h.ready
+    nodes["[data-share-note]"].dispatch("click")
+    await new Promise((r) => setTimeout(r, 5))
+    assert.equal(nodes["[data-draft-status]"].textContent, "Share cancelled")
+    assert.equal(mock.shareCall?.opts?.timeoutMs, 300_000)
+
+    mock.triggerConflict(null)
+    assert.equal(nodes["[data-draft-conflict]"].hidden, false)
+    nodes["[data-conflict-keep-saved]"].dispatch("click")
+    await new Promise((r) => setTimeout(r, 5))
+    assert.equal(nodes["[data-draft-status]"].textContent, "No saved draft on this iPhone; current text is not saved")
+  }
+
+  // Late native connection via onMode("native") activates draft saving.
+  {
+    const { nodes, root } = makeFakeDOM("sample")
+    const mock = makeMockClient({ initialMode: "web", stored: null })
+    const h = attachNotesClient(root, { clientModule: mock.clientModule })
+    mock.connect("web")
+    await h.ready
+    mock.lateNative()
+    await new Promise((r) => setTimeout(r, 10))
+    nodes["#notes-draft"].value = "after late connect"
+    nodes["#notes-draft"].dispatch("input")
+    assert.deepEqual(mock.saved, ["after late connect"])
   }
 })
