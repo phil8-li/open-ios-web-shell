@@ -604,6 +604,10 @@ public struct ShellCoordinator: Equatable, Sendable {
     )
   }
 
+  func textState(for destinationID: String) -> TextState? {
+    slots[slotKey(for: destinationID)]?.text[destinationID]
+  }
+
   /// Where Retry goes: the URL that failed, then the last one that worked, then the start.
   public func recoveryURL(for destinationID: String) -> URL? {
     guard let destination = config.destination(id: destinationID) else { return nil }
@@ -1560,6 +1564,11 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
     if let requested { retire(requested.token) }
     requested = nil
     restoring = transition
+  }
+
+  /// The load of this URL that the shell asked for and WebKit has not started.
+  func shellLoad(of url: URL?) -> ShellTransition? {
+    [restoring, requested?.transition].compactMap { $0 }.first { $0.url == url }
   }
 
   /// Returns the restore if WebKit has not started it, and forgets it.

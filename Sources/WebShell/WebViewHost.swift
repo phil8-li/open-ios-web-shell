@@ -201,7 +201,18 @@
       if let current = web.backForwardList.currentItem, (web.url ?? current.url) == transition.url {
         navigation = web.reload()
       }
-      navigation = navigation ?? web.load(URLRequest(url: transition.url))
+      return begin(navigation ?? web.load(URLRequest(url: transition.url)), for: transition)
+    }
+
+    private func loadAddress(_ transition: ShellTransition) {
+      guard let runtime, runtime.isCurrent(transition) else { return }
+      cancelRestore()
+      if !begin(web.load(URLRequest(url: transition.url)), for: transition) {
+        runtime.cancel(transition, on: self)
+      }
+    }
+
+    private func begin(_ navigation: WKNavigation?, for transition: ShellTransition) -> Bool {
       guard let navigation, let token = navigationToken(navigation) else { return false }
       if let prev = requestedNavigation, prev !== navigation {
         retiredNavigations.add(prev)
@@ -419,8 +430,16 @@
         if targetFrame.isMainFrame {
           runtime.refused(
             action.request.url, because: refusal,
-            isUserTap: action.navigationType == .linkActivated, on: self)
+            // A redirect of a followed link arrives here too, after its load has started.
+            isUserTap: action.navigationType == .linkActivated && tracker.started == nil, on: self)
         }
+        return .cancel
+      }
+      if targetFrame.isMainFrame, (action.request.httpMethod ?? "GET").uppercased() != "GET",
+        let transition = tracker.shellLoad(of: action.request.url)
+      {
+        // Reload and a restored history send a form again. The shell only returns to an address.
+        Task { @MainActor [weak self] in self?.loadAddress(transition) }
         return .cancel
       }
       if targetFrame.isMainFrame {

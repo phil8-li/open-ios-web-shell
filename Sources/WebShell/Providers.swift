@@ -70,8 +70,8 @@ public struct NavigationRefusal: Equatable, Sendable {
   public let url: URL?
   public let destinationID: String
   public let reason: Reason
-  /// The page followed a link. Scripts, redirects and tab changes give `false`; a script that
-  /// clicks a link looks like a tap.
+  /// The page followed a link and nothing else was loading. Other scripts, redirects and tab
+  /// changes give `false`. A script that clicks a link looks like a tap.
   public let isUserTap: Bool
 
   public init(url: URL?, destinationID: String, reason: Reason, isUserTap: Bool) {
