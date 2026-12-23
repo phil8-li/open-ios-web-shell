@@ -10,7 +10,8 @@
   final class LiveShellTests: XCTestCase {
     // MARK: Text that a load could delete
 
-    @MainActor func test01DeepLinkToTheOpenPageKeepsTypedText() {
+    @MainActor
+    func test01DeepLinkToTheOpenPageKeepsTypedText() {
       live { base in
         let stage = try TestStage(base: base)
         try await stage.ready("/p/home")
@@ -34,7 +35,8 @@
       }
     }
 
-    @MainActor func test02BackKeepsTheBridgeTwentyTimes() {
+    @MainActor
+    func test02BackKeepsTheBridgeTwentyTimes() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -64,7 +66,8 @@
       }
     }
 
-    @MainActor func test02ForwardAndOldPagesKeepTheBridgeToo() {
+    @MainActor
+    func test02ForwardAndOldPagesKeepTheBridgeToo() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -79,7 +82,8 @@
       }
     }
 
-    @MainActor func test03RecoveryKeepsPlaceScrollPositionAndHistory() {
+    @MainActor
+    func test03RecoveryKeepsPlaceScrollPositionAndHistory() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -98,7 +102,8 @@
     }
 
     /// Reload and a restored history repeat the request of the page, also when it was a form.
-    @MainActor func testRecoveryNeverSendsAFormAgain() {
+    @MainActor
+    func testRecoveryNeverSendsAFormAgain() {
       live { _ in
         let server = try MethodServer()
         defer { server.stop() }
@@ -128,7 +133,8 @@
       }
     }
 
-    @MainActor func test04TextThatBackRestoredKeepsTheTabInMemory() {
+    @MainActor
+    func test04TextThatBackRestoredKeepsTheTabInMemory() {
       live { base in
         let stage = try TestStage(base: base)
         try await stage.ready("/p/home")
@@ -146,7 +152,8 @@
       }
     }
 
-    @MainActor func test05ABusySharedPageIsAskedAgainInsteadOfReplaced() {
+    @MainActor
+    func test05ABusySharedPageIsAskedAgainInsteadOfReplaced() {
       live { base in
         let stage = try TestStage(base: base) {
           $0.sharedWebView = true
@@ -167,7 +174,8 @@
       }
     }
 
-    @MainActor func test05APageThatNeverAnswersKeepsItsTextAndItsTab() {
+    @MainActor
+    func test05APageThatNeverAnswersKeepsItsTextAndItsTab() {
       live { base in
         let stage = try TestStage(base: base) {
           $0.sharedWebView = true
@@ -199,7 +207,8 @@
       }
     }
 
-    @MainActor func test06LostTextIsReportedForTheTabThatHadIt() {
+    @MainActor
+    func test06LostTextIsReportedForTheTabThatHadIt() {
       live { base in
         let shared = try TestStage(base: base) { $0.sharedWebView = true }
         try await shared.ready("/p/home")
@@ -226,7 +235,8 @@
       }
     }
 
-    @MainActor func testAFailedLinkDoesNotLoseThePageBehindRetry() {
+    @MainActor
+    func testAFailedLinkDoesNotLoseThePageBehindRetry() {
       live { base in
         TestSite.isLooping.set(true)
         let stage = try TestStage(base: base)
@@ -252,7 +262,8 @@
       }
     }
 
-    @MainActor func testASharedPageStaysWhenAnotherTabCannotLoad() {
+    @MainActor
+    func testASharedPageStaysWhenAnotherTabCannotLoad() {
       live { base in
         TestSite.isLooping.set(true)
         let stage = try TestStage(base: base, tabs: ["home", "loop"], bridge: false) {
@@ -276,7 +287,8 @@
 
     // MARK: Bridge
 
-    @MainActor func test09AScriptThatStartsLateStillConnects() {
+    @MainActor
+    func test09AScriptThatStartsLateStillConnects() {
       live { base in
         for page in ["/p/home?late=600&old", "/p/home?late=600"] {
           let stage = try TestStage(base: base, tabs: ["home"]) { $0.handshakeTimeout = 0.1 }
@@ -293,7 +305,8 @@
       }
     }
 
-    @MainActor func test10ARefusedMessageTellsThePageWhy() {
+    @MainActor
+    func test10ARefusedMessageTellsThePageWhy() {
       live { base in
         let stage = try TestStage(base: base)
         try await stage.ready("/p/home")
@@ -337,7 +350,8 @@
       }
     }
 
-    @MainActor func test11ARepeatedActionWithoutASequenceReachesTheHostOnce() {
+    @MainActor
+    func test11ARepeatedActionWithoutASequenceReachesTheHostOnce() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -349,7 +363,8 @@
       }
     }
 
-    @MainActor func test12FramesThatThePageWritesItselfLoad() {
+    @MainActor
+    func test12FramesThatThePageWritesItselfLoad() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -375,7 +390,8 @@
       }
     }
 
-    @MainActor func test13TheHostHearsOfEachRefusedLinkOnce() {
+    @MainActor
+    func test13TheHostHearsOfEachRefusedLinkOnce() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -404,7 +420,8 @@
       }
     }
 
-    @MainActor func test14SharedModeWithoutABridgeReturnsToTheLastPage() {
+    @MainActor
+    func test14SharedModeWithoutABridgeReturnsToTheLastPage() {
       live { base in
         let stage = try TestStage(base: base, bridge: false) { $0.sharedWebView = true }
         try await stage.ready("/p/home")
@@ -417,7 +434,8 @@
       }
     }
 
-    @MainActor func test15TheHostChoosesTheWebsiteDataStore() {
+    @MainActor
+    func test15TheHostChoosesTheWebsiteDataStore() {
       live { base in
         let store = WKWebsiteDataStore.nonPersistent()
         for expected in ["null", "kept"] {
@@ -431,7 +449,8 @@
       }
     }
 
-    @MainActor func test16AHugeMessageIsRefused() {
+    @MainActor
+    func test16AHugeMessageIsRefused() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -443,7 +462,8 @@
       }
     }
 
-    @MainActor func test17APageThatConnectsWhileTheAppIsInactiveIsTold() {
+    @MainActor
+    func test17APageThatConnectsWhileTheAppIsInactiveIsTold() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         stage.runtime.lifecycleChanged(to: .inactive)
@@ -455,7 +475,8 @@
       }
     }
 
-    @MainActor func test18ADownloadLinkKeepsThePageAndGoesToTheHost() {
+    @MainActor
+    func test18ADownloadLinkKeepsThePageAndGoesToTheHost() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -491,7 +512,8 @@
       options.drafts = ShellDraftOptions()
     }
 
-    @MainActor func testAReleasedTabReturnsWithTextPlaceScrollPositionAndHistory() {
+    @MainActor
+    func testAReleasedTabReturnsWithTextPlaceScrollPositionAndHistory() {
       live { base in
         let stage = try TestStage(base: base, configure: self.drafts)
         try await self.hiddenTabWithDraft(stage)
@@ -517,7 +539,8 @@
       }
     }
 
-    @MainActor func testOneEditAfterTheDraftKeepsTheTab() {
+    @MainActor
+    func testOneEditAfterTheDraftKeepsTheTab() {
       live { base in
         let stage = try TestStage(base: base, configure: self.drafts)
         try await self.hiddenTabWithDraft(stage)
@@ -538,7 +561,8 @@
       }
     }
 
-    @MainActor func testAKillOrATabChangeDuringTheReturnStillReturns() {
+    @MainActor
+    func testAKillOrATabChangeDuringTheReturnStillReturns() {
       live { base in
         let stage = try TestStage(base: base, configure: self.drafts)
         try await self.hiddenTabWithDraft(stage)
@@ -565,7 +589,8 @@
       }
     }
 
-    @MainActor func testAStateThatWebKitDoesNotAcceptReturnsByAddress() {
+    @MainActor
+    func testAStateThatWebKitDoesNotAcceptReturnsByAddress() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -582,7 +607,8 @@
       }
     }
 
-    @MainActor func testTheTabLimitReleasesAndReturnsTabsWithoutABridge() {
+    @MainActor
+    func testTheTabLimitReleasesAndReturnsTabsWithoutABridge() {
       live { base in
         let stage = try TestStage(base: base, bridge: false) { $0.maxActiveWebViews = 1 }
         try await stage.ready("/p/home")
@@ -603,7 +629,8 @@
 
     // MARK: Requests, recovery and the end
 
-    @MainActor func testBackWhileARequestIsOpenGivesOneAnswerAndAWorkingPage() {
+    @MainActor
+    func testBackWhileARequestIsOpenGivesOneAnswerAndAWorkingPage() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"]) {
           $0.requestProvider = SlowProvider()
@@ -623,7 +650,8 @@
       }
     }
 
-    @MainActor func testTheLastWordsOfAPageStillBelongToIt() {
+    @MainActor
+    func testTheLastWordsOfAPageStillBelongToIt() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"], configure: self.drafts)
         try await stage.ready("/p/home")
@@ -641,7 +669,8 @@
       }
     }
 
-    @MainActor func testOnlyTheMainFrameCanSendRequestsAndNoPageCanSendReports() {
+    @MainActor
+    func testOnlyTheMainFrameCanSendRequestsAndNoPageCanSendReports() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
         try await stage.ready("/p/home")
@@ -662,7 +691,8 @@
       }
     }
 
-    @MainActor func testAutomaticRecoveryStopsAfterThreeKillsInAMinute() {
+    @MainActor
+    func testAutomaticRecoveryStopsAfterThreeKillsInAMinute() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"]) { $0.recoversAutomatically = true }
         try await stage.ready("/p/home")
@@ -683,7 +713,8 @@
       }
     }
 
-    @MainActor func testAutomaticRecoveryWaitsForTheAppToReturn() {
+    @MainActor
+    func testAutomaticRecoveryWaitsForTheAppToReturn() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"]) { $0.recoversAutomatically = true }
         try await stage.ready("/p/home")
@@ -697,7 +728,8 @@
       }
     }
 
-    @MainActor func testHostDraftsStillWorkWithoutTheNewOptions() {
+    @MainActor
+    func testHostDraftsStillWorkWithoutTheNewOptions() {
       live { base in
         let stage = try TestStage(base: base)
         try await stage.ready("/p/home")
@@ -722,7 +754,8 @@
       }
     }
 
-    @MainActor func testTeardownLeavesNoWebViewAlive() {
+    @MainActor
+    func testTeardownLeavesNoWebViewAlive() {
       live { base in
         weak var web: WKWebView?
         weak var hidden: WKWebView?

@@ -827,7 +827,8 @@
     }
 
     func clearDraft(for destinationID: String, key: String) {
-      guard !coordinator.isTornDown, config.acceptsDestination(destinationID) else { return }
+      // A stored draft can name a tab that this version of the app no longer has.
+      guard !coordinator.isTornDown else { return }
       center.removeFromHost(destinationID: destinationID, key: key)
     }
 

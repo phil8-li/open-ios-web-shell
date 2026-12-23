@@ -585,8 +585,9 @@ public struct BridgeSession: Equatable, Sendable {
     config: ShellConfig
   ) -> BridgeMessageOutcome {
     // The page's script may start after the timeout. Its first handshake then still connects.
-    let isLateHandshake = type == "handshake" && !didRefuseVersion && !didCompleteHandshake
-    guard !didFallbackToWeb || isLateHandshake else { return .rejected(.fallbackActive) }
+    guard !didFallbackToWeb || canStillConnect(type, incomingEpoch) else {
+      return .rejected(.fallbackActive)
+    }
     guard !epoch.isEmpty, incomingEpoch == epoch else { return .rejected(.staleEpoch) }
 
     if type == "handshake" {
@@ -679,6 +680,10 @@ public struct BridgeSession: Equatable, Sendable {
       lastSequence = seq
     }
     return .accepted(message)
+  }
+
+  private func canStillConnect(_ type: String, _ incomingEpoch: String) -> Bool {
+    type == "handshake" && incomingEpoch == epoch && !didCompleteHandshake && !didRefuseVersion
   }
 
   private mutating func rejectInvalidPayload() -> BridgeMessageOutcome {

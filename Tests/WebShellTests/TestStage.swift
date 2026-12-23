@@ -90,13 +90,24 @@
 
     // MARK: Driving a page
 
-    /// Runs the body of an async function in the page and returns its result as text.
+    /// Runs the body of an async function in the page and returns its result as text. WebKit gives
+    /// no answer while a page hangs, so it stops waiting after 20 seconds.
     @discardableResult
     func js(_ body: String, in view: WKWebView? = nil) async throws -> String {
       let web = view ?? self.web
       return try await withCheckedThrowingContinuation { reply in
+        var isOpen = true
+        func finish(_ result: Result<String, any Error>) {
+          guard isOpen else { return }
+          isOpen = false
+          reply.resume(with: result)
+        }
         web.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { result in
-          reply.resume(with: result.map { "\($0)" })
+          finish(result.map { "\($0)" })
+        }
+        Task { @MainActor in
+          try? await Task.sleep(nanoseconds: 20_000_000_000)
+          finish(.failure(LiveTestError(description: "no answer from the page: \(body.prefix(60))")))
         }
       }
     }
