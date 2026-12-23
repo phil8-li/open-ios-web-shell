@@ -43,6 +43,11 @@ A few 0.1.0 defects change default behavior when upgrading to 0.2.0:
 - Repeating a v2 `action` message without `seq` that matches the previous `revision` and `id` is now rejected as stale. Add monotonic `seq` to intentional v2 action repeats.
 - Subframe policy (`NavigationPolicy.subframe`) allows `about:srcdoc`, `about:blank`, and same-origin `blob:` frames.
 - Main-frame navigations refused by policy report to `NavigationProvider.didRefuseNavigation(_:)` instead of failing silently. Links with `download` are refused and reported rather than replacing the page.
+- TypeScript lifecycle model (`createShellLifecycleController`) parity with Swift `ShellCoordinator`:
+  - `beginTransition` and `routeDeepLink` now start loads while `lifecycle` is `"inactive"` or `"background"` (0.1.0 returned `null` and `false`), while `beginRecovery` continues to return `null` in `"background"`.
+  - Entering `"background"` now discards only unfinished `"recovery"` and `"back"` transitions instead of cancelling every pending load.
+  - Non-same-document `commitTransition` (including recovery) now clears `focus`, `selection`, and `mayHoldDraft` so a freshly committed or recovered unedited document is not treated as holding unsaved edits.
+  - Terminating a process during a provisional load now records that pending target URL for `getRecoveryState().recoveryUrl` and `beginRecovery()` so Retry returns to the requested page rather than the previous committed page.
 
 ## Upgrade, downgrade, and rollback for drafts
 
