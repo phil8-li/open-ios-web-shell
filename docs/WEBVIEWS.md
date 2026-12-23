@@ -81,13 +81,13 @@ In a shared web view the page must answer a tab change. If it does not answer in
 2. With unsaved text, the shell asks the page to run a small script. A page that was only busy gets one more timeout to answer. After 10 seconds without a sign of life, the shell stops waiting.
 3. If there is still no answer, the page and its text stay. The native tab bar goes back to the tab that the page shows, and the host gets `unansweredTabChange`.
 
-A deep link to exactly the open address does not reload a page with text either. The tab comes to the front.
+A deep link to exactly the open address does not reload a page with text either. The tab comes to the front. This also holds while another page loads, which then stops, and when the page is behind Retry after a failed link. A deep link that changes only the fragment jumps within the page.
 
 ## After the system ends a web process
 
-Retry loads the last address and keeps the history and the scroll position. WebKit records a scroll position with a delay: on macOS, a position 400 ms old returned 25 of 25 times, and one 200 ms old never did. If the last page was the answer to a form, the shell loads its address with GET and never sends the form again.
+Retry loads the last address and keeps the history and the scroll position. WebKit records a scroll position with a delay: on macOS, a position 400 ms old returned 25 of 25 times, and one 200 ms old never did. If the last page was the answer to a form, the shell loads its address with GET, in place of the history entry that would send the form again. An older answer to a form, some pages back, is still up to WebKit: if the user goes back to it and it is no longer in memory, WebKit sends the form again. A server that answers a form with a redirect avoids this.
 
-With `recoversAutomatically`, the visible tab loads again without a tap, at most 3 times in 60 seconds. Then Retry appears. In the background it waits until the app is active.
+With `recoversAutomatically`, the visible tab loads again without a tap, at most 3 times in 60 seconds. Then Retry appears. In the background it waits until the app is active, and then does nothing if the user or a deep link has loaded the tab already.
 
 `recoveryState(for:)` gives `unsavedWebContentLost` for each tab whose text no draft had, also when an older draft exists. Drafts are the only text that survives; see [Drafts](DRAFTS.md).
 

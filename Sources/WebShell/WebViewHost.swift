@@ -51,6 +51,15 @@
     /// The load that a saved session started, until it commits.
     private(set) var restoredTransitionID: UInt64?
     private var restoreTask: Task<Void, Never>?
+    /// The page before a form's answer, while the shell steps back to it without loading it.
+    private var steppingTo: URL?
+    private var stepTask: Task<Void, Never>?
+    /// The document's address when WebKit began to leave it, or `nil` if a swipe was faster.
+    private(set) var committedURL: URL?
+    /// The web process has a page, so WebKit can reload it, also behind Retry.
+    private var hasPage = false
+    /// The web process ended and nothing has loaded since. Reload then starts a new one.
+    private var isProcessGone = false
 
     private var stagedHandshake: BridgeHandshake?
     private var committedHandshake: BridgeHandshake?
@@ -192,16 +201,43 @@
 
     // MARK: Loading
 
+    /// The address of the page on screen. `web.url` names the next page as soon as a load is asked
+    /// for. The history entry does so only when Back or Forward has left the page.
+    var documentURL: URL? {
+      tracker.isLeavingPage ? committedURL : web.backForwardList.currentItem?.url ?? web.url
+    }
+
     /// Returns `false` if WebKit did not accept the request.
     func load(_ transition: ShellTransition) -> Bool {
       cancelRestore()
       var navigation: WKNavigation?
       // Loading the current URL again could be treated as a jump within the page, and would add a
-      // second history entry. After its process ended, the web view knows the URL only from there.
-      if let current = web.backForwardList.currentItem, (web.url ?? current.url) == transition.url {
-        navigation = web.reload()
+      // second history entry. Reload always means the page on screen, also while another one loads.
+      if let current = web.backForwardList.currentItem, documentURL == transition.url {
+        // A new process has nothing to reload until a page is on screen, but it knows the history.
+        navigation = hasPage || isProcessGone ? web.reload() : web.go(to: current)
       }
+      isProcessGone = false
       return begin(navigation ?? web.load(URLRequest(url: transition.url)), for: transition)
+    }
+
+    /// The entry of a form's answer would send the form again when the user goes back to it. So go
+    /// one page back first, and stop before that page loads. The address then replaces the entry.
+    private func loadAddressInPlace(_ transition: ShellTransition) {
+      guard let previous = web.backForwardList.backItem, transition.kind == .recovery,
+        runtime?.isCurrent(transition) == true
+      else { return loadAddress(transition) }
+      cancelRestore()
+      steppingTo = previous.url
+      if let step = web.go(to: previous) { retiredNavigations.add(step) }
+      stepTask = Task { @MainActor [weak self] in
+        repeat {
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+          guard !Task.isCancelled else { return }
+        } while self?.web.isLoading == true
+        // WebKit did not ask, so the page returns with one entry too many.
+        self?.loadAddress(transition)
+      }
     }
 
     private func loadAddress(_ transition: ShellTransition) {
@@ -250,6 +286,9 @@
       restoreTask?.cancel()
       restoreTask = nil
       restoredTransitionID = nil
+      stepTask?.cancel()
+      stepTask = nil
+      steppingTo = nil
     }
 
     func stopLoading() {
@@ -316,7 +355,11 @@
     func receiveRequest(
       _ message: WKScriptMessage, reply: @escaping @MainActor ([String: Any]) -> Void
     ) {
-      guard let runtime else { return reply([:]) }
+      guard let runtime else {
+        let error = ["code": ShellRequestError.Code.closed.rawValue,
+          "message": "The app closed this page."]
+        return reply(["ok": false, "error": error])
+      }
       runtime.receiveRequest(message, on: self, reply: reply)
     }
 
@@ -344,6 +387,7 @@
     /// back within a document begins none and has no callback, so allow one after half a second.
     func goBack(gestureID: UInt64) {
       settleBack()
+      committedURL = documentURL
       backGestureID = gestureID
       backNavigation = web.goBack()
       guard backNavigation != nil else {
@@ -415,6 +459,16 @@
           action.request, isUserTap: action.navigationType == .linkActivated, from: self)
         return .cancel
       }
+      if targetFrame.isMainFrame, action.navigationType == .backForward, let steppingTo,
+        action.request.url == steppingTo
+      {
+        guard let transition = runtime.coordinator.provisionalTransition(for: destinationID)
+        else { return .cancel }
+        // The history stands at that page now.
+        cancelRestore()
+        Task { @MainActor [weak self] in self?.loadAddress(transition) }
+        return .cancel
+      }
       let refusal = runtime.refusal(of: action, isMainFrame: targetFrame.isMainFrame, on: self)
       if let refusal {
         // WebKit reports nothing for a request cancelled before it starts.
@@ -440,10 +494,22 @@
         let transition = tracker.shellLoad(of: action.request.url)
       {
         // Reload and a restored history send a form again. The shell only returns to an address.
-        Task { @MainActor [weak self] in self?.loadAddress(transition) }
+        // Forget this load first, so that its cancellation cannot end the next one.
+        _ = tracker.cancelMainFrameAction(url: action.request.url)
+        if let prev = requestedNavigation {
+          retiredNavigations.add(prev)
+          requestedNavigation = nil
+        }
+        Task { @MainActor [weak self] in self?.loadAddressInPlace(transition) }
         return .cancel
       }
       if targetFrame.isMainFrame {
+        // Back and Forward have already moved the history here. Only `goBack` read it before.
+        if action.navigationType != .backForward {
+          committedURL = documentURL
+        } else if backNavigation == nil {
+          committedURL = nil
+        }
         let kind: ShellTransitionKind
         switch action.navigationType {
         case .backForward: kind = .back
@@ -549,6 +615,8 @@
       }
       let result = tracker.commit(navigationToken(navigation))
       if result.isDuplicate { return }
+      committedURL = web.url
+      hasPage = true
       cancelDialog()
       runtime?.didCommit(result.transition, on: self)
       cancelRestore()
@@ -570,6 +638,8 @@
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      hasPage = false
+      isProcessGone = true
       runtime?.contentProcessTerminated(on: self)
     }
 

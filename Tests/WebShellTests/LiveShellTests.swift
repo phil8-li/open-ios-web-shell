@@ -36,6 +36,91 @@
     }
 
     @MainActor
+    func test01DeepLinkToTheOpenPageKeepsTypedTextWhileAnotherPageLoads() {
+      live { base in
+        let stage = try TestStage(base: base)
+        try await stage.ready("/p/home")
+        try await stage.type("unsaved")
+        // The page gives itself an address that no load ever had.
+        try await stage.js("history.pushState(null, '', '/p/home/42'); return 0")
+        @MainActor func startSlowLink() async throws {
+          try await stage.js("location.href = '/p/home/next?slow'; return 0")
+          try await stage.until("a load") {
+            stage.coordinator.provisionalTransition(for: "home") != nil
+          }
+        }
+        for (link, hash) in [("/p/home/42", ""), ("/p/home/42#part", "#part")] {
+          try await startSlowLink()
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url(link)))
+          XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"), link)
+          try await stage.until(link) { await stage.peek("location.hash") == hash }
+          let text = await stage.typed
+          XCTAssertEqual(text, "unsaved", link)
+        }
+        try await stage.js("p.send('haptic', { style: 'light' }); return 0")
+        try await stage.until("haptic") { stage.host.count("haptic") == 1 }
+        XCTAssertEqual(stage.host.count("commit"), 1)
+
+        // A deep link to the page that is on its way must not load the open page again.
+        try await startSlowLink()
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/next?slow")))
+        try await stage.ready("/p/home/next")
+        try await stage.back(to: "/p/home/42")
+        let again = await stage.typed
+        XCTAssertEqual(again, "unsaved")
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
+    func test01DeepLinkBringsBackThePageBehindRetryWithItsText() {
+      live { base in
+        for isShared in [false, true] {
+          TestSite.isBroken.set(true)
+          let stage = try TestStage(base: base) { $0.sharedWebView = isShared }
+          try await stage.ready("/p/home")
+          try await stage.type("typed before the dead link")
+          try await stage.js("location.href = '/p/broken'; return 0")
+          try await stage.until("Retry") { stage.retryTabs.contains("home") }
+          TestSite.isBroken.set(false)
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home")))
+          XCTAssertEqual(stage.retryTabs, [])
+          XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
+          let text = await stage.typed
+          XCTAssertEqual(text, "typed before the dead link")
+          XCTAssertEqual(stage.host.count("commit"), 1)
+          let hello = try await stage.js("return JSON.stringify(await p.ask('shell.hello'))")
+          XCTAssertTrue(hello.contains("\"ok\":true"), hello)
+          // The dead link is over, so Retry goes to this page again.
+          XCTAssertEqual(stage.runtime.recoveryState(for: "home").recoveryURL, stage.url("/p/home"))
+          stage.runtime.teardown()
+        }
+      }
+    }
+
+    @MainActor
+    func test01DeepLinkBackToASharedPageThatDidNotAnswerKeepsItsText() {
+      live { base in
+        let stage = try TestStage(base: base) { $0.sharedWebView = true }
+        try await stage.ready("/p/home")
+        try await stage.type("unsaved")
+        try await stage.js("p.mute = true; return 0")
+        stage.selectTab("guide")
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home")))
+        XCTAssertEqual(stage.selected, "home")
+        XCTAssertTrue(stage.coordinator.canCauseVisibleEffects("home"))
+        // The page hears about both changes, so it cannot stay at the other tab.
+        try await stage.until("both changes") {
+          await stage.peek("p.got.filter(m => m.type === 'navigate').map(m => m.tab)") == "guide,home"
+        }
+        let text = await stage.typed
+        XCTAssertEqual(text, "unsaved")
+        XCTAssertEqual(stage.host.count("commit"), 1)
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
     func test02BackKeepsTheBridgeTwentyTimes() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
@@ -101,6 +186,29 @@
       }
     }
 
+    /// The new web process has no page yet, so WebKit has nothing to reload.
+    @MainActor
+    func test03RetryWorksAgainAfterARecoveryThatFailed() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/broken")
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        TestSite.isBroken.set(true)
+        for _ in 1...2 {
+          stage.runtime.recover("home")
+          XCTAssertEqual(stage.retryTabs, [])
+          try await stage.until("Retry again") { stage.retryTabs.contains("home") }
+        }
+        TestSite.isBroken.set(false)
+        stage.runtime.recover("home")
+        try await stage.ready("/p/broken")
+        XCTAssertEqual(stage.web.backForwardList.backList.map(\.url.path), ["/p/home"])
+        stage.runtime.teardown()
+      }
+    }
+
     /// Reload and a restored history repeat the request of the page, also when it was a form.
     @MainActor
     func testRecoveryNeverSendsAFormAgain() {
@@ -117,7 +225,16 @@
         stage.runtime.recover("home")
         try await stage.ready("/p/posted")
         XCTAssertEqual(server.methods(of: "/p/posted"), ["POST", "GET"])
+        // The entry that would send the form again is gone.
+        XCTAssertEqual(stage.web.backForwardList.backList.map(\.url.path), ["/p/home"])
+        XCTAssertEqual(server.methods(of: "/p/home"), ["GET"], "The shell only passed that page")
+        XCTAssertEqual(stage.host.count("commit"), 3)
+        try await stage.back(to: "/p/home")
+        try await stage.js("history.forward(); return 0")
+        try await stage.ready("/p/posted")
+        XCTAssertEqual(server.methods(of: "/p/posted").filter { $0 == "POST" }.count, 1)
 
+        let gets = server.methods(of: "/p/posted").count
         XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home")))
         try await stage.ready("/p/home")
         try await stage.js("document.querySelector('#f').submit(); return 0")
@@ -128,7 +245,9 @@
         XCTAssertEqual(stage.runtime.activeViewCount, 1)
         stage.selectTab("home")
         try await stage.ready("/p/posted")
-        XCTAssertEqual(server.methods(of: "/p/posted"), ["POST", "GET", "POST", "GET"])
+        XCTAssertEqual(server.methods(of: "/p/posted").dropFirst(gets), ["POST", "GET"])
+        try await stage.back(to: "/p/home")
+        XCTAssertEqual(server.methods(of: "/p/posted").dropFirst(gets), ["POST", "GET"])
         stage.runtime.teardown()
       }
     }
@@ -238,20 +357,20 @@
     @MainActor
     func testAFailedLinkDoesNotLoseThePageBehindRetry() {
       live { base in
-        TestSite.isLooping.set(true)
+        TestSite.isBroken.set(true)
         let stage = try TestStage(base: base)
         try await stage.ready("/p/home")
         try await stage.type("typed before the dead link")
-        try await stage.js("location.href = '/p/loop'; return 0")
+        try await stage.js("location.href = '/p/broken'; return 0")
         try await stage.until("Retry") { stage.retryTabs.contains("home") }
         // The page is still there, behind Retry, so a memory warning must not release it.
         stage.selectTab("guide")
         try await stage.ready("/p/guide")
         stage.runtime.evictCleanInactive(keeping: 1)
         XCTAssertEqual(stage.runtime.activeViewCount, 2)
-        TestSite.isLooping.set(false)
+        TestSite.isBroken.set(false)
         stage.selectTab("home")
-        try await stage.ready("/p/loop")
+        try await stage.ready("/p/broken")
         try await stage.back(to: "/p/home")
         try await stage.until("resumed") { stage.coordinator.metrics.resumedDocuments == 1 }
         let text = await stage.typed
@@ -265,15 +384,15 @@
     @MainActor
     func testASharedPageStaysWhenAnotherTabCannotLoad() {
       live { base in
-        TestSite.isLooping.set(true)
-        let stage = try TestStage(base: base, tabs: ["home", "loop"], bridge: false) {
+        TestSite.isBroken.set(true)
+        let stage = try TestStage(base: base, tabs: ["home", "broken"], bridge: false) {
           $0.sharedWebView = true
         }
         try await stage.ready("/p/home")
         try await stage.type("unsaved")
         try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
-        stage.selectTab("loop")
-        try await stage.until("Retry") { stage.retryTabs.contains("loop") }
+        stage.selectTab("broken")
+        try await stage.until("Retry") { stage.retryTabs.contains("broken") }
         stage.selectTab("home")
         XCTAssertFalse(stage.retryTabs.contains("home"))
         XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
@@ -283,11 +402,11 @@
         stage.runtime.teardown()
 
         // With a bridge the page is connected again.
-        let connected = try TestStage(base: base, tabs: ["home", "loop"]) { $0.sharedWebView = true }
+        let connected = try TestStage(base: base, tabs: ["home", "broken"]) { $0.sharedWebView = true }
         try await connected.ready("/p/home")
         try await connected.type("unsaved")
-        XCTAssertTrue(connected.runtime.openDeepLink(connected.url("/p/loop")))
-        try await connected.until("Retry") { connected.retryTabs.contains("loop") }
+        XCTAssertTrue(connected.runtime.openDeepLink(connected.url("/p/broken")))
+        try await connected.until("Retry") { connected.retryTabs.contains("broken") }
         connected.selectTab("home")
         let hello = try await connected.js("return JSON.stringify(await p.ask('shell.hello'))")
         XCTAssertTrue(hello.contains("\"ok\":true"), hello)
@@ -295,7 +414,7 @@
         try await connected.until("haptic") { connected.host.count("haptic") == 1 }
         let kept = await connected.typed
         XCTAssertEqual(kept, "unsaved")
-        TestSite.isLooping.set(false)
+        TestSite.isBroken.set(false)
         connected.runtime.teardown()
       }
     }
@@ -762,6 +881,100 @@
         stage.runtime.lifecycleChanged(to: .active)
         try await stage.ready("/p/home")
         stage.runtime.teardown()
+      }
+    }
+
+    /// The user, or a deep link, was faster than the return to the app.
+    @MainActor
+    func testARecoveryThatIsNoLongerNeededIsForgotten() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"]) { $0.recoversAutomatically = true }
+        try await stage.ready("/p/home")
+        stage.runtime.lifecycleChanged(to: .inactive)
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        stage.runtime.recover("home")
+        // The load that the user asked for goes on when the app returns.
+        let retry = stage.coordinator.provisionalTransition(for: "home")
+        stage.runtime.lifecycleChanged(to: .active)
+        XCTAssertEqual(stage.coordinator.provisionalTransition(for: "home"), retry)
+        try await stage.ready("/p/home")
+        XCTAssertEqual(stage.host.count("commit"), 2)
+        // None of the three automatic recoveries was used.
+        for round in 1...3 {
+          stage.killWebProcess()
+          try await stage.until("recovery \(round)") { stage.host.count("commit") == round + 2 }
+          try await stage.ready("/p/home")
+        }
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+
+        stage.runtime.recover("home")
+        stage.runtime.lifecycleChanged(to: .background)
+        XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/linked")))
+        stage.runtime.lifecycleChanged(to: .active)
+        try await stage.ready("/p/home/linked")
+        XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
+    func testAReleasedTabThatTheBackgroundInterruptedStillReturns() {
+      live { base in
+        let stage = try TestStage(base: base)
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/home/42?slow")
+        stage.selectTab("guide")
+        try await stage.ready("/p/guide")
+        stage.runtime.evictCleanInactive(keeping: 1)
+        XCTAssertEqual(stage.runtime.activeViewCount, 1)
+        TestSite.isAnsweringSlowly.set(false)
+        stage.selectTab("home")
+        try await stage.until("the request") { TestSite.isAnsweringSlowly.value }
+        stage.runtime.lifecycleChanged(to: .background)
+        XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
+        try await stage.until("the end of the load") { !stage.web.isLoading }
+        stage.runtime.lifecycleChanged(to: .active)
+        try await stage.ready("/p/home/42")
+        XCTAssertEqual(stage.web.backForwardList.backList.map(\.url.path), ["/p/home"])
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
+    func testTheHostCanEndTheShellInACommitCallback() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"]) { $0.sharedWebView = true }
+        try await stage.ready("/p/home")
+        let selections = stage.selections
+        stage.host.onCommit = { [weak stage] in stage?.runtime.teardown() }
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/last")))
+        try await stage.until("teardown") { stage.coordinator.isTornDown }
+        XCTAssertEqual(stage.selections, selections + ["home"], "Only the deep link asked for a tab")
+        XCTAssertEqual(stage.runtime.activeViewCount, 0)
+      }
+    }
+
+    @MainActor
+    func testARequestAfterTheShellIsGoneIsClosed() {
+      live { base in
+        var stage: TestStage? = try TestStage(base: base, tabs: ["home"])
+        try await stage?.ready("/p/home")
+        let web = try XCTUnwrap(stage?.web)
+        let host = try XCTUnwrap(web.navigationDelegate as? WebViewHost)
+        weak var runtime: ShellRuntime?
+        runtime = stage?.runtime
+        stage = nil
+        let deadline = Date().addingTimeInterval(20)
+        while runtime != nil, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertNil(runtime)
+        let answer = try await web.callAsyncJavaScript(
+          "const a = await p.ask('shell.hello'); return a.ok + a.error.code",
+          arguments: [:], in: nil, contentWorld: .page) as? String
+        XCTAssertEqual(answer, "falseclosed")
+        host.teardown()
       }
     }
 

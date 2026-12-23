@@ -324,6 +324,115 @@ final class DocumentTests: XCTestCase {
     XCTAssertFalse(fragment.keepsPage, "The page still jumps to the fragment")
   }
 
+  func testADeepLinkKeepsTextThatIsNotAloneOnScreen() throws {
+    for mode in [ShellMode.perTab, .sharedWebView] {
+      var shell = try shell(mode)
+      try load("a", "/home", .initial, in: &shell)
+      _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+      let session = shell.session(for: "home")
+
+      var loading = shell
+      _ = loading.begin(destinationID: "home", url: url("/home/next"), kind: .link, epoch: "b")
+      let clean = loading
+      var next = loading
+      // During the load WebKit names the next page, so that address decides nothing.
+      let kept = try XCTUnwrap(
+        loading.openDeepLink(url("/home"), epoch: "x", currentURL: url("/home/next")))
+      XCTAssertTrue(kept.keepsPage)
+      XCTAssertEqual(kept.interrupted, ["home"], "Its web view must stop the other load")
+      XCTAssertNil(loading.provisionalTransition(for: "home"))
+      XCTAssertEqual(loading.session(for: "home"), session)
+      XCTAssertEqual(loading.textState(for: "home"), .edited)
+      let other = try XCTUnwrap(
+        next.openDeepLink(url("/home/next"), epoch: "x", currentURL: url("/home/next")))
+      XCTAssertEqual(other.transition?.url, url("/home/next"))
+      var part = clean
+      let jump = try XCTUnwrap(part.openDeepLink(url("/home#part"), epoch: "x"))
+      XCTAssertNil(jump.transition)
+      XCTAssertFalse(jump.keepsPage)
+      XCTAssertEqual(jump.interrupted, ["home"])
+
+      // A jump starts no load that could end, so even a page without text must not wait for one.
+      var empty = try self.shell(mode)
+      try load("a", "/home", .initial, in: &empty)
+      _ = empty.begin(destinationID: "home", url: url("/home/next"), kind: .link, epoch: "b")
+      XCTAssertEqual(empty.openDeepLink(url("/home#part"), epoch: "x")?.interrupted, ["home"])
+      XCTAssertNil(empty.provisionalTransition(for: "home"))
+      XCTAssertNotNil(empty.openDeepLink(url("/home"), epoch: "y")?.transition)
+
+      // Behind Retry, also while Retry loads.
+      let dead = try XCTUnwrap(
+        shell.begin(destinationID: "home", url: url("/home/dead"), kind: .link, epoch: "c"))
+      XCTAssertEqual(shell.fail(transitionID: dead.id, epoch: "c"), .applied)
+      for isRetrying in [false, true] {
+        for (path, keeps) in [("/home", true), ("/home#part", false)] {
+          var hidden = shell
+          if isRetrying { XCTAssertNotNil(hidden.beginRecovery(for: "home", epoch: "d")) }
+          let link = try XCTUnwrap(hidden.openDeepLink(url(path), epoch: "x"))
+          XCTAssertNil(link.transition)
+          XCTAssertEqual(link.keepsPage, keeps)
+          XCTAssertEqual(link.interrupted, isRetrying ? ["home"] : [])
+          XCTAssertEqual(hidden.textState(for: "home"), .edited)
+          XCTAssertTrue(hidden.canCauseVisibleEffects("home"))
+          XCTAssertEqual(hidden.recoveryURL(for: "home"), url("/home"))
+          XCTAssertTrue(send("menu", "a", in: &hidden, fields: ["seq": 1]))
+        }
+      }
+      // The page of another tab, or a clean one, loads as before.
+      XCTAssertNotNil(shell.openDeepLink(url("/guide"), epoch: "x")?.transition)
+    }
+  }
+
+  func testADeepLinkToTheTabThatASharedPageStillShowsKeepsText() throws {
+    var shell = try shell(.sharedWebView)
+    try load("a", "/home", .initial, in: &shell)
+    _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+    guard case .postNavigate(let request)? = shell.selectDestination("guide")?.action
+    else { return XCTFail("Expected a message") }
+    let link = try XCTUnwrap(shell.openDeepLink(url("/home"), epoch: "x"))
+    XCTAssertTrue(link.keepsPage)
+    XCTAssertEqual(shell.activeDestinationID, "home")
+    XCTAssertTrue(shell.canCauseVisibleEffects("home"))
+    let back = try XCTUnwrap(shell.session(for: "home")?.pendingNavigation)
+    XCTAssertEqual(back.tab, "home")
+    XCTAssertNotNil(shell.navigatePayload(for: back))
+    // The late answer to the first change no longer counts.
+    XCTAssertFalse(send("navigated", "a", in: &shell, fields: ["tab": "guide", "seq": request.seq!]))
+    XCTAssertTrue(send("navigated", "a", in: &shell, fields: ["tab": "home", "seq": back.seq!]))
+  }
+
+  func testAPageThatFinishedCannotBecomeAnother() throws {
+    var shell = try shell()
+    try load("a", "/home", .initial, in: &shell)
+    try load("b", in: &shell)
+    try load("fresh", "/home", .back, in: &shell, connects: false)
+    shell.documentFinished(for: "home")
+    XCTAssertFalse(shell.documentReported(.back(epoch: "a"), for: "home"))
+    XCTAssertEqual(shell.session(for: "home")?.epoch, "fresh")
+  }
+
+  func testAFinalRemoveLeavesNoTextExceptWhatADraftHas() throws {
+    let cases: [(String, TextState?, (inout ShellCoordinator) -> Void)] = [
+      ("typed", nil, { _ in }),
+      ("saved", .covered, {
+        $0.pageDraftChanged(isRemoved: false, for: "home", coversPage: false, epoch: "a")
+      }),
+    ]
+    for (name, expected, prepare) in cases {
+      var shell = try shell(.sharedWebView)
+      try load("a", "/home", .initial, in: &shell)
+      _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+      prepare(&shell)
+      guard case .postNavigate(let request)? = shell.selectDestination("guide")?.action
+      else { return XCTFail("Expected a message") }
+      XCTAssertTrue(send("navigated", "a", in: &shell, fields: ["tab": "guide", "seq": request.seq!]))
+      _ = shell.documentReported(.edited(epoch: "a"), for: "guide")
+      shell.pageDraftChanged(isRemoved: true, for: "guide", coversPage: true, epoch: "a")
+      XCTAssertNil(shell.textState(for: "guide"), name)
+      XCTAssertEqual(shell.textState(for: "home"), expected, name)
+    }
+  }
+
   func testAnUnansweredTabChangeReturnsToThePageWithText() throws {
     for version in [1, 2] {
       var shell = try shell(.sharedWebView)
@@ -432,6 +541,10 @@ final class DocumentTests: XCTestCase {
     ]
     let notice = try XCTUnwrap(shell.rejectedPayload(for: body, reason: .invalid, from: "home"))
     XCTAssertEqual((notice["of"] as? String)?.count, 64)
+    let half: [String: Any] = ["type": String(repeating: "x", count: 63) + "\u{1F600}"]
+    XCTAssertEqual(
+      shell.rejectedPayload(for: half, reason: .invalid, from: "home")?["of"] as? String,
+      String(repeating: "x", count: 63), "No half character")
     XCTAssertEqual(notice["ref"] as? Int, 3)
     XCTAssertNil(notice["seq"])
     XCTAssertNil(
@@ -485,6 +598,10 @@ final class DocumentTests: XCTestCase {
     XCTAssertTrue(isTooLarge([String(repeating: "k", count: 101): 1]))
     XCTAssertFalse(isTooLarge(["list": Array(repeating: 1, count: 9)]))
     XCTAssertTrue(isTooLarge(["list": Array(repeating: 1, count: 13)]))
+    // Short strings are small, so only the length of the JSON limits their number.
+    XCTAssertFalse(isTooLarge(["list": Array(repeating: "x", count: 40)]))
+    XCTAssertTrue(isTooLarge(["list": Array(repeating: "", count: 60)]))
+    XCTAssertFalse(BridgeProtocol.isTooLarge(["a": Array(repeating: "x", count: 140_000)]))
     var deep: Any = 1
     for _ in 0..<2_000 { deep = [deep] }
     XCTAssertTrue(isTooLarge(deep), "Depth counts and needs no recursion")

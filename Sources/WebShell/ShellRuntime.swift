@@ -141,7 +141,7 @@
       adoptStoredDrafts()
       if !options.sharedWebView {
         // A hidden page can change its own address.
-        for (id, host) in hosts { coordinator.noteCurrentURL(host.web.url, for: id) }
+        for (id, host) in hosts { coordinator.noteCurrentURL(host.documentURL, for: id) }
       }
       for id in coordinator.evictCleanInactive(keeping: limit) {
         let key = coordinator.slotKey(for: id)
@@ -193,12 +193,7 @@
         showRetry(on: host)
       case .show:
         showWeb(on: host)
-        // The page was behind another tab's Retry button and has its session again.
-        if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty,
-          epoch != host.documentEpoch
-        {
-          documentResumed(on: host)
-        }
+        resumeIfNeeded(on: host)
       case .load(let url, let kind):
         load(url, kind: kind, for: id)
       case .postNavigate(let request):
@@ -207,6 +202,14 @@
         host.dispatch(payload)
         host.scheduleAckTimeout(for: request, nanoseconds: options.ackTimeoutNanoseconds)
       }
+    }
+
+    /// The page was behind a Retry button and has its session again.
+    private func resumeIfNeeded(on host: WebViewHost) {
+      guard let epoch = coordinator.session(for: host.destinationID)?.epoch, !epoch.isEmpty,
+        epoch != host.documentEpoch
+      else { return }
+      documentResumed(on: host)
     }
 
     private func showActiveTab() {
@@ -231,7 +234,7 @@
     }
 
     private func noteActiveURL() {
-      coordinator.noteCurrentURL(activeHost?.web.url, for: coordinator.activeDestinationID)
+      coordinator.noteCurrentURL(activeHost?.documentURL, for: coordinator.activeDestinationID)
     }
 
     func openDeepLink(_ url: URL) -> Bool {
@@ -245,9 +248,10 @@
       guard decision.isAllowed else { return false }
       noteActiveURL()
       let host = self.host(for: id)
+      coordinator.noteCurrentURL(host.documentURL, for: id)
       let epoch = makeEpoch(for: id)
       tick()
-      guard let link = coordinator.openDeepLink(url, epoch: epoch, currentURL: host.web.url)
+      guard let link = coordinator.openDeepLink(url, epoch: epoch, currentURL: host.documentURL)
       else { return false }
       for interrupted in link.interrupted { stopLoading(interrupted) }
       host.cancelAck()
@@ -255,6 +259,13 @@
         start(transition, on: host)
       } else {
         showWeb(on: host)
+        resumeIfNeeded(on: host)
+        // The page did not answer the last tab change and may still make it.
+        if let request = coordinator.session(for: id)?.pendingNavigation,
+          let payload = coordinator.navigatePayload(for: request)
+        {
+          host.dispatch(payload)
+        }
         if !link.keepsPage { host.web.load(URLRequest(url: url)) }
       }
       // The load has begun, so the page appearing now does not begin another.
@@ -358,6 +369,7 @@
 
     private func start(_ transition: ShellTransition, on host: WebViewHost) {
       host.cancelAck()
+      if transition.destinationID == lossToRecover { lossToRecover = nil }
       showWeb(on: host)
       host.stage(coordinator.handshake(for: transition))
       // Any other load makes the old history useless.
@@ -371,25 +383,28 @@
       if !host.load(transition) { cancel(transition, on: host) }
     }
 
-    /// Recovers without a tap. Returns `false` if the tab failed too often in the last minute.
+    /// Recovers without a tap. Returns `false` if the tab failed too often in the last minute, or if
+    /// nothing began. Only a load that began counts.
     private func recoverAutomatically(_ destinationID: String) -> Bool {
       let now = DispatchTime.now().uptimeNanoseconds
       let starts = automaticRecoveries[destinationID, default: []].filter {
         now - $0 <= Self.automaticRecoveryWindow
       }
       guard starts.count < Self.maximumAutomaticRecoveries else { return false }
+      guard recover(destinationID) else { return false }
       automaticRecoveries[destinationID] = starts + [now]
-      recover(destinationID)
       return true
     }
 
-    func recover(_ destinationID: String) {
+    @discardableResult
+    func recover(_ destinationID: String) -> Bool {
       adoptStoredDrafts()
       let epoch = makeEpoch(for: destinationID)
       tick()
       guard let transition = coordinator.beginRecovery(for: destinationID, epoch: epoch)
-      else { return }
+      else { return false }
       start(transition, on: host(for: destinationID))
+      return true
     }
 
     func isCurrent(_ transition: ShellTransition) -> Bool {
@@ -400,6 +415,8 @@
     func beginPageLoad(
       _ url: URL?, kind: ShellTransitionKind, on host: WebViewHost
     ) -> ShellTransition? {
+      // A page can change its own address before the user leaves it.
+      coordinator.noteCurrentURL(host.committedURL, for: host.destinationID)
       guard let url, let transition = begin(url, kind: kind, for: host.destinationID)
       else { return nil }
       host.stage(coordinator.handshake(for: transition))
@@ -440,6 +457,8 @@
       if let url = coordinator.lastCommittedURL(for: id) {
         options.navigationProvider?.didCommitNavigation(
           NavigationContext(destinationID: id, url: url, isMainFrame: true))
+        // The host may have torn the shell down in that callback.
+        guard !coordinator.isTornDown else { return }
       }
       // Going back in a shared web view can return to a page that belongs to another tab.
       if id != transition?.destinationID { showActiveTab() }
@@ -735,14 +754,18 @@
         host.dispatch(payload)
       }
       guard state == .active else { return }
-      if let id = recoveryToResume {
-        recoveryToResume = nil
-        if id == active { recover(id) }
+      // The user or a deep link may have loaded the tab while the app was away. A released tab that
+      // was on its way back has nothing to recover, but it needs its page too.
+      let isEmpty = !coordinator.isDocumentCurrent(for: active)
+        && coordinator.provisionalTransition(for: active) == nil
+      if isEmpty, recoveryToResume == active, let url = coordinator.recoveryURL(for: active) {
+        adoptStoredDrafts()
+        load(url, kind: .recovery, for: active)
+      } else if isEmpty, lossToRecover == active {
+        _ = recoverAutomatically(active)
       }
-      if let id = lossToRecover {
-        lossToRecover = nil
-        if id == active { _ = recoverAutomatically(id) }
-      }
+      recoveryToResume = nil
+      lossToRecover = nil
       if let host = activeHost {
         publishGeometry(on: host)
         updateChrome(on: host)

@@ -19,6 +19,8 @@
     private(set) var retryTabs: Set<String> = []
     private(set) var canGoBack: [String: Bool] = [:]
     private(set) var questions: [String] = []
+    /// Each time the runtime asked for a tab, also when it was selected already.
+    private(set) var selections: [String] = []
 
     init(
       base: String, tabs: [String] = ["home", "guide"], bridge: Bool = true,
@@ -63,6 +65,7 @@
       self.canGoBack[destinationID] = canGoBack
     }
     func selectTab(_ destinationID: String) {
+      selections.append(destinationID)
       guard destinationID != selected else { return }
       selected = destinationID
       runtime.tabWillAppear(destinationID)
@@ -174,6 +177,8 @@
     private let lock = NSLock()
     private var log: [String] = []
     private var refused: [NavigationRefusal] = []
+    /// What the host app does in `didCommitNavigation`. Set it on the main thread.
+    var onCommit: (@MainActor () -> Void)?
 
     let capabilities = [
       "navigation", "menu", "action", "viewport", "lifecycle", "chrome", "haptics",
@@ -193,7 +198,10 @@
       }
     }
     func didFallbackToWeb(destinationID: String, epoch: String) { add("fallback") }
-    func didCommitNavigation(_ context: NavigationContext) { add("commit \(context.url.path)") }
+    func didCommitNavigation(_ context: NavigationContext) {
+      add("commit \(context.url.path)")
+      MainActor.assumeIsolated { onCommit?() }
+    }
     func didRequestExternalURL(_ url: URL, destinationID: String) { add("external") }
     func didRefuseNavigation(_ refusal: NavigationRefusal) {
       lock.withLock { refused.append(refusal) }
@@ -202,7 +210,8 @@
   }
 
   /// The pages of the live tests. `?old` connects with a message, as pages for 0.1.0 do; the others
-  /// use `request`. `?late=ms` starts its script late. `p.type` edits as a user does.
+  /// use `request`. `?late=ms` starts its script late, and the server answers `?slow` after three
+  /// seconds. `p.type` edits as a user does.
   enum TestSite {
     static func page(_ title: String) -> String {
       """
@@ -251,8 +260,11 @@
       """
     }
 
-    /// While set, `/p/loop` redirects to itself, so its load fails with a real error.
-    static let isLooping = TestFlag()
+    /// While set, WebKit cannot decode `/p/broken`, so its load fails with a real error after one
+    /// request.
+    static let isBroken = TestFlag()
+    /// Set when a request for a `?slow` page arrives.
+    static let isAnsweringSlowly = TestFlag()
 
     static func start() throws -> LoopbackServer {
       try LoopbackServer { path in
@@ -260,10 +272,14 @@
         if name == "/hop" {
           return .init(status: 302, headers: ["Location": "https://foreign.example/"])
         }
-        if name == "/p/loop", isLooping.value {
-          return .init(status: 302, headers: ["Location": "/p/loop"])
+        if name == "/p/broken", isBroken.value {
+          return .init(headers: ["Content-Encoding": "gzip"], body: "not gzip")
         }
-        if name.hasPrefix("/p/") { return .init(body: page(String(name.dropFirst(3)))) }
+        if name.hasPrefix("/p/") {
+          let isSlow = path.hasSuffix("?slow")
+          if isSlow { isAnsweringSlowly.set(true) }
+          return .init(body: page(String(name.dropFirst(3))), delay: isSlow ? 3 : 0)
+        }
         return .init(status: 404, body: "missing")
       }
     }

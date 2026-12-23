@@ -152,12 +152,14 @@ public enum BridgeProtocol: Sendable {
       } else if let object = item as? [String: Any] {
         size += 8
         for (key, value) in object {
+          guard key.utf16.count <= limit - size else { return true }
           size += key.utf8.count
           guard size <= limit else { return true }
           rest.append(value)
         }
       } else if let list = item as? [Any] {
-        guard list.count <= (limit - size) / 8 else { return true }
+        // Each item needs a character and a comma, so a longer list is too large as JSON.
+        guard list.count <= (limit - size) / 2 else { return true }
         size += 8
         rest.append(contentsOf: list)
       } else {

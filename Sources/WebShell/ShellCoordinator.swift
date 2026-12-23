@@ -808,7 +808,7 @@ public struct ShellCoordinator: Equatable, Sendable {
   /// The document finished loading. One that runs no script, such as a PDF, reports nothing else.
   mutating func documentFinished(for destinationID: String) {
     let key = slotKey(for: destinationID)
-    if slots[key]?.hasDocument == true { slots[key]?.isIdentified = true }
+    if slots[key]?.hasDocument == true { identify(key) }
   }
 
   private mutating func identify(_ key: String) {
@@ -1003,7 +1003,8 @@ public struct ShellCoordinator: Equatable, Sendable {
   }
 
   /// Selects the matching destination and begins at most one load.
-  /// Pass the web view's current URL so a fragment-only link keeps the document.
+  /// Pass the web view's current URL so a fragment-only link keeps the document. It is ignored
+  /// during a load, because WebKit then reports the URL it is going to.
   public mutating func openDeepLink(
     _ url: URL, epoch: String, currentURL: URL? = nil
   ) -> ShellDeepLink? {
@@ -1011,27 +1012,48 @@ public struct ShellCoordinator: Equatable, Sendable {
       canBegin(destinationID: destination.id, url: url, epoch: epoch)
     else { return nil }
     let id = destination.id
-    let current = currentURL ?? lastCommittedURLs[id]
-    let isPresent = isDocumentCurrent(for: id) && provisionalTransition(for: id) == nil
-    let staysInDocument = isPresent
+    let key = slotKey(for: id)
+    guard let slot = slots[key] else { return nil }
+    // Loading the page again would delete the text in it. The page is also there while another load
+    // runs, while it owes an answer to a tab change, and behind Retry.
+    let isShown = slot.hasDocument && slot.shownDestinationID == id
+    let hidden = slot.hiddenDocument.flatMap {
+      !slot.hasDocument && $0.destinationID == id && !$0.text.isEmpty ? $0 : nil
+    }
+    let holdsText = isShown ? !slot.text.isEmpty || !slot.isIdentified : hidden != nil
+    let isCurrent = isDocumentCurrent(for: id)
+    let current = (isCurrent && slot.provisional == nil ? currentURL : nil) ?? lastCommittedURLs[id]
+    let staysInDocument = (isCurrent || holdsText)
       && NavigationPolicy.isSameDocumentNavigation(from: current, to: url)
-    // Loading the open page again would delete the text in it.
-    let keepsPage = isPresent && NavigationPolicy.isSameURL(current, url)
-      && slots[slotKey(for: id)].map { !$0.text.isEmpty || !$0.isIdentified } == true
-    let interrupted = interruptLoads(selecting: id)
+    let keepsPage = holdsText && NavigationPolicy.isSameURL(current, url)
+    var interrupted = interruptLoads(selecting: id)
     clearBack()
     activeDestinationID = id
     touch(id)
-    slots[slotKey(for: id)]?.session.cancelPendingNavigation()
-    if staysInDocument || keepsPage {
-      if staysInDocument { metrics.navigationsEmitted += 1 }
+    guard staysInDocument || keepsPage else {
+      slots[key]?.session.cancelPendingNavigation()
+      guard let transition = begin(destinationID: id, url: url, kind: .deepLink, epoch: epoch)
+      else { return nil }
       return ShellDeepLink(
-        destinationID: id, transition: nil, interrupted: interrupted, keepsPage: keepsPage)
+        destinationID: id, transition: transition, interrupted: interrupted, keepsPage: false)
     }
-    guard let transition = begin(destinationID: id, url: url, kind: .deepLink, epoch: epoch)
-    else { return nil }
+    if slots[key]?.provisional != nil {
+      discardProvisional(key)
+      interrupted.append(id)
+    }
+    if isShown { slots[key]?.show(id) }
+    if let hidden, resume(hidden.epoch, in: key) { failedURLs[id] = nil }
+    if let request = slot.session.pendingNavigation, request.tab != id {
+      // The page may still change to the other tab, so tell it that the user came back.
+      let config = self.config
+      _ = slots[key]?.session.beginNavigationRequest(to: id, config: config)
+      metrics.navigationsEmitted += 1
+    } else {
+      slots[key]?.session.cancelPendingNavigation()
+    }
+    if staysInDocument { metrics.navigationsEmitted += 1 }
     return ShellDeepLink(
-      destinationID: id, transition: transition, interrupted: interrupted, keepsPage: false)
+      destinationID: id, transition: nil, interrupted: interrupted, keepsPage: keepsPage)
   }
 
   /// Builds the payload for a `.postNavigate` action.
@@ -1210,13 +1232,15 @@ public struct ShellCoordinator: Equatable, Sendable {
   ) -> [String: Any]? {
     guard !isTornDown, let session = slots[slotKey(for: destinationID)]?.session else { return nil }
     if let epoch = body["epoch"] as? String, epoch != session.epoch { return nil }
-    let type = body["type"] as? String ?? ""
+    // The page chose this text, so it gets back at most 64 UTF-16 units, and no half character.
+    var type = (body["type"] as? String ?? "").utf16.prefix(64)
+    if let last = type.last, UTF16.isLeadSurrogate(last) { type.removeLast() }
     let ref = BridgeSession.strictInt(body["seq"]).flatMap {
       BridgeSession.safeIntegers.contains($0) ? $0 : nil
     }
     guard
       let payload = session.makeRejectedPayload(
-        of: String(decoding: type.utf16.prefix(64), as: UTF16.self), reason: reason, ref: ref)
+        of: String(decoding: type, as: UTF16.self), reason: reason, ref: ref)
     else { return nil }
     metrics.rejectionNotices += 1
     return payload
@@ -1411,7 +1435,9 @@ public struct ShellCoordinator: Equatable, Sendable {
     guard !isTornDown, var slot = slots[key], slot.hasDocument, slot.session.epoch == epoch
     else { return }
     if coversPage {
-      for id in slot.text.keys { slot.text[id] = .covered }
+      // After a remove no unsaved text is left, so an edit without a draft is no text at all. Text
+      // that a draft of another tab has is still on the page.
+      for (id, state) in slot.text { slot.text[id] = isRemoved && state == .edited ? nil : .covered }
       slot.text[destinationID] = isRemoved ? nil : .covered
     } else if !isRemoved {
       slot.text[destinationID] = .saved
@@ -1565,6 +1591,9 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
     requested = nil
     restoring = transition
   }
+
+  /// WebKit is on its way to another document, so its URL no longer names the one on screen.
+  var isLeavingPage: Bool { started != nil || nextActionURL != nil }
 
   /// The load of this URL that the shell asked for and WebKit has not started.
   func shellLoad(of url: URL?) -> ShellTransition? {
