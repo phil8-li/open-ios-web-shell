@@ -62,7 +62,7 @@ function assertSubset(actual, expected, path = "reply") {
   }
 }
 
-/** Spec-accurate 0.2.0 app request handler matching fixtures/requests.json (PLAN sections 5 & 7). */
+/** Protocol v2 request handler matching fixtures/requests.json. */
 function createNewAppModel({
   epoch = "e1",
   destinationID = "notes",
