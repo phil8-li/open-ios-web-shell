@@ -552,11 +552,9 @@ import Foundation
         || book.record(destinationID: record.destinationID, key: record.key) != nil
     }
     let result = book.restore(records, now: now(), expiresAfter: options?.expiresAfter)
+    // `draftChanged` stays silent: neither the page nor the host app changed anything.
     for record in book.records where !changedByHost.contains(record.id) {
       writer?.markStored(record)
-      guard !isClosed else { continue }
-      host?.draftChanged(
-        record, destinationID: record.destinationID, key: record.key, coversPage: false, epoch: nil)
     }
     for record in result.expired { writer?.remove(record.id) }
     var problems: [String] = []

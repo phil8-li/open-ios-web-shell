@@ -735,8 +735,8 @@ final class RequestCenterTests: XCTestCase {
       XCTAssertEqual(
         storage.log.filter { $0.hasPrefix("done") }.sorted(),
         ["done load", "done remove c", "done remove old", "done save a 8", "done save b 8"])
-      // The host heard about the draft that came from the disk.
-      XCTAssertEqual(page.host.changes.first?.text, "from disk")
+      // Only the save of the page is a change. A draft that came from the disk is not.
+      XCTAssertEqual(page.host.changes.map(\.text), ["typed"])
       XCTAssertEqual(page.failures.map(\.operation), [.load])
       XCTAssertTrue(page.failures[0].message.contains("1 damaged"))
       XCTAssertTrue(page.failures[0].message.contains("2 drafts of a newer version"))
