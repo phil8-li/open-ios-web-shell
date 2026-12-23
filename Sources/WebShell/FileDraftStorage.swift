@@ -93,15 +93,16 @@ enum DraftFile {
   }
 
   static func decode(_ file: Data, name: String) -> Content {
-    if isNewer(file) { return .newer }
     let line = headerLine(file)
     let body = file.dropFirst(line.count + 1)
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .custom { decoder in
       try dates.parse(try decoder.singleValueContainer().decode(String.self)).wholeMilliseconds
     }
-    guard file.count <= maxBytes, line.count < file.count,
-      let header = try? decoder.decode(Header.self, from: line),
+    guard let header = try? decoder.decode(Header.self, from: line), header.version <= version else {
+      return isNewer(file) ? .newer : .damaged
+    }
+    guard file.count <= maxBytes, file.dropFirst(line.count).first == 0x0A,
       header.format == format, header.version == version, header.bytes == body.count,
       header.sha256 == hex(SHA256.hash(data: body)),
       let record = try? decoder.decode(DraftRecord.self, from: body), Self.name(record.id) == name

@@ -286,6 +286,28 @@ final class FileDraftStorageTests: XCTestCase {
     XCTAssertEqual(DraftFile.decode(data, name: DraftFile.name(self.record("b", "").id)), .damaged)
   }
 
+  /// The longest header has 1,024 bytes. The byte after it must be the line feed.
+  func testTheHeaderEndsWithALineFeed() throws {
+    let record = record("a", "some text")
+    let data = try DraftFile.encode(record)
+    let name = DraftFile.name(record.id)
+    let end = try XCTUnwrap(data.firstIndex(of: 0x0A))
+    func file(_ header: Data, _ separator: UInt8, spaces: Int = 0) -> Data {
+      header + Data(repeating: 0x20, count: spaces) + [separator] + data[(end + 1)...]
+    }
+    let header = data[..<end]
+    let room = DraftFile.maxHeaderBytes - header.count
+    XCTAssertEqual(DraftFile.decode(file(header, 0x0A, spaces: room), name: name), .record(record))
+    for separator in [0x58, 0x20, 0x0D] as [UInt8] {
+      XCTAssertEqual(DraftFile.decode(file(header, separator, spaces: room), name: name), .damaged)
+    }
+    XCTAssertEqual(DraftFile.decode(file(header, 0x0A, spaces: room + 1), name: name), .damaged)
+    // A newer version may use other fields, and it stays a newer version with every length.
+    let newer = Data(#"{"format":"webshell-draft","version":2}"#.utf8)
+    XCTAssertEqual(
+      DraftFile.decode(newer + Data(repeating: 0x20, count: 1_024 - newer.count) + [1], name: name), .newer)
+  }
+
   @MainActor
   func testDamagedFilesAreSetAsideAndTheNewestSixteenStay() {
     let folder = folder!

@@ -157,7 +157,7 @@ One file for each draft. The name is `<hash>.draft`, where the hash is the SHA-2
 {"destinationID":"notes","key":"chat-42","revision":1,"savedAt":"2027-01-15T08:00:00.123Z","text":"hello"}
 ```
 
-`bytes` and `sha256` describe everything after the first line feed. The file is not encrypted by the package.
+`bytes` and `sha256` describe everything after the first line feed. The header line has at most 1,024 bytes. The file is not encrypted by the package.
 
 - A save writes `<hash>.….tmp`, orders it on the disk with `F_BARRIERFSYNC`, and renames it. A reader sees the old text or the new text.
 - A file with a wrong size, checksum or name becomes `<hash>.….damaged`. The newest 16 stay for you to examine.
