@@ -17,7 +17,17 @@ options.recoversAutomatically = true
 | Return to a hidden tab | At once | At once for one tab, a load for the others | A load each time |
 | Good for | Small pages, few tabs | Most apps | Heavy pages, old devices |
 
-<!-- trial -->
+A trial with five heavy pages (4,000 rows and a large script heap each), without text:
+
+| `maxActiveWebViews` | Web process memory | Return to a random other tab, median / p95 | Scroll position lost |
+| --- | ---: | ---: | ---: |
+| `nil` | 346 MB in 5 processes | 5 / 21 ms | 0 of 40 |
+| `2` | 142 MB in 2 processes | 564 / 988 ms | 0 of 40 |
+| `1` | 75 MB in 1 process | 557 / 994 ms | 0 of 40 |
+
+This was macOS WebKit on a busy development machine (Apple M5 Pro), one run, not an iPhone. The memory is a good guide; the times were slowed by other work. With a limit of 2, three of four random returns are loads, so the median is a load too. A user who goes back and forth between two tabs never waits.
+
+WebKit ends the process of a released tab in its own time. That took from under a second to over 40 seconds here, so do not expect the memory at once.
 
 `sharedWebView: true` uses one web view for all tabs. It is fast and small, but the page must answer the `navigate` message and draw every tab itself.
 
@@ -75,7 +85,7 @@ A deep link to exactly the open address does not reload a page with text either.
 
 ## After the system ends a web process
 
-Retry loads the last address and keeps the scroll position and the history. If the last page was the answer to a form, the shell loads its address with GET and never sends the form again.
+Retry loads the last address and keeps the history and the scroll position. WebKit records a scroll position with a delay: on macOS, a position 400 ms old returned 25 of 25 times, and one 200 ms old never did. If the last page was the answer to a form, the shell loads its address with GET and never sends the form again.
 
 With `recoversAutomatically`, the visible tab loads again without a tap, at most 3 times in 60 seconds. Then Retry appears. In the background it waits until the app is active.
 
