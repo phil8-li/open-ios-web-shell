@@ -18,14 +18,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: node compatibility.mjs --strict
       - run: npm pack --dry-run
-      - name: Verify packed tarball installs and exports cleanly in an isolated directory
+      - name: Verify packed tarball installs and exports both entries cleanly in an isolated directory
         run: |
           tmp="$(mktemp -d)"
           tarball="$(npm pack --silent --pack-destination "$tmp" | tail -n 1)"
@@ -45,6 +48,12 @@ jobs:
               readNavigationEvent,
               waitForBridgeHandshake,
             } from "@phil8-li/open-ios-web-shell"
+            import {
+              createShellClient,
+              ShellRequestError,
+              textMetrics,
+            } from "@phil8-li/open-ios-web-shell/client"
+
             const acceptsTab = createTabGuard(["home", "guide"])
             assert.equal(isValidOrigin("https://example.org:443/guide", "https://example.org"), true)
             assert.deepEqual(
@@ -65,7 +74,68 @@ jobs:
             assert.deepEqual(fallback, { mode: "web", reason: "missing-bridge" })
             const ctrl = createHandshakeController({ timeoutMs: 10 })
             ctrl.dispose()
+
+            const metrics = textMetrics("hello")
+            assert.equal(metrics.utf8Bytes, 5)
+            assert.equal(metrics.graphemes, 5)
+            const client = createShellClient({ bridge: () => undefined, target: new EventTarget(), timeoutMs: 10 })
+            assert.equal(await client.ready, "web")
+            await assert.rejects(
+              () => client.request("echo", {}),
+              (err) => err instanceof ShellRequestError && err.code === "no-shell",
+            )
+            client.dispose()
           '
           rm -rf "$tmp"
       - name: Check the compiled files shipped in Git archives
         run: test -z "$(git status --porcelain -- dist)"
+
+  simulator:
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: brew install xcodegen
+      - name: Run DemoUITests on an installed iPhone Simulator
+        run: |
+          SIM_UDID="$(node --input-type=module -e '
+            import { execFileSync } from "node:child_process"
+            const data = JSON.parse(execFileSync("xcrun", ["simctl", "list", "devices", "available", "-j"], { encoding: "utf8" }))
+            const runtimes = Object.keys(data.devices).filter((k) => k.includes("SimRuntime.iOS")).sort().reverse()
+            for (const rt of runtimes) {
+              const phone = data.devices[rt].find((d) => d.isAvailable && d.name.startsWith("iPhone"))
+              if (phone) { console.log(phone.udid); process.exit(0) }
+            }
+            process.exit(1)
+          ')"
+          echo "Selected iPhone Simulator UDID: $SIM_UDID"
+          xcrun simctl boot "$SIM_UDID" || true
+          node Example/serve.mjs --port 8080 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/ >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          cd Example
+          xcodegen generate
+          xcodebuild test \
+            -project Demo.xcodeproj \
+            -scheme Demo \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -resultBundlePath "$RUNNER_TEMP/DemoUITests.xcresult" \
+            -retry-tests-on-failure \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Upload DemoUITests xcresult
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DemoUITests-xcresult
+          path: ${{ runner.temp }}/DemoUITests.xcresult
+          if-no-files-found: ignore
