@@ -1,0 +1,110 @@
+# Web views: which page is on screen, and when it may go
+
+The shell does not release or reload the current page of a tab while that page may hold unsaved text. It follows each document through links, Back, a killed web process and a memory warning. This page says what it knows, what it does, and what you can choose.
+
+## Choose a tab limit
+
+```swift
+options.maxActiveWebViews = 2   // nil keeps every tab that the user opened
+options.recoversAutomatically = true
+```
+
+`maxActiveWebViews` is a soft limit for hidden tabs. A tab over the limit is released when it holds no unsaved text. It comes back with its address, scroll position and history. A memory warning does the same with a limit of 1.
+
+| | Keep all (`nil`) | `2` | `1` |
+| --- | --- | --- | --- |
+| Memory | One web process for each opened tab | At most two, plus tabs with unsaved text | One, plus tabs with unsaved text |
+| Return to a hidden tab | At once | At once for one tab, a load for the others | A load each time |
+| Good for | Small pages, few tabs | Most apps | Heavy pages, old devices |
+
+<!-- trial -->
+
+`sharedWebView: true` uses one web view for all tabs. It is fast and small, but the page must answer the `navigate` message and draw every tab itself.
+
+## When a hidden tab may be released
+
+| The page | Released? |
+| --- | --- |
+| The user typed nothing | Yes |
+| The user typed, and no draft has the text | No |
+| The page saved a draft, but can hold more text | No |
+| The page saved a draft with `clean: true` (in the client: `coversPage: true`) | Yes. One more edit ends this. |
+| The app saved a draft with `saveDraft(_:for:)` and the page did not | No. The page cannot load that draft by itself. |
+| It is loading, or came with Back and did not say yet which document it is | No |
+
+Set `coversPage` only if the user can type nowhere else on that page. The shell sees `input`, `change` and `compositionstart` events, and the keyboard. It cannot see text that a script changes without an event, or a drawing on a canvas. Save that text as a draft yourself.
+
+What returns after a release: the address, the scroll position, the pages behind Back, and each draft that the page loads again. What does not return: script variables, open menus, and form fields without a draft. Pages behind Back load again, so text in them that no draft has is gone. If the history of a tab is over 512 KiB, or WebKit does not accept it, only the address returns. The history stays in memory. It is not written to disk, because it contains addresses and has no stable format.
+
+## Back and Forward
+
+WebKit can keep a page in memory and show it again without a load. The shell then gives that page its old session: the same epoch, version, sequence numbers and text state. The page needs no new code. It gets `lifecycle`, `viewport` and `chrome` again, because they can have changed.
+
+The shell remembers 16 such pages for each web view. An older one still opens with Back, but works as a web page until it loads again.
+
+## Links that the shell does not open
+
+`NavigationProvider.didRefuseNavigation` hears of each main-frame load that was refused. The page on screen stays.
+
+```swift
+func didRefuseNavigation(_ refusal: NavigationRefusal) {
+  guard refusal.isUserTap, let url = refusal.url else { return }
+  switch refusal.reason {
+  case .untrustedOrigin, .externalScheme, .download: askBeforeOpening(url)
+  case .httpStatus, .unsupportedType: showMessage("This page is not available.")
+  case .deniedByHost, .unansweredTabChange: break
+  }
+}
+```
+
+- `isUserTap` is `true` only for a followed link. A redirect, a script and an HTTP error give `false`. Do not open another app without a tap. A script that clicks a link looks like a tap, so ask first.
+- The address comes from the page. Check it before you open it, and do not log it: `mailto:` and `tel:` addresses are private data.
+- An HTTPS link to another site that asks for a new window goes to `didRequestExternalURL`, as before, and not to `didRefuseNavigation`.
+
+Frames inside a page may also load `srcdoc`, `about:blank` and `blob:` documents of a trusted origin, so a page can show generated HTML in a sandboxed frame. Such a frame cannot use the bridge. `shouldAllowNavigation` can refuse it.
+
+## A page that does not answer
+
+In a shared web view the page must answer a tab change. If it does not answer in `navigationAckTimeout`:
+
+1. Without unsaved text, the shell loads the address of the tab.
+2. With unsaved text, the shell asks the page to run a small script. A page that was only busy gets one more timeout to answer. After 10 seconds without a sign of life, the shell stops waiting.
+3. If there is still no answer, the page and its text stay. The native tab bar goes back to the tab that the page shows, and the host gets `unansweredTabChange`.
+
+A deep link to exactly the open address does not reload a page with text either. The tab comes to the front.
+
+## After the system ends a web process
+
+Retry loads the last address and keeps the scroll position and the history. If the last page was the answer to a form, the shell loads its address with GET and never sends the form again.
+
+With `recoversAutomatically`, the visible tab loads again without a tap, at most 3 times in 60 seconds. Then Retry appears. In the background it waits until the app is active.
+
+`recoveryState(for:)` gives `unsavedWebContentLost` for each tab whose text no draft had, also when an older draft exists. Drafts are the only text that survives; see [Drafts](DRAFTS.md).
+
+## Messages that the app did not act on
+
+A version 2 page gets a `rejected` message with the reason, for example when it sends an action while the app is not active:
+
+```json
+{ "type": "rejected", "version": 2, "epoch": "…", "of": "action", "reason": "inactive", "ref": 7 }
+```
+
+`ref` is the `seq` of the refused message. Reasons: `inactive`, `hidden`, `duplicate`, `stale-sequence`, `missing-capability`, `unknown-destination`, `unsupported-version`, `invalid`, `too-large` (over 1,114,112 bytes). A page for 0.1.0 reads nothing. An `action` without `seq` that repeats the `revision` and `id` of the last one is a `duplicate`, so number your messages.
+
+## Website data, texts and icons
+
+```swift
+options.websiteDataStore = { WKWebsiteDataStore(forIdentifier: accountID) }   // iOS 17
+options.texts.retry = String(localized: "Page unavailable. Retry")
+Destination(id: "home", title: "Home", path: "/", symbolName: "house")
+```
+
+By default cookies and local storage stay in memory and end with the shell. If you give a store, you also own its deletion at sign-out.
+
+## Metrics
+
+`controller.metrics` counts since the start of the shell, without addresses or text: `resumedDocuments`, `releasedTabs`, `restoredTabs`, `refusedNavigations`, `rejectionNotices`, and the load counters of 0.1.0. If `restoredTabs` stays far behind `releasedTabs` while users return to their tabs, WebKit does not accept the saved histories.
+
+## What is tested
+
+`swift test` runs these rules on macOS with a real `WKWebView` and pages from a local server (`LiveShellTests`), and without WebKit on random sequences (`DocumentTests`). It does not prove touch, the software keyboard, VoiceOver, real suspension or real memory pressure on an iPhone.

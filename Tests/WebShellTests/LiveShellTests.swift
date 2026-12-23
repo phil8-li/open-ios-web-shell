@@ -577,6 +577,28 @@
     }
 
     @MainActor
+    func testASaveThatWaitedCannotCoverNewerText() {
+      live { base in
+        let stage = try TestStage(base: base, configure: self.drafts)
+        try await stage.ready("/p/home")
+        let epoch = try XCTUnwrap(stage.coordinator.session(for: "home")?.epoch)
+        try await stage.type("typed after the save was sent")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        // The request center answers late while the storage loads.
+        let record = DraftRecord(
+          destinationID: "home", key: "note", text: "typed", revision: 1, savedAt: Date())
+        stage.runtime.draftChanged(
+          record, destinationID: "home", key: "note", coversPage: true, epoch: epoch)
+        XCTAssertEqual(stage.coordinator.textState(for: "home"), .saved)
+        stage.selectTab("guide")
+        try await stage.ready("/p/guide")
+        stage.runtime.evictCleanInactive(keeping: 1)
+        XCTAssertEqual(stage.runtime.activeViewCount, 2)
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
     func testAKillOrATabChangeDuringTheReturnStillReturns() {
       live { base in
         let stage = try TestStage(base: base, configure: self.drafts)

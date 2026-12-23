@@ -48,6 +48,8 @@
     weak var stage: (any ShellStage)?
     private var hosts: [String: WebViewHost] = [:]
     private var center: RequestCenter!
+    /// `true` while the request center handles a message that arrived just now.
+    private var isReceivingRequest = false
     private var snapshots: [String: TabSnapshot] = [:]
     /// Start times of recoveries without a tap, for each tab.
     private var automaticRecoveries: [String: [UInt64]] = [:]
@@ -762,6 +764,8 @@
         return reply(["ok": false, "error": error])
       }
       host.requestFrame = frame
+      isReceivingRequest = true
+      defer { isReceivingRequest = false }
       center.receive(message.body, from: requestDocument(on: host), reply: reply)
     }
 
@@ -800,8 +804,11 @@
     ) {
       if let epoch {
         if key.isEmpty { coordinator.adoptDraft(record?.text, for: destinationID) }
+        // A save that waited for the storage to load says what was true when the page sent it. The
+        // user may have typed since, so only the next save can cover the page.
         coordinator.pageDraftChanged(
-          isRemoved: record == nil, for: destinationID, coversPage: coversPage, epoch: epoch)
+          isRemoved: record == nil, for: destinationID,
+          coversPage: coversPage && isReceivingRequest, epoch: epoch)
       } else if !key.isEmpty {
         if record == nil { coordinator.uncoverText(for: destinationID) }
       } else if let record {
