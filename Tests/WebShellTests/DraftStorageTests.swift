@@ -137,7 +137,17 @@ final class DraftWriterTests: XCTestCase {
       writer.save(self.record("a", 1)) { answers.values.append($0) }
       XCTAssertEqual(answers.values, [.memory(.timeout), .disk])
       XCTAssertEqual(failures.values.count, 1)
-      await writer.drain(seconds: 0)
+
+      // A write that is late and then fails is one problem, not two.
+      storage.holds = { $0 == "save b 1" }
+      storage.fails = { $0 == "save b 1" }
+      writer.save(self.record("b", 1)) { answers.values.append($0) }
+      try await until("the time limit") { failures.values.count == 2 }
+      storage.release()
+      await writer.drain(seconds: 5)
+      XCTAssertEqual(storage.log.last, "failed save b 1")
+      XCTAssertEqual(answers.values.last, .memory(.timeout))
+      XCTAssertEqual(failures.values.count, 2)
     }
   }
 

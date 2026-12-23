@@ -100,10 +100,13 @@ final class DraftBookTests: XCTestCase {
       let old = book.revision(destinationID: "notes", key: key)
       XCTAssertGreaterThan(book.remove(destinationID: "notes", key: key), old)
     }
-    for i in stride(from: 0, to: 3_000, by: 100) {
-      guard case .conflict(_, nil) = book.save(
-        "late", destinationID: "notes", key: "k\(i)", base: 1, now: start)
-      else { return XCTFail("k\(i) came back") }
+    for i in 0..<3_000 {
+      // The first save of each draft had base 0 and gave revision 1. Both are old now.
+      for base in [0, 1] {
+        guard case .conflict(2..., nil) = book.save(
+          "late", destinationID: "notes", key: "k\(i)", base: base, now: start)
+        else { return XCTFail("k\(i) came back with base \(base)") }
+      }
     }
     XCTAssertEqual(book.count, 0)
   }
