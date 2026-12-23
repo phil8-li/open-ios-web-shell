@@ -233,7 +233,8 @@ export function createShellClient(options) {
         const run = async () => {
             while (active()) {
                 stop();
-                await wait();
+                if (mode === "connecting" || reconn)
+                    await wait();
                 if (!active())
                     return;
                 const bl = blk();
@@ -321,8 +322,12 @@ export function createShellClient(options) {
                 base = isInt(r.revision) ? r.revision : 0;
                 cf = false;
                 sent.clear();
-                if (st === "conflict")
+                if (st === "conflict") {
+                    stop();
+                    text = null;
+                    saved = ver;
                     set("idle");
+                }
                 return r.found === true ? parseDraft(r) : null;
             },
             update(next) {

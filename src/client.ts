@@ -291,7 +291,8 @@ export function createShellClient<T extends string = string>(options?: ShellClie
 
     const run = async () => {
       while (active()) {
-        stop(); await wait()
+        stop()
+        if (mode === "connecting" || reconn) await wait()
         if (!active()) return
         const bl = blk()
         if (bl) return un(bl === "unsupported" ? undefined : bl)
@@ -353,7 +354,7 @@ export function createShellClient<T extends string = string>(options?: ShellClie
         const r = await op("load")
         if (!isObj(r)) throw err("failed")
         base = isInt(r.revision) ? r.revision : 0; cf = false; sent.clear()
-        if (st === "conflict") set("idle")
+        if (st === "conflict") { stop(); text = null; saved = ver; set("idle") }
         return r.found === true ? parseDraft(r) : null
       },
       update(next) {
