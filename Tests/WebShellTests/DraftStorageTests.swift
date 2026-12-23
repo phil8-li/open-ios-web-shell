@@ -63,7 +63,8 @@ final class DraftWriterTests: XCTestCase {
     DraftWriter(storage: storage, timeout: timeout) { failures.values.append($0) }
   }
 
-  @MainActor func testANewerSaveReplacesAWaitingOneAndARemoveWaitsItsTurn() {
+  @MainActor
+  func testANewerSaveReplacesAWaitingOneAndARemoveWaitsItsTurn() {
     runOnMain {
       let storage = ScriptedStorage()
       let failures = Box<DraftStorageFailure>()
@@ -92,7 +93,8 @@ final class DraftWriterTests: XCTestCase {
     }
   }
 
-  @MainActor func testAFailedSaveIsReportedOnceAndTheNextSaveTriesAgain() {
+  @MainActor
+  func testAFailedSaveIsReportedOnceAndTheNextSaveTriesAgain() {
     runOnMain {
       let storage = ScriptedStorage()
       storage.secret = "SECRET-TEXT"
@@ -116,7 +118,8 @@ final class DraftWriterTests: XCTestCase {
     }
   }
 
-  @MainActor func testAStuckWriteAnswersInTimeAndCountsWhenItEnds() {
+  @MainActor
+  func testAStuckWriteAnswersInTimeAndCountsWhenItEnds() {
     runOnMain {
       let storage = ScriptedStorage()
       let failures = Box<DraftStorageFailure>()
@@ -138,7 +141,8 @@ final class DraftWriterTests: XCTestCase {
     }
   }
 
-  @MainActor func testClearWaitsForRunningWritesAndHoldsLaterOnes() {
+  @MainActor
+  func testClearWaitsForRunningWritesAndHoldsLaterOnes() {
     runOnMain {
       let storage = ScriptedStorage()
       let writer = self.writer(storage, Box())
@@ -163,7 +167,8 @@ final class DraftWriterTests: XCTestCase {
     }
   }
 
-  @MainActor func testAStorageThatHangsDoesNotCollectAnEndlessList() {
+  @MainActor
+  func testAStorageThatHangsDoesNotCollectAnEndlessList() {
     runOnMain {
       let storage = ScriptedStorage()
       let failures = Box<DraftStorageFailure>()
@@ -206,7 +211,8 @@ final class FileDraftStorageTests: XCTestCase {
     folder.appendingPathComponent(DraftFile.name(record.id) + ".draft")
   }
 
-  @MainActor func testRoundTripWithDifficultText() {
+  @MainActor
+  func testRoundTripWithDifficultText() {
     let folder = folder!
     runOnMain {
       let texts = [
@@ -231,7 +237,8 @@ final class FileDraftStorageTests: XCTestCase {
     }
   }
 
-  @MainActor func testTheDocumentedFormat() throws {
+  @MainActor
+  func testTheDocumentedFormat() throws {
     let data = try DraftFile.encode(record("chat-42", "a/b"))
     let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
     XCTAssertEqual(lines.count, 2)
@@ -269,7 +276,8 @@ final class FileDraftStorageTests: XCTestCase {
     XCTAssertEqual(DraftFile.decode(data, name: DraftFile.name(self.record("b", "").id)), .damaged)
   }
 
-  @MainActor func testDamagedFilesAreSetAsideAndTheNewestSixteenStay() {
+  @MainActor
+  func testDamagedFilesAreSetAsideAndTheNewestSixteenStay() {
     let folder = folder!
     runOnMain {
       let storage = FileDraftStorage(directory: folder)
@@ -298,7 +306,8 @@ final class FileDraftStorageTests: XCTestCase {
     }
   }
 
-  @MainActor func testNewerVersionsAndForeignFilesAreNeverTouched() {
+  @MainActor
+  func testNewerVersionsAndForeignFilesAreNeverTouched() {
     let folder = folder!
     runOnMain {
       let storage = FileDraftStorage(directory: folder)
@@ -323,7 +332,8 @@ final class FileDraftStorageTests: XCTestCase {
     }
   }
 
-  @MainActor func testNoFolderAndAReadOnlyFolder() {
+  @MainActor
+  func testNoFolderAndAReadOnlyFolder() {
     let folder = folder!
     runOnMain {
       let storage = FileDraftStorage(directory: folder.appendingPathComponent("deep/er"))
@@ -355,7 +365,8 @@ final class FileDraftStorageTests: XCTestCase {
     }
   }
 
-  @MainActor func testTwoStoragesOnOneFolderNeverMixAFile() {
+  @MainActor
+  func testTwoStoragesOnOneFolderNeverMixAFile() {
     let folder = folder!
     runOnMain {
       let one = FileDraftStorage(directory: folder)
@@ -384,7 +395,8 @@ final class FileDraftStorageTests: XCTestCase {
     }
   }
 
-  @MainActor func testFileModeAndBackupMark() {
+  @MainActor
+  func testFileModeAndBackupMark() {
     let folder = folder!
     runOnMain {
       let made = folder.appendingPathComponent("made")

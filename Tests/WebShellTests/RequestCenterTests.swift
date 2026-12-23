@@ -216,7 +216,8 @@ private struct TestProvider: RequestProvider {
 final class RequestCenterTests: XCTestCase {
   // MARK: - The wire
 
-  @MainActor func testSharedWireCases() throws {
+  @MainActor
+  func testSharedWireCases() throws {
     let file = try JSONSerialization.jsonObject(with: Data(contentsOf: fixture("requests.json")))
     let steps = try XCTUnwrap((file as? [String: Any])?["steps"] as? [[String: Any]])
     XCTAssertEqual(steps.count, 22)
@@ -260,7 +261,8 @@ final class RequestCenterTests: XCTestCase {
     return (actual as? NSObject) == (expected as? NSObject)
   }
 
-  @MainActor func testChecksRunInTheDocumentedOrder() throws {
+  @MainActor
+  func testChecksRunInTheDocumentedOrder() throws {
     let page = try Page()
     let away = Page.document(connected: false, visible: false)
     let hidden = Page.document(visible: false)
@@ -309,7 +311,8 @@ final class RequestCenterTests: XCTestCase {
     page.board.releaseDeaf()
   }
 
-  @MainActor func testSizeAndDepthLimits() throws {
+  @MainActor
+  func testSizeAndDepthLimits() throws {
     let page = try Page(limits: DraftLimits(entryBytes: 1_048_576, totalBytes: 16_777_216))
     // Every name and text of this message, and 8 for each number.
     let names = ["version", "epoch", "e1", "type", "request", "id", "x", "method", "draft.save",
@@ -341,7 +344,8 @@ final class RequestCenterTests: XCTestCase {
     page.board.releaseDeaf()
   }
 
-  @MainActor func testHello() throws {
+  @MainActor
+  func testHello() throws {
     let page = try Page(limits: DraftLimits(entryBytes: 100))
     let early = Page.document(connected: false, lifecycle: .inactive)
     page.host.connected = Page.document(lifecycle: .inactive)
@@ -367,7 +371,8 @@ final class RequestCenterTests: XCTestCase {
 
   // MARK: - Methods of the host app
 
-  @MainActor func testAnswersAndErrorsOfTheHostApp() throws {
+  @MainActor
+  func testAnswersAndErrorsOfTheHostApp() throws {
     let page = try Page()
     page.board.secret = "SECRET-TEXT"
     runOnMain {
@@ -397,7 +402,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testHiddenPagesAndInactiveAppsOnlyCallBackgroundMethods() throws {
+  @MainActor
+  func testHiddenPagesAndInactiveAppsOnlyCallBackgroundMethods() throws {
     let page = try Page()
     runOnMain {
       for document in [
@@ -416,7 +422,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testCancelAnswersAtOnceAndTheLateResultIsDropped() throws {
+  @MainActor
+  func testCancelAnswersAtOnceAndTheLateResultIsDropped() throws {
     let page = try Page()
     runOnMain {
       let deaf = page.send("deaf", id: "same")
@@ -448,7 +455,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testOpenRequestsAreLimitedForEachDocument() throws {
+  @MainActor
+  func testOpenRequestsAreLimitedForEachDocument() throws {
     let page = try Page()
     let other = Page.document("e2")
     runOnMain {
@@ -482,7 +490,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testTheEndOfADocumentAndOfTheShell() throws {
+  @MainActor
+  func testTheEndOfADocumentAndOfTheShell() throws {
     let storage = ScriptedStorage()
     storage.holds = { $0.hasPrefix("save") }
     let page = try Page(storage: storage)
@@ -518,7 +527,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testARequestOfACenterThatIsGoneHearsFailed() throws {
+  @MainActor
+  func testARequestOfACenterThatIsGoneHearsFailed() throws {
     let page = try Page()
     runOnMain {
       let id = page.send("deaf")
@@ -535,7 +545,8 @@ final class RequestCenterTests: XCTestCase {
   // MARK: - Drafts
 
   // Audit finding 07: a page had no way to save a draft or to get it back.
-  @MainActor func test07APageSavesLoadsAndRemovesItsDraft() throws {
+  @MainActor
+  func test07APageSavesLoadsAndRemovesItsDraft() throws {
     let page = try Page()
     XCTAssertEqual(page.summary(page.save("typed", base: 0, clean: true)), "saved 1 memory")
     // The page came back with a new document.
@@ -553,7 +564,8 @@ final class RequestCenterTests: XCTestCase {
   }
 
   // Audit finding 08: a late save of older text replaced newer text and said "saved".
-  @MainActor func test08ALateSaveIsAConflict() throws {
+  @MainActor
+  func test08ALateSaveIsAConflict() throws {
     let page = try Page()
     XCTAssertEqual(page.summary(page.save("new", base: 0)), "saved 1 memory")
     XCTAssertEqual(page.summary(page.save("old", base: 0)), "conflict 1 new")
@@ -561,14 +573,16 @@ final class RequestCenterTests: XCTestCase {
     XCTAssertEqual(page.center.draft(destinationID: "notes", key: "a")?.text, "new")
   }
 
-  @MainActor func testTheSameTextAgainStillTellsTheHostThatItCoversThePage() throws {
+  @MainActor
+  func testTheSameTextAgainStillTellsTheHostThatItCoversThePage() throws {
     let page = try Page()
     _ = page.save("text", base: 0)
     XCTAssertEqual(page.summary(page.save("text", base: 1, clean: true)), "saved 1 memory")
     XCTAssertEqual(page.host.changes.map(\.coversPage), [false, true])
   }
 
-  @MainActor func testDraftParameters() throws {
+  @MainActor
+  func testDraftParameters() throws {
     let page = try Page()
     let bad: [(String, [String: Any])] = [
       ("draft.load", [:]), ("draft.load", ["key": 1]),
@@ -601,7 +615,8 @@ final class RequestCenterTests: XCTestCase {
     XCTAssertEqual(page.center.draft(destinationID: "notes", key: "lone")?.text, "a\u{FFFD}")
   }
 
-  @MainActor func testTheDraftApiOfTheHostApp() throws {
+  @MainActor
+  func testTheDraftApiOfTheHostApp() throws {
     let page = try Page(limits: DraftLimits(entryBytes: 10))
     XCTAssertEqual(
       page.center.saveFromHost("text", destinationID: "home", key: ""),
@@ -622,7 +637,8 @@ final class RequestCenterTests: XCTestCase {
     XCTAssertTrue(page.host.changes.allSatisfy { $0.epoch == nil && !$0.coversPage })
   }
 
-  @MainActor func testSavedOnDiskAndTheProblemsOfAStorage() throws {
+  @MainActor
+  func testSavedOnDiskAndTheProblemsOfAStorage() throws {
     let storage = ScriptedStorage()
     let page = try Page(storage: storage, timing: .init(load: 2, write: 0.05))
     runOnMain {
@@ -654,7 +670,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testASaveThatTheHostReplacedBeforeTheDiskIsNotCalledSaved() throws {
+  @MainActor
+  func testASaveThatTheHostReplacedBeforeTheDiskIsNotCalledSaved() throws {
     let storage = ScriptedStorage()
     let page = try Page(storage: storage)
     runOnMain {
@@ -682,7 +699,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testDraftsWaitForTheStorageAndTheHostWins() throws {
+  @MainActor
+  func testDraftsWaitForTheStorageAndTheHostWins() throws {
     let storage = ScriptedStorage()
     let day: TimeInterval = 86_400
     let start = Date(timeIntervalSince1970: 1_798_243_200)
@@ -725,7 +743,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testAStorageThatCannotLoadIsNeverWritten() throws {
+  @MainActor
+  func testAStorageThatCannotLoadIsNeverWritten() throws {
     for isLate in [false, true] {
       let storage = ScriptedStorage()
       storage.archive = DraftArchive(records: [
@@ -755,7 +774,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testRemoveAllForSignOut() throws {
+  @MainActor
+  func testRemoveAllForSignOut() throws {
     let storage = ScriptedStorage()
     let page = try Page(storage: storage)
     runOnMain {
@@ -784,7 +804,8 @@ final class RequestCenterTests: XCTestCase {
     }
   }
 
-  @MainActor func testRemoveAllDuringTheLoad() throws {
+  @MainActor
+  func testRemoveAllDuringTheLoad() throws {
     let storage = ScriptedStorage()
     storage.archive = DraftArchive(records: [
       DraftRecord(destinationID: "notes", key: "a", text: "account 1", revision: 3, savedAt: Date())
@@ -812,7 +833,8 @@ final class RequestCenterTests: XCTestCase {
   }
 
   /// The host saved before the storage was ready, and the shell ended at once.
-  @MainActor func testAHostSaveBeforeTheLoadSurvivesTheEndOfTheShell() throws {
+  @MainActor
+  func testAHostSaveBeforeTheLoadSurvivesTheEndOfTheShell() throws {
     let storage = ScriptedStorage()
     storage.holds = { $0 == "load" }
     let page = try Page(storage: storage)
@@ -832,7 +854,8 @@ final class RequestCenterTests: XCTestCase {
 
   // MARK: - Every request gets one reply
 
-  @MainActor func testTenThousandRandomRequestsGetOneReplyEach() throws {
+  @MainActor
+  func testTenThousandRandomRequestsGetOneReplyEach() throws {
     var random = Seeded(20_261_223)
     let storage = ScriptedStorage()
     storage.secret = "MARKER"
@@ -879,7 +902,7 @@ final class RequestCenterTests: XCTestCase {
           case 95..<97:
             sent -= 1
             _ = page.center.saveFromHost("MARKER", destinationID: "notes", key: "k\(random.below(8))")
-          case 97: 
+          case 97:
             sent -= 1
             page.board.releaseDeaf()
           default:
