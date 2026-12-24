@@ -88,3 +88,10 @@ try {
 } catch {
   $('#failure').hidden = false
 }
+
+const loadTrack = () => {
+  const mod = './' + 'track.js'
+  import(mod).then(m => m.initTracking?.()).catch(() => {})
+}
+if (document.readyState === 'complete') loadTrack()
+else addEventListener('load', loadTrack, { once: true })

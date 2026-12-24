@@ -7,6 +7,7 @@
 - [Step-by-step setup](https://phil8-li.github.io/open-ios-web-shell/setup.md)
 - [Compare approaches and read the FAQ](https://phil8-li.github.io/open-ios-web-shell/compare/index.md)
 - [Homepage in Markdown](https://phil8-li.github.io/open-ios-web-shell/index.md)
+- [Complete single-file documentation](https://phil8-li.github.io/open-ios-web-shell/llms-full.txt)
 
 ## Facts
 
