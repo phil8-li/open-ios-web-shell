@@ -42,7 +42,7 @@ In the TypeScript model for tests:
 - The background ends only an unfinished recovery and an unfinished Back.
 - A new page clears `focus` and `selection`.
 - A process that ends during a load recovers to the address of that load.
-- `getRecoveryState` gives `unsaved-webcontent-lost` also when an older draft exists.
+- `getRecoveryState` gives `unsaved-webcontent-lost` also when an older draft exists, and for text on a page behind Back. Such text also keeps its tab in `evictCleanInactive`.
 
 ## Turn a part off
 

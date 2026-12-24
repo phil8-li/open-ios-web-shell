@@ -46,7 +46,7 @@ Five tabs with a heavy page each (4,000 rows and 200,000 objects) and typed text
 | 15 s | 508 MB in 5 | 568 MB in 5 |
 | 45 s | 508 MB in 5 | 116 MB in 1 |
 
-The target was at least 50% less after 15 seconds. It is **not met** in this run: 0.2.0 releases the tabs at once, but WebKit ended their processes later, here between 15 and 45 seconds. In a second run on another day the 109 MB were reached within 15 seconds. 0.1.0 never releases a tab with text. [Memory and return time for each tab limit](WEBVIEWS.md#choose-a-tab-limit)
+The target was at least 50% less after 15 seconds. It is **not met** in this run: 0.2.0 releases the tabs at once, but WebKit ended their processes later, here between 15 and 45 seconds. In a later run of the same code they ended within 15 seconds: 109 MB in 1 process, 80% less. 0.1.0 never releases a tab with text. [Memory and return time for each tab limit](WEBVIEWS.md#choose-a-tab-limit)
 
 ## Times
 
