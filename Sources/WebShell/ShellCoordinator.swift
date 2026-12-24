@@ -99,6 +99,17 @@ public struct ShellRect: Equatable, Sendable {
     else { return 0 }
     return min(height, bottom - keyboard.y)
   }
+
+  /// The part of the page's safe area that covers this web view, in the same coordinate space.
+  /// Bars and the notch cover nothing of a web view that already lies inside the safe area.
+  func coveredInsets(in page: ShellRect, safeArea: BridgeInsets) -> BridgeInsets {
+    func covered(_ overlap: Double, _ size: Double) -> Double { min(max(0, overlap), max(0, size)) }
+    return BridgeInsets(
+      top: covered(page.y + safeArea.top - y, height),
+      right: covered(x + width - (page.x + page.width - safeArea.right), width),
+      bottom: covered(y + height - (page.y + page.height - safeArea.bottom), height),
+      left: covered(page.x + safeArea.left - x, width))
+  }
 }
 
 public struct ShellViewport: Equatable, Sendable {

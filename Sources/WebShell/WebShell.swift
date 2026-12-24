@@ -213,7 +213,9 @@
     func viewport(
       for destinationID: String, web: WKWebView, keyboard: CGRect?
     ) -> ShellViewport? {
-      guard let view = pages[destinationID]?.viewIfLoaded, let window = view.window
+      // Without a size the layout is still to come, and `tabDidLayout` follows it.
+      guard let view = pages[destinationID]?.viewIfLoaded, let window = view.window,
+        web.superview === view, !web.bounds.isEmpty
       else { return nil }
       var overlap = 0.0
       if let keyboard {
@@ -221,11 +223,13 @@
         overlap = ShellRect(web.bounds).keyboardOverlap(ShellRect(local))
       }
       let inset = view.safeAreaInsets
+      let safeArea = BridgeInsets(
+        top: Double(inset.top), right: Double(inset.right),
+        bottom: Double(inset.bottom), left: Double(inset.left))
       return ShellViewport(
-        width: Double(view.bounds.width), height: Double(view.bounds.height),
-        safeArea: BridgeInsets(
-          top: Double(inset.top), right: Double(inset.right),
-          bottom: Double(inset.bottom), left: Double(inset.left)),
+        width: Double(web.bounds.width), height: Double(web.bounds.height),
+        safeArea: ShellRect(web.frame).coveredInsets(
+          in: ShellRect(view.bounds), safeArea: safeArea),
         keyboard: overlap)
     }
 
