@@ -41,7 +41,7 @@ Each column stands for itself. A pass in one does not prove another.
 | | Result | Where |
 | --- | --- | --- |
 | 0.2.0, Node tests | Passed | Node 22.24.0, 24.24.0 and 26.8.2 on macOS 27.2.1 |
-| 0.2.0, Swift tests, also with a real `WKWebView` | Passed, 232 of 232 | macOS 27.2.1, Swift 6.4.2, WebKit 22625.2.8. With a small replacement of XCTest, because `swift test` cannot start on that machine. |
+| 0.2.0, Swift tests, also with a real `WKWebView` | Passed, 235 of 235 | macOS 27.2.1, Swift 6.4.2, WebKit 22625.2.8. With a small replacement of XCTest, because `swift test` cannot start on that machine. |
 | 0.2.0, the real XCTest, `swift test` | Passed, 232 of 232 | Commit `b1d6063` on `macos-15`, with Xcode 16.4 and an older WebKit |
 | `WebShellController` with the example app, `DemoUITests` in a simulator, iOS 18.6 | Passed, 10 of 10 | Commit `b1d6063`, Xcode 16.4, iPhone 16 Pro, on `macos-15`. Five tabs, the page starts right below the title bar, Back with the button and with a swipe, a short swipe that stays, Retry without a server, the accessibility audit, and the text of a note after a tab change, the Home button, a rotation with the keyboard open, and a restart of the app. |
 | The same with iOS 26.2 | Passed, 9 of 10, one skipped | Same commit, iPhone 17 Pro. The skipped one is the swipe, see the next row. |

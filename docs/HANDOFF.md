@@ -37,6 +37,7 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - **WebKit drops entries of its history without a word,** when a page calls `location.replace` or the user goes back and then somewhere else. `documentsInHistory` compares the entries themselves.
 - **WebKit 18 and macOS 15 are different.** A reply with a wrong encoding is not an error there, so the tests cut the connection. `URL(string: "about:srcdoc#part")` has `%23` in its text.
 - **A page can commit that nobody waits for.** If the shell is restoring a tab at that moment, the restore must still end, or the tab has a page without a bridge.
+- **WebKit removes scripts and adds others in separate messages.** A page that commits between them has no bridge, and Back shows it again later. So `WebViewHost.stage` never removes scripts while a load can commit. The old ones go when the page is quiet. `testScriptsAreNeverRemovedWhileALoadCanCommit` watches this.
 - **`interactionState`** has no stable format. Keep it in memory, and fall back to the address when WebKit does not take it.
 - **WebKit ends a released process late,** up to over 40 seconds here. A memory test that looks too early sees no change.
 - **A text from WebKit is UTF-16.** Make it UTF-8 once, before you compare or measure it. Compare drafts by their bytes: `==` treats two spellings of one letter as equal.

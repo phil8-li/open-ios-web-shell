@@ -81,8 +81,14 @@
     /// Ends when WebKit begins the load that the shell asked for.
     private var startTask: Task<Void, Never>?
 
-    private var stagedHandshake: BridgeHandshake?
-    private var committedHandshake: BridgeHandshake?
+    /// How many documents have their scripts in the content controller. The last one counts.
+    private var installedHandshakes = 0
+    private static let maximumInstalledHandshakes = 16
+    private var latestHandshake: BridgeHandshake?
+    /// The epoch that the shell's own script reported last, when a document began or came back.
+    var reportedEpoch = ""
+    /// The document that was loaded again because its scripts were missing. It gets no third try.
+    var repairedEpoch = ""
     private var tracker = ProvisionalNavigationTracker()
     /// Monotonic identity per live `WKNavigation`, weakly keyed so deallocated navigations
     /// are reclaimed automatically without `ObjectIdentifier` reuse collisions.
@@ -143,6 +149,7 @@
       web.stopLoading()
       web.navigationDelegate = nil
       web.uiDelegate = nil
+      web.configuration.userContentController.removeAllUserScripts()
       web.configuration.userContentController.removeAllScriptMessageHandlers()
       proxy.target = nil
       web.removeFromSuperview()
@@ -152,25 +159,40 @@
 
     // MARK: Bootstrap script
 
-    /// Installs the next document's script. The committed page already ran its own.
+    /// Installs the next document's scripts. The committed page already ran its own.
+    ///
+    /// WebKit can only remove all scripts at once, and the web process hears of that before it hears
+    /// of the new ones. A load that commits in between makes a page without a bridge. So while a load
+    /// can commit, the new scripts go on top of the old ones and win, because they run last.
     func stage(_ handshake: BridgeHandshake?) {
-      stagedHandshake = handshake
+      guard let handshake else { return }
+      latestHandshake = handshake
+      if !canCommitAnyTime || installedHandshakes >= Self.maximumInstalledHandshakes {
+        removeScripts()
+      }
       install(handshake)
     }
 
-    func keepStagedHandshake() {
-      committedHandshake = stagedHandshake
+    /// Leaves only the scripts of the last document, when no load can commit.
+    func removeOldScripts() {
+      guard installedHandshakes > 1, !canCommitAnyTime, let latestHandshake else { return }
+      removeScripts()
+      install(latestHandshake)
     }
 
-    func restoreCommittedHandshake() {
-      stagedHandshake = committedHandshake
-      install(committedHandshake)
+    /// WebKit asks the app before a load can commit. This is `false` while no answer allows one.
+    private var canCommitAnyTime: Bool {
+      web.isLoading || isLeavingPage || tracker.requested != nil || tracker.restoring != nil
     }
 
-    private func install(_ handshake: BridgeHandshake?) {
+    private func removeScripts() {
+      web.configuration.userContentController.removeAllUserScripts()
+      installedHandshakes = 0
+    }
+
+    private func install(_ handshake: BridgeHandshake) {
       let controller = web.configuration.userContentController
-      controller.removeAllUserScripts()
-      guard let handshake else { return }
+      installedHandshakes += 1
       controller.addUserScript(
         WKUserScript(
           source: DocumentScripts.makeScript(epoch: handshake.epoch),
@@ -217,9 +239,6 @@
         startedNavigation = nil
       }
       tracker.resetForLostDocument()
-      stagedHandshake = nil
-      committedHandshake = nil
-      install(nil)
     }
 
     // MARK: Loading
@@ -326,6 +345,12 @@
       }
     }
 
+    /// The document of this entry came from a load that the shell had replaced already, so its scripts
+    /// can come from two different loads.
+    var showsUnknownDocument: Bool {
+      web.backForwardList.currentItem.flatMap { entries.object(forKey: $0) } == ""
+    }
+
     /// The documents that Back or Forward can reach. WebKit drops an entry without a word when the page
     /// replaces it, and when the user goes back and then somewhere else.
     var documentsInHistory: Set<String> {
@@ -421,7 +446,6 @@
       }
       tracker.stopLoading()
       web.stopLoading()
-      restoreCommittedHandshake()
     }
 
     func dispatch(
@@ -444,6 +468,21 @@
       dispatch(payload) { [weak self] in
         guard let self, self.documentEpoch == epoch else { return }
         self.openNotices = max(0, self.openNotices - 1)
+      }
+    }
+
+    /// Runs `body` if an HTML page lacks the scripts for this epoch. A PDF or an image has none by
+    /// design, and a page that gives no answer is not judged.
+    func whenScriptsAreMissing(epoch: String, then body: @escaping @MainActor @Sendable () -> Void) {
+      let script =
+        "JSON.stringify([document.contentType, String((window.__webShellBridge || {}).epoch)])"
+      web.evaluateJavaScript(script) { [weak self] value, _ in
+        guard let self, let data = (value as? String)?.data(using: .utf8),
+          let answer = try? JSONDecoder().decode([String].self, from: data), answer.count == 2,
+          ["text/html", "application/xhtml+xml"].contains(answer[0]),
+          self.reportedEpoch != epoch || (self.handlerName != nil && answer[1] != epoch)
+        else { return }
+        body()
       }
     }
 
@@ -767,6 +806,8 @@
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       runtime?.didFinish(on: self)
+      // `isLoading` changes after this callback.
+      Task { @MainActor [weak self] in self?.removeOldScripts() }
     }
 
     func webView(

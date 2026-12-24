@@ -226,6 +226,129 @@
       }
     }
 
+    /// WebKit removes scripts and adds others in two messages. A page that begins between them would
+    /// have no bridge, so the shell must not remove scripts while a load can commit.
+    @MainActor
+    func testScriptsAreNeverRemovedWhileALoadCanCommit() {
+      live { base in
+        let selector = #selector(WKUserContentController.removeAllUserScripts)
+        let method = try XCTUnwrap(
+          class_getInstanceMethod(WKUserContentController.self, selector))
+        let original = method_getImplementation(method)
+        typealias Remove = @convention(c) (AnyObject, Selector) -> Void
+        let remove = unsafeBitCast(original, to: Remove.self)
+        var removals = 0
+        var wrong = 0
+        var web: WKWebView?
+        let replacement: @convention(block) (AnyObject) -> Void = { controller in
+          removals += 1
+          if web?.isLoading == true { wrong += 1 }
+          remove(controller, selector)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
+        defer { method_setImplementation(method, original) }
+
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        web = stage.web
+        for number in 1...4 {
+          // The second link replaces the first one while it loads, and the third one stops it.
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a\(number)?slow")))
+          try await stage.until("a load") { stage.web.isLoading }
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/b\(number)")))
+          try await stage.ready("/p/home/b\(number)")
+          let epoch = await stage.peek("window.__webShellBridge.epoch")
+          XCTAssertEqual(epoch, stage.coordinator.session(for: "home")?.epoch)
+          try await stage.follow("/p/home/c\(number)")
+          try await stage.back(to: "/p/home/b\(number)")
+        }
+        XCTAssertEqual(wrong, 0, "Scripts were removed during a load")
+        XCTAssertGreaterThan(removals, 0)
+        // The old scripts go when the page is quiet.
+        try await stage.until("only the last scripts") {
+          stage.web.configuration.userContentController.userScripts.count == 2
+        }
+        XCTAssertEqual(stage.coordinator.metrics.missingScripts, 0)
+        web = nil
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
+    func testAPageWithoutTheScriptsIsLoadedAgainOnce() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        @MainActor func openWithoutScripts(_ path: String) async throws {
+          try await stage.js("location.href = '\(path)?slow'; return 0")
+          try await stage.until("a load") {
+            stage.coordinator.provisionalTransition(for: "home") != nil
+          }
+          stage.web.configuration.userContentController.removeAllUserScripts()
+        }
+        try await openWithoutScripts("/p/two")
+        try await stage.until("the bridge") {
+          guard !stage.web.isLoading, stage.web.url?.path == "/p/two" else { return false }
+          let epoch = await stage.peek("(window.__webShellBridge || {}).epoch", seconds: 3)
+          return epoch == stage.coordinator.session(for: "home")?.epoch
+        }
+        try await stage.ready("/p/two")
+        XCTAssertEqual(stage.coordinator.metrics.missingScripts, 1)
+        XCTAssertEqual(stage.coordinator.metrics.scriptRepairs, 1)
+        XCTAssertEqual(stage.retryTabs, [])
+        let hello = try await stage.js("return JSON.stringify(await p.ask('shell.hello'))")
+        XCTAssertTrue(hello.contains("\"ok\":true"), hello)
+        // The page is one step in the history.
+        try await stage.back(to: "/p/home")
+
+        // A second page without scripts in a row is counted and stays.
+        var commits = 0
+        stage.host.onCommit = {
+          commits += 1
+          stage.web.configuration.userContentController.removeAllUserScripts()
+        }
+        try await openWithoutScripts("/p/three")
+        try await stage.until("two pages without scripts") {
+          let web = stage.web
+          if web.isLoading { web.configuration.userContentController.removeAllUserScripts() }
+          return stage.coordinator.metrics.missingScripts == 3
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(stage.coordinator.metrics.scriptRepairs, 2)
+        XCTAssertEqual(commits, 2)
+        stage.host.onCommit = nil
+        stage.runtime.teardown()
+      }
+    }
+
+    /// The user left the page before it was complete, so only Back shows that it has no scripts.
+    @MainActor
+    func testAPageWithoutTheScriptsThatBackShowsIsLoadedAgain() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        try await stage.js("location.href = '/p/two?slow'; return 0")
+        try await stage.until("a load") {
+          stage.coordinator.provisionalTransition(for: "home") != nil
+        }
+        stage.web.configuration.userContentController.removeAllUserScripts()
+        stage.host.onCommit = {
+          stage.host.onCommit = nil
+          _ = stage.runtime.openDeepLink(stage.url("/p/home/three"))
+        }
+        try await stage.ready("/p/home/three")
+        XCTAssertEqual(stage.coordinator.metrics.missingScripts, 0)
+        stage.runtime.goBack(from: "home")
+        try await stage.until("the bridge") {
+          guard !stage.web.isLoading, stage.web.url?.path == "/p/two" else { return false }
+          let epoch = await stage.peek("(window.__webShellBridge || {}).epoch", seconds: 3)
+          return epoch == stage.coordinator.session(for: "home")?.epoch
+        }
+        XCTAssertEqual(stage.coordinator.metrics.scriptRepairs, 1)
+        stage.runtime.teardown()
+      }
+    }
+
     /// WebKit begins nothing here, because the address is only a jump within the page. It reports
     /// nothing either, and the tab would wait for ever.
     @MainActor

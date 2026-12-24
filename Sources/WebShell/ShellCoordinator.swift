@@ -318,6 +318,10 @@ public struct ShellMetrics: Equatable, Sendable {
   public fileprivate(set) var refusedNavigations = 0
   /// Page messages that the shell answered with a `"rejected"` notice.
   public fileprivate(set) var rejectionNotices = 0
+  /// Finished HTML pages that had not run the shell's scripts.
+  public fileprivate(set) var missingScripts = 0
+  /// Loads that the shell began because of such a page. A page with unsaved text is not loaded again.
+  public fileprivate(set) var scriptRepairs = 0
 }
 
 /// What the shell knows about the text a page holds for one tab. No value means no text.
@@ -1377,6 +1381,10 @@ public struct ShellCoordinator: Equatable, Sendable {
   }
 
   mutating func noteRefusedNavigation() { metrics.refusedNavigations += 1 }
+
+  mutating func noteMissingScripts() { metrics.missingScripts += 1 }
+
+  mutating func noteScriptRepair() { metrics.scriptRepairs += 1 }
 
   mutating func noteRestoredTab() { metrics.restoredTabs += 1 }
 

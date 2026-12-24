@@ -86,6 +86,12 @@ A deep link to the hidden page shows it again. Retry goes to the link that faile
 
 WebKit can also take a request and begin nothing, without a report. The shell first waits until the web process answers, because a new process can need seconds on a busy device. If nothing begins in the second after that, it asks again by address, and shows Retry if that begins nothing either. A load by address starts at the top of the page. After Back and a link in the same moment, the link wins.
 
+## A page without the shell's scripts
+
+The shell gives each page its bridge with scripts that WebKit runs before the page's own. While a load can still commit, the shell keeps the scripts that are there and adds the new ones on top, so a page that commits at any moment gets a bridge.
+
+When an HTML page has finished and the shell's script did not report, the shell looks once into the page. If the bridge is missing, it loads the address again, one time. It counts such pages in `missingScripts` and these loads in `scriptRepairs`. If the shell knows of unsaved text in the page, or the second load has no scripts either, the page stays and works as in a browser. The app then hears `didFallbackToWeb` after the handshake timeout. The shell cannot know of text that was typed into a page without scripts before it finished.
+
 ## A page that does not answer
 
 In a shared web view the page must answer a tab change. If it does not answer in `navigationAckTimeout`:
@@ -135,4 +141,4 @@ By default cookies and local storage stay in memory and end with the shell. If y
 
 ## Metrics
 
-`controller.metrics` counts since the start of the shell, without addresses or text: `resumedDocuments`, `releasedTabs`, `restoredTabs`, `refusedNavigations`, `rejectionNotices`, and the load counters of 0.1.0. If `restoredTabs` stays far behind `releasedTabs` while users return to their tabs, WebKit does not accept the saved histories.
+`controller.metrics` counts since the start of the shell, without addresses or text: `resumedDocuments`, `releasedTabs`, `restoredTabs`, `refusedNavigations`, `rejectionNotices`, `missingScripts`, `scriptRepairs`, and the load counters of 0.1.0. If `restoredTabs` stays far behind `releasedTabs` while users return to their tabs, WebKit does not accept the saved histories.

@@ -479,7 +479,6 @@
         coordinator.noteRestoredTab()
       }
       documentChanged(on: host)
-      host.keepStagedHandshake()
       showWeb(on: host)
       if let url = coordinator.lastCommittedURL(for: id) {
         options.navigationProvider?.didCommitNavigation(
@@ -511,8 +510,30 @@
       guard coordinator.provisionalTransition(for: id) == nil else { return }
       coordinator.documentFinished(for: id)
       if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty {
+        let isDoubtful = host.reportedEpoch != epoch || host.showsUnknownDocument
         host.noteEntries(of: epoch, after: epoch, isBack: false)
         coordinator.noteHistory(host.documentsInHistory, for: id)
+        if isDoubtful { repairScripts(on: host, epoch: epoch) }
+      }
+    }
+
+    /// A page without the shell's scripts works like a web page, and the shell would never hear of
+    /// text in it. Load its address again, once, unless that could delete text.
+    private func repairScripts(on host: WebViewHost, epoch: String) {
+      host.whenScriptsAreMissing(epoch: epoch) { [weak self, weak host] in
+        guard let self, let host else { return }
+        let id = host.destinationID
+        guard self.coordinator.session(for: id)?.epoch == epoch,
+          self.coordinator.provisionalTransition(for: id) == nil, !host.isLeavingPage
+        else { return }
+        self.coordinator.noteMissingScripts()
+        let text = self.coordinator.textState(for: id)
+        guard host.repairedEpoch != epoch, text == nil || text == .covered,
+          let url = host.documentURL, let transition = self.begin(url, kind: .reload, for: id)
+        else { return }
+        host.repairedEpoch = transition.epoch
+        self.coordinator.noteScriptRepair()
+        self.start(transition, on: host)
       }
     }
 
@@ -526,9 +547,13 @@
         return
       }
       guard frameInfo(of: message).isTrusted(by: config),
-        let report = DocumentScripts.report(from: message.body),
-        coordinator.documentReported(report, for: host.destinationID)
+        let report = DocumentScripts.report(from: message.body)
       else { return }
+      switch report {
+      case .new(let epoch), .back(let epoch, _): host.reportedEpoch = epoch
+      case .edited: break
+      }
+      guard coordinator.documentReported(report, for: host.destinationID) else { return }
       documentResumed(on: host)
     }
 
@@ -563,7 +588,6 @@
     func cancel(_ transition: ShellTransition, on host: WebViewHost) {
       guard coordinator.cancel(transitionID: transition.id, epoch: transition.epoch) == .applied
       else { return }
-      host.restoreCommittedHandshake()
       // The previous page is still there. Only a tab left without its own page needs Retry.
       let id = transition.destinationID
       if id == coordinator.activeDestinationID, !coordinator.isDocumentCurrent(for: id) {

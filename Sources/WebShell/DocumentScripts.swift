@@ -1,6 +1,8 @@
 /// The shell's own script in each main-frame document. It runs in a content world that page code
 /// cannot see, and it tells the shell which document is on screen and that the user typed. In a frame
 /// it only tells that the user typed.
+///
+/// A document can run the scripts of more than one load, see `WebViewHost.stage`. The last one speaks.
 enum DocumentScripts {
   /// Registered in the client's content world only.
   static let handlerName = "webShellDocument"
@@ -11,7 +13,9 @@ enum DocumentScripts {
       (function() {
         var epoch = (\(epochJSON))[0];
         var hasText = false;
+        var own = window.__webShellDocument = {};
         function post(kind) {
+          if (window.__webShellDocument !== own) return;
           window.webkit.messageHandlers.\(handlerName).postMessage(
             { kind: kind, epoch: epoch, hasText: hasText });
         }
