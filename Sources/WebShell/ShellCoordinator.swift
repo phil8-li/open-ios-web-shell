@@ -352,6 +352,14 @@ public struct ShellCoordinator: Equatable, Sendable {
     var readyAt: UInt64?
     /// Epoch of the document that returned from memory, if its report arrives before the commit.
     var returningEpoch: String?
+    /// The page left by sending a form, so the server has the text that was in it.
+    var sendsForm = false
+  }
+
+  /// An address that a returning page took from a tab, until the page says which tab it shows.
+  private struct DisplacedURL: Equatable, Sendable {
+    let destinationID: String
+    let url: URL?
   }
 
   /// A document the user left, which WebKit may still have in memory. Only Back or Forward in the
@@ -396,6 +404,8 @@ public struct ShellCoordinator: Equatable, Sendable {
     var suspended: [SuspendedDocument] = []
     /// The suspended document that is still in the web view, behind Retry.
     var hiddenEpoch: String?
+    /// Set by a Back commit in a shared web view.
+    var displacedURL: DisplacedURL?
 
     mutating func resetDocumentState() {
       viewport = nil
@@ -405,6 +415,7 @@ public struct ShellCoordinator: Equatable, Sendable {
       isIdentified = false
       mayBeSuspended = false
       answersFor = nil
+      displacedURL = nil
     }
 
     func uses(_ epoch: String) -> Bool {
@@ -425,11 +436,18 @@ public struct ShellCoordinator: Equatable, Sendable {
       return suspended.last { $0.epoch == hiddenEpoch }
     }
 
-    mutating func suspend(fallback destinationID: String) {
+    /// Whether a page behind this one, or behind Retry, holds text that no draft has. Only the web
+    /// view keeps it, so a release would delete it.
+    var holdsTextBehind: Bool {
+      suspended.contains { $0.text.values.contains { $0 != .covered } }
+    }
+
+    mutating func suspend(fallback destinationID: String, sentForm: Bool = false) {
       guard hasDocument, !session.epoch.isEmpty else { return }
       suspended.append(
         SuspendedDocument(
-          session: session, text: text, destinationID: shownDestinationID ?? destinationID))
+          session: session, text: sentForm ? [:] : text,
+          destinationID: shownDestinationID ?? destinationID))
       if suspended.count > ShellCoordinator.maximumSuspendedDocuments { suspended.removeFirst() }
     }
 
@@ -702,6 +720,12 @@ public struct ShellCoordinator: Equatable, Sendable {
     slots[slotKey(for: destinationID)]?.uses(epoch) ?? false
   }
 
+  /// The page sent a form with POST to start this load. Its text is with the server then.
+  mutating func noteFormSent(transitionID: UInt64, epoch: String) {
+    guard let key = provisionalKey(transitionID, epoch: epoch) else { return }
+    slots[key]?.provisional?.sendsForm = true
+  }
+
   public mutating func markReady(transitionID: UInt64, epoch: String) -> ShellCallbackOutcome {
     guard let key = provisionalKey(transitionID, epoch: epoch),
       let provisional = slots[key]?.provisional
@@ -748,7 +772,7 @@ public struct ShellCoordinator: Equatable, Sendable {
       slot.suspend(fallback: transition.destinationID)
     case .link, .deepLink, .tabSwitch:
       if slot.hasDocument { slot.historyDepth += 1 }
-      slot.suspend(fallback: transition.destinationID)
+      slot.suspend(fallback: transition.destinationID, sentForm: provisional.sendsForm)
     case .initial, .reload, .recovery: break
     }
     slot.hiddenEpoch = nil
@@ -777,6 +801,9 @@ public struct ShellCoordinator: Equatable, Sendable {
       touch(shown)
     }
     slot.show(shown)
+    if mode == .sharedWebView, slot.mayBeSuspended {
+      slot.displacedURL = DisplacedURL(destinationID: shown, url: lastCommittedURLs[shown])
+    }
     slots[key] = slot
     lastCommittedURLs[shown] = finalURL
     failedURLs[transition.destinationID] = nil
@@ -825,6 +852,7 @@ public struct ShellCoordinator: Equatable, Sendable {
   private mutating func identify(_ key: String) {
     slots[key]?.isIdentified = true
     slots[key]?.mayBeSuspended = false
+    slots[key]?.displacedURL = nil
   }
 
   /// `false`, changing nothing, unless this web view suspended the document.
@@ -833,6 +861,11 @@ public struct ShellCoordinator: Equatable, Sendable {
       let index = slot.suspended.firstIndex(where: { $0.epoch == epoch })
     else { return false }
     let document = slot.suspended.remove(at: index)
+    if let displaced = slot.displacedURL, displaced.destinationID != document.destinationID {
+      // The commit wrote the address of this page to the tab that the user left.
+      lastCommittedURLs[document.destinationID] = lastCommittedURLs[displaced.destinationID]
+      lastCommittedURLs[displaced.destinationID] = displaced.url
+    }
     slot.resetDocumentState()
     slot.session = document.session
     slot.session.resume()
@@ -847,7 +880,6 @@ public struct ShellCoordinator: Equatable, Sendable {
     if mode == .sharedWebView, slot.provisional == nil,
       activeDestinationID != document.destinationID
     {
-      lastCommittedURLs[document.destinationID] = lastCommittedURLs[activeDestinationID]
       activeDestinationID = document.destinationID
       touch(document.destinationID)
     }
@@ -1257,6 +1289,12 @@ public struct ShellCoordinator: Equatable, Sendable {
     return payload
   }
 
+  /// The user typed in a frame of the page on screen. A frame does not know the epoch of its page.
+  mutating func frameEdited(for destinationID: String) {
+    guard let epoch = session(for: destinationID)?.epoch else { return }
+    _ = documentReported(.edited(epoch: epoch), for: destinationID)
+  }
+
   mutating func noteRefusedNavigation() { metrics.refusedNavigations += 1 }
 
   mutating func noteRestoredTab() { metrics.restoredTabs += 1 }
@@ -1339,7 +1377,8 @@ public struct ShellCoordinator: Equatable, Sendable {
       discardProvisional(key)
     }
     if let slot = slots[key] {
-      for text in [slot.text, slot.hiddenDocument?.text ?? [:]] {
+      // The pages behind Back lived in the same process.
+      for text in [slot.text] + slot.suspended.map(\.text) {
         for (id, state) in text where state == .edited { slots[key]?.lostText.insert(id) }
       }
     }
@@ -1423,6 +1462,18 @@ public struct ShellCoordinator: Equatable, Sendable {
     return result
   }
 
+  /// The drafts of `ShellDraftOptions` refused a text, for any of their limits. The text is still in
+  /// the page only, so nothing else may change here.
+  mutating func noteDraftRefused(for destinationID: String) {
+    guard !isTornDown, config.acceptsDestination(destinationID) else { return }
+    draftCapacityIssues[destinationID] = .draftCapacityRejected
+  }
+
+  /// The tabs whose text ended with the process of this web view, and no page has replaced yet.
+  func tabsWithLostText(for destinationID: String) -> Set<String> {
+    slots[slotKey(for: destinationID)]?.lostText ?? []
+  }
+
   public mutating func clearDraft(for destinationID: String) {
     guard !isTornDown else { return }
     drafts.remove(destinationID)
@@ -1476,8 +1527,7 @@ public struct ShellCoordinator: Equatable, Sendable {
   /// Whether releasing this tab's web view loses nothing.
   private func canRelease(_ destinationID: String, _ slot: Slot) -> Bool {
     guard slot.isLive, slot.provisional == nil else { return false }
-    guard !slot.mayLoseText, slot.hiddenDocument?.text.values.contains(where: { $0 != .covered }) != true
-    else { return false }
+    guard !slot.mayLoseText, !slot.holdsTextBehind else { return false }
     return !slot.text.isEmpty || !hostDrafts.contains(destinationID)
   }
 

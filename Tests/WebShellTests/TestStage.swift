@@ -94,9 +94,11 @@
     // MARK: Driving a page
 
     /// Runs the body of an async function in the page and returns its result as text. WebKit gives
-    /// no answer while a page hangs, so it stops waiting after 20 seconds.
+    /// no answer while a page hangs, so it stops waiting after `seconds`.
     @discardableResult
-    func js(_ body: String, in view: WKWebView? = nil) async throws -> String {
+    func js(
+      _ body: String, in view: WKWebView? = nil, seconds: Double = 20
+    ) async throws -> String {
       let web = view ?? self.web
       return try await withCheckedThrowingContinuation { continuation in
         let answer = PageAnswer(continuation)
@@ -104,7 +106,7 @@
           answer.finish(result.map { "\($0)" })
         }
         Task { @MainActor in
-          try? await Task.sleep(nanoseconds: 20_000_000_000)
+          try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
           answer.finish(
             .failure(LiveTestError(description: "no answer from the page: \(body.prefix(60))")))
         }
@@ -112,16 +114,23 @@
     }
 
     /// Like `js`, for a page that may be gone or busy. It never throws.
-    func peek(_ expression: String) async -> String {
-      (try? await js("return String(\(expression))")) ?? "none"
+    func peek(_ expression: String, seconds: Double = 20) async -> String {
+      (try? await js("return String(\(expression))", seconds: seconds)) ?? "none"
     }
 
     /// The page at this path runs, and it connected and loaded its draft if it has a bridge.
     func ready(_ path: String) async throws {
       try await until("page \(path)") {
-        // WebKit never answers a call to a page that is just leaving, so ask only the new page.
-        guard self.web.url?.path == path, !self.web.isLoading else { return false }
-        return await self.peek("location.pathname + (window.p && p.ready)") == "\(path)true"
+        // WebKit never answers a call to a page that is just leaving, so ask only the new page. The
+        // address and `isLoading` change a moment after the shell asked for a load; the coordinator
+        // knows it at once.
+        guard self.web.url?.path == path, !self.web.isLoading,
+          self.coordinator.provisionalTransition(for: self.selected) == nil,
+          self.coordinator.isDocumentCurrent(for: self.selected)
+        else { return false }
+        // This question changes nothing, so a call that WebKit lost is asked again.
+        let state = await self.peek("location.pathname + (window.p && p.ready)", seconds: 3)
+        return state == "\(path)true"
       }
     }
 
@@ -146,12 +155,25 @@
       kill(id, SIGKILL)
     }
 
+    /// Nobody sees this window, so WebKit lets the process of its page sleep. The answer of the server
+    /// then waits, for a minute or longer, until something runs in the page.
+    private func keepLoadsAwake() {
+      for web in webs.values where web.isLoading && web.navigationDelegate != nil {
+        web.evaluateJavaScript("0", completionHandler: nil)
+      }
+    }
+
     func until(
       _ what: String, seconds: Double = 45, _ condition: () async throws -> Bool
     ) async throws {
       let deadline = Date().addingTimeInterval(seconds)
+      var nextCall = Date().addingTimeInterval(1)
       while !(try await condition()) {
         guard Date() < deadline else { throw LiveTestError(description: "timed out: \(what)") }
+        if Date() > nextCall {
+          keepLoadsAwake()
+          nextCall = Date().addingTimeInterval(1)
+        }
         try await Task.sleep(nanoseconds: 5_000_000)
       }
     }
@@ -181,6 +203,10 @@
     private var refused: [NavigationRefusal] = []
     /// What the host app does in `didCommitNavigation`. Set it on the main thread.
     var onCommit: (@MainActor () -> Void)?
+    private var lost: [ShellRecoveryState] = []
+    var losses: [ShellRecoveryState] { lock.withLock { lost } }
+    /// What the host app does in `didLosePage`.
+    var onLoss: (@MainActor () -> Void)?
 
     let capabilities = [
       "navigation", "menu", "action", "viewport", "lifecycle", "chrome", "haptics",
@@ -208,6 +234,11 @@
     func didRefuseNavigation(_ refusal: NavigationRefusal) {
       lock.withLock { refused.append(refusal) }
     }
+    func didLosePage(_ state: ShellRecoveryState) {
+      add("lost \(state.destinationID)")
+      lock.withLock { lost.append(state) }
+      MainActor.assumeIsolated { onLoss?() }
+    }
     @MainActor func requestHaptic(_ style: HapticStyle, destinationID: String) { add("haptic") }
   }
 
@@ -220,7 +251,7 @@
       <!doctype html><meta charset=utf-8><title>\(title)</title>
       <textarea id=t></textarea><a id=out href="https://foreign.example/">out</a>
       <a id=hop href="/hop">hop</a><a id=missing href="/missing">missing</a>
-      <a id=file href="/p/file" download="file.csv">file</a>
+      <a id=file href="/p/file" download="file.csv">file</a><a id=blank href="/p/two" target=_blank>two</a>
       <form id=f method=post action="/p/posted"><input name=m value=hello></form>
       <div style="height:4000px"></div>
       <script>

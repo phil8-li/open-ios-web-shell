@@ -419,6 +419,186 @@
       }
     }
 
+    /// A tab that loads again alone looks as if nothing had happened, so the host must hear first.
+    @MainActor
+    func testTheHostHearsThatTextIsLostBeforeThePageLoadsAgain() {
+      live { base in
+        for isAutomatic in [true, false] {
+          let stage = try TestStage(base: base, tabs: ["home"]) {
+            $0.recoversAutomatically = isAutomatic
+          }
+          try await stage.ready("/p/home")
+          try await stage.type("half a sentence")
+          try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+          var loads = 0
+          stage.host.onLoss = { loads = stage.coordinator.metrics.begunTransitions }
+          stage.killWebProcess()
+          try await stage.until("the loss") { !stage.host.losses.isEmpty }
+          XCTAssertEqual(loads, 1, "Before the next load")
+          XCTAssertEqual(stage.host.losses.map(\.reason), [.unsavedWebContentLost])
+          XCTAssertEqual(stage.host.losses.first?.recoveryURL, stage.url("/p/home"))
+          if !isAutomatic { stage.runtime.recover("home") }
+          try await stage.ready("/p/home")
+          // Without text it is a loss of the page only.
+          stage.killWebProcess()
+          try await stage.until("the second loss") { stage.host.losses.count == 2 }
+          XCTAssertEqual(stage.host.losses.last?.reason, .processTerminated)
+          stage.runtime.teardown()
+        }
+
+        let shared = try TestStage(base: base) { $0.sharedWebView = true }
+        try await shared.ready("/p/home")
+        try await shared.type("never saved")
+        shared.selectTab("guide")
+        try await shared.until("answer") { shared.host.count("navigated guide") == 1 }
+        // The host answers the loss with another page. Retry must not hide it.
+        shared.host.onLoss = {
+          shared.host.onLoss = nil
+          XCTAssertTrue(shared.runtime.openDeepLink(shared.url("/p/guide/after")))
+        }
+        shared.killWebProcess()
+        try await shared.ready("/p/guide/after")
+        XCTAssertEqual(shared.host.losses.map(\.destinationID), ["home", "guide"])
+        XCTAssertEqual(
+          shared.host.losses.map(\.reason), [.unsavedWebContentLost, .processTerminated])
+        XCTAssertEqual(shared.retryTabs, [])
+        shared.runtime.teardown()
+
+        let ended = try TestStage(base: base, tabs: ["home"]) { $0.recoversAutomatically = true }
+        try await ended.ready("/p/home")
+        ended.host.onLoss = { ended.runtime.teardown() }
+        ended.killWebProcess()
+        try await ended.until("the end") { ended.coordinator.isTornDown }
+        XCTAssertEqual(ended.runtime.activeViewCount, 0)
+      }
+    }
+
+    @MainActor
+    func testTextBehindBackKeepsTheTabInMemory() {
+      live { base in
+        let stage = try TestStage(base: base)
+        try await stage.ready("/p/home")
+        try await stage.type("on the first page")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        try await stage.follow("/p/next")
+        stage.selectTab("guide")
+        try await stage.ready("/p/guide")
+        stage.runtime.evictCleanInactive(keeping: 1)
+        XCTAssertEqual(stage.runtime.activeViewCount, 2)
+        stage.selectTab("home")
+        try await stage.ready("/p/next")
+        try await stage.back(to: "/p/home")
+        let text = await stage.typed
+        XCTAssertEqual(text, "on the first page")
+        // Text that went to the server with a form is not lost with the page.
+        try await stage.js("document.querySelector('#f').submit(); return 0")
+        try await stage.ready("/p/posted")
+        stage.selectTab("guide")
+        stage.runtime.evictCleanInactive(keeping: 1)
+        XCTAssertEqual(stage.runtime.activeViewCount, 1)
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
+    func testTextInAFrameKeepsTheTabInMemory() {
+      live { base in
+        let frames = [
+          ("an address", "f.src = '/p/inner'"),
+          ("srcdoc", "f.srcdoc = '<textarea></textarea>'"),
+          ("a sandbox", "f.setAttribute('sandbox', 'allow-scripts allow-same-origin'); f.srcdoc = '<input>'"),
+          ("a document that the page writes", "blank = '<body contenteditable>x</body>'"),
+        ]
+        for (name, make) in frames {
+          let stage = try TestStage(base: base)
+          try await stage.ready("/p/home")
+          try await stage.js(
+            """
+            let blank; const f = document.createElement('iframe'); \(make)
+            const loaded = blank ? 0 : new Promise(done => f.onload = done)
+            document.body.append(f)
+            if (blank) { const d = f.contentDocument; d.open(); d.write(blank); d.close() }
+            await loaded
+            const view = f.contentWindow, field = view.document.querySelector('textarea, input') || view.document.body
+            field.dispatchEvent(new view.InputEvent('input', { bubbles: true }))
+            return 0
+            """)
+          try await stage.until("edited in \(name)", seconds: 10) {
+            stage.coordinator.textState(for: "home") == .edited
+          }
+          stage.selectTab("guide")
+          try await stage.ready("/p/guide")
+          stage.runtime.evictCleanInactive(keeping: 1)
+          XCTAssertEqual(stage.runtime.activeViewCount, 2, name)
+          stage.runtime.teardown()
+        }
+      }
+    }
+
+    /// The limit for all drafts can refuse a text that is small enough for one draft.
+    @MainActor
+    func testARefusedHostDraftIsNotTakenForASavedOne() {
+      live { base in
+        let stage = try TestStage(base: base) {
+          $0.drafts = ShellDraftOptions(limits: DraftLimits(entryBytes: 100, totalBytes: 100, entries: 5))
+        }
+        try await stage.ready("/p/home")
+        XCTAssertTrue(
+          stage.runtime.saveDraft(String(repeating: "x", count: 100), for: "guide").saved)
+        try await stage.type("hello and more")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        let result = stage.runtime.saveDraft("hello", for: "home")
+        XCTAssertEqual(result.failure, .oversize)
+        XCTAssertNil(stage.runtime.draft(for: "home", key: ""))
+        XCTAssertNil(stage.coordinator.drafts.draft(for: "home"))
+        XCTAssertEqual(stage.runtime.recoveryState(for: "home").reason, .draftCapacityRejected)
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        XCTAssertEqual(stage.runtime.recoveryState(for: "home").reason, .unsavedWebContentLost)
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
+    func testRecoveryStateCountsADraftWithAKey() {
+      live { base in
+        let stage = try TestStage(base: base, configure: self.drafts)
+        try await stage.ready("/p/home")
+        XCTAssertFalse(stage.runtime.recoveryState(for: "home").hasInMemoryDraft)
+        try await stage.type("first part")
+        _ = try await stage.js("return p.save(false)")
+        try await stage.type("first part and more")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        XCTAssertEqual(stage.host.losses.map(\.hasInMemoryDraft), [true])
+        XCTAssertTrue(stage.runtime.recoveryState(for: "home").hasInMemoryDraft)
+        XCTAssertFalse(stage.runtime.recoveryState(for: "guide").hasInMemoryDraft)
+        stage.runtime.teardown()
+      }
+    }
+
+    /// Before the first page says which tab it shows, Back wrote its address to the other tab.
+    @MainActor
+    func testBackInASharedWebViewReturnsToTheRightAddresses() {
+      live { base in
+        let stage = try TestStage(base: base, bridge: false) { $0.sharedWebView = true }
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/home/one")
+        stage.selectTab("guide")
+        try await stage.ready("/p/guide")
+        try await stage.follow("/p/guide/one")
+        try await stage.js("history.go(-2); return 0")
+        try await stage.until("home") { stage.selected == "home" }
+        try await stage.ready("/p/home/one")
+        XCTAssertEqual(stage.coordinator.lastCommittedURL(for: "home"), stage.url("/p/home/one"))
+        XCTAssertEqual(stage.coordinator.lastCommittedURL(for: "guide"), stage.url("/p/guide/one"))
+        stage.selectTab("guide")
+        try await stage.ready("/p/guide/one")
+        stage.runtime.teardown()
+      }
+    }
+
     // MARK: Bridge
 
     @MainActor
@@ -536,6 +716,8 @@
           ("location.href = 'mailto:a@example.org'", .externalScheme, false),
           ("location.href = 'tel:+15550100'", .externalScheme, false),
           ("open('mailto:a@example.org')", .externalScheme, false),
+          ("document.querySelector('#blank').click()", .newWindow, true),
+          ("open('/p/two')", .newWindow, false),
         ]
         for (index, (script, reason, isUserTap)) in cases.enumerated() {
           try await stage.js("\(script); return 0")

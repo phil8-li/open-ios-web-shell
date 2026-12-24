@@ -30,6 +30,10 @@ final class StructuredBridgeTests: XCTestCase {
     XCTAssertEqual(options.enabledCapabilities, ["navigation", "viewport"])
     options.hapticProvider = host
     XCTAssertEqual(options.enabledCapabilities, ["navigation", "haptics", "viewport"])
+    var other = ShellOptions(bridgeProvider: NamesDrafts())
+    XCTAssertEqual(other.enabledCapabilities, ["navigation"], "Nobody answers these")
+    other.drafts = ShellDraftOptions()
+    XCTAssertEqual(other.enabledCapabilities, ["navigation", "drafts"])
     options.sheetProvider = host
     XCTAssertEqual(options.enabledCapabilities, host.capabilities)
     options.bridgeProvider = nil
@@ -328,4 +332,8 @@ final class StructuredBridgeTests: XCTestCase {
     XCTAssertEqual(configured.enabledCapabilities, host.capabilities)
     XCTAssertEqual(configured.maxActiveWebViews, 2)
   }
+}
+
+private struct NamesDrafts: BridgeProvider {
+  let capabilities = ["navigation", "requests", "drafts"]
 }

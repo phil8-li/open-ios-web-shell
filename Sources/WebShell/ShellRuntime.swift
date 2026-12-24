@@ -286,14 +286,20 @@
 
     func openPopup(_ request: URLRequest, isUserTap: Bool, from host: WebViewHost) {
       let id = host.destinationID
-      guard coordinator.canCauseVisibleEffects(id) else { return }
+      guard coordinator.canCauseVisibleEffects(id) else {
+        // A page that nobody sees cannot ask the app for a window.
+        coordinator.noteRefusedNavigation()
+        return
+      }
       let decision = NavigationPolicy.popup(
         url: request.url, config: config,
         allowSameOriginInPlace: options.allowSameOriginPopupsInPlace)
       switch decision {
       case .loadInPlace(let url):
         // Loading only the URL would silently drop a form's body.
-        guard (request.httpMethod ?? "GET").uppercased() == "GET" else { return }
+        guard (request.httpMethod ?? "GET").uppercased() == "GET" else {
+          return refused(url, because: .newWindow, isUserTap: isUserTap, on: host)
+        }
         if NavigationPolicy.isSameDocumentNavigation(from: host.web.url, to: url) {
           host.web.load(URLRequest(url: url))
         } else {
@@ -307,7 +313,7 @@
           request.url, because: NavigationRefusal.Reason(.untrustedOrigin, url: request.url),
           isUserTap: isUserTap, on: host)
       case .cancel:
-        break
+        refused(request.url, because: .newWindow, isUserTap: isUserTap, on: host)
       }
     }
 
@@ -423,6 +429,10 @@
       return transition
     }
 
+    func noteFormSent(_ transition: ShellTransition) {
+      coordinator.noteFormSent(transitionID: transition.id, epoch: transition.epoch)
+    }
+
     func markReady(_ transition: ShellTransition) {
       tick()
       _ = coordinator.markReady(transitionID: transition.id, epoch: transition.epoch)
@@ -484,8 +494,15 @@
       coordinator.documentFinished(for: host.destinationID)
     }
 
-    /// A report of the shell's own script, which page code cannot send.
+    /// A report of the shell's own script, which page code cannot send. An edit in a frame counts
+    /// from any frame: it only keeps the page in memory.
     func receiveReport(_ message: WKScriptMessage, on host: WebViewHost) {
+      guard message.frameInfo.isMainFrame else {
+        if DocumentScripts.isEditInFrame(message.body) {
+          coordinator.frameEdited(for: host.destinationID)
+        }
+        return
+      }
       guard frameInfo(of: message).isTrusted(by: config),
         let report = DocumentScripts.report(from: message.body),
         coordinator.documentReported(report, for: host.destinationID)
@@ -554,9 +571,15 @@
     func contentProcessTerminated(on host: WebViewHost) {
       let id = host.destinationID
       coordinator.noteCurrentURL(host.web.url, for: id)
+      let knownLosses = coordinator.tabsWithLostText(for: id)
       coordinator.handleWebContentProcessTerminated(for: id)
       documentChanged(on: host)
       host.loseDocument()
+      reportLoss(on: host, except: knownLosses)
+      // The host may have torn the shell down, or opened another page, in that callback.
+      guard !coordinator.isTornDown, coordinator.needsRecovery(id),
+        coordinator.provisionalTransition(for: id) == nil
+      else { return }
       if options.recoversAutomatically, id == coordinator.activeDestinationID {
         if coordinator.lifecycleState != .active {
           lossToRecover = id
@@ -565,6 +588,20 @@
         }
       }
       showRetry(on: host)
+    }
+
+    /// Tells the host while `recoveryState` still describes the loss. The next page clears it.
+    private func reportLoss(on host: WebViewHost, except known: Set<String>) {
+      guard let provider = options.navigationProvider else { return }
+      let id = host.destinationID
+      let lost = coordinator.tabsWithLostText(for: id).subtracting(known)
+      let states = config.destinations.map(\.id).filter { $0 == id || lost.contains($0) }.map {
+        // A process that ends again before a page is back takes no text with it.
+        known.contains($0)
+          ? recoveryState(for: $0).with(memoryState: .recoverableProcess, reason: .processTerminated)
+          : recoveryState(for: $0)
+      }
+      for state in states where !coordinator.isTornDown { provider.didLosePage(state) }
     }
 
     // MARK: Bridge
@@ -864,7 +901,7 @@
       }
       let result = center.saveFromHost(text, destinationID: destinationID, key: "")
       // The coordinator remembers the refusal for `recoveryState`.
-      if result.failure == .oversize { _ = coordinator.saveDraftResult(text, for: destinationID) }
+      if result.failure == .oversize { coordinator.noteDraftRefused(for: destinationID) }
       return result
     }
 
@@ -881,10 +918,27 @@
 
     func recoveryState(for destinationID: String) -> ShellRecoveryState {
       adoptStoredDrafts()
-      return coordinator.recoveryState(for: destinationID)
+      let state = coordinator.recoveryState(for: destinationID)
+      // The coordinator knows the tab's own draft only. Pages usually save with a key.
+      guard !state.hasInMemoryDraft, !coordinator.isTornDown,
+        center.records.contains(where: { $0.destinationID == destinationID })
+      else { return state }
+      return state.with(hasInMemoryDraft: true)
     }
 
     /// Returns when no draft waits for the storage, or after `seconds`.
     func finishDraftWrites(seconds: Double) async { await center.drain(seconds: seconds) }
+  }
+
+  extension ShellRecoveryState {
+    fileprivate func with(
+      memoryState: ShellMemoryState? = nil, reason: ShellMemoryReason? = nil,
+      hasInMemoryDraft: Bool? = nil
+    ) -> ShellRecoveryState {
+      ShellRecoveryState(
+        destinationID: destinationID, memoryState: memoryState ?? self.memoryState,
+        reason: reason ?? self.reason, canRecoverURL: canRecoverURL, recoveryURL: recoveryURL,
+        hasInMemoryDraft: hasInMemoryDraft ?? self.hasInMemoryDraft)
+    }
   }
 #endif

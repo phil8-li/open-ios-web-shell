@@ -269,6 +269,117 @@ final class DocumentTests: XCTestCase {
     }
   }
 
+  /// Only the web view keeps a page behind Back, so a release would delete the text in it.
+  func testTextBehindBackKeepsTheTab() throws {
+    let cases: [(String, Bool, Bool, (inout ShellCoordinator) -> Void)] = [
+      ("typed", false, false, { _ = $0.documentReported(.edited(epoch: "a"), for: "home") }),
+      ("typed, then the link", false, false, { $0.setEditing(true, for: "home") }),
+      ("saved, more text possible", false, false, {
+        $0.pageDraftChanged(isRemoved: false, for: "home", coversPage: false, epoch: "a")
+      }),
+      ("covered", false, true, {
+        $0.pageDraftChanged(isRemoved: false, for: "home", coversPage: true, epoch: "a")
+      }),
+      ("sent with a form", true, true, {
+        _ = $0.documentReported(.edited(epoch: "a"), for: "home")
+      }),
+      ("nothing", false, true, { _ in }),
+    ]
+    for (name, sendsForm, isReleased, prepare) in cases {
+      var shell = try shell()
+      try load("a", "/home", .initial, in: &shell)
+      prepare(&shell)
+      let next = try XCTUnwrap(
+        shell.begin(destinationID: "home", url: url("/next"), kind: .link, epoch: "b"))
+      if sendsForm { shell.noteFormSent(transitionID: next.id, epoch: "b") }
+      _ = shell.markReady(transitionID: next.id, epoch: "b")
+      XCTAssertEqual(shell.commit(transitionID: next.id, epoch: "b"), .applied)
+      try load("g", "/guide", .tabSwitch, in: &shell, id: "guide")
+      XCTAssertEqual(shell.evictCleanInactive(keeping: 1), isReleased ? ["home"] : [], name)
+      guard !isReleased else { continue }
+      // The user goes back and saves the text. Then nothing holds the tab any more.
+      _ = shell.selectDestination("home")
+      try load("fresh", "/home", .back, in: &shell, connects: false)
+      XCTAssertTrue(shell.documentReported(.back(epoch: "a"), for: "home"))
+      shell.pageDraftChanged(isRemoved: false, for: "home", coversPage: true, epoch: "a")
+      _ = shell.selectDestination("guide")
+      XCTAssertEqual(shell.evictCleanInactive(keeping: 1), ["home"], name)
+    }
+  }
+
+  func testAKillReportsTextBehindBack() throws {
+    var shell = try shell()
+    try load("a", "/home", .initial, in: &shell)
+    _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+    try load("b", in: &shell)
+    shell.handleWebContentProcessTerminated(for: "home")
+    XCTAssertEqual(shell.recoveryState(for: "home").reason, .unsavedWebContentLost)
+  }
+
+  /// A refused draft is still in the page only. The app must hear so before and after a kill.
+  func testARefusedDraftLeavesTheTextUnsaved() throws {
+    var shell = try shell()
+    try load("a", "/home", .initial, in: &shell)
+    _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+    let drafts = shell.drafts
+    shell.noteDraftRefused(for: "home")
+    XCTAssertEqual(shell.recoveryState(for: "home").reason, .draftCapacityRejected)
+    XCTAssertEqual(shell.textState(for: "home"), .edited)
+    XCTAssertEqual(shell.drafts, drafts)
+    shell.handleWebContentProcessTerminated(for: "home")
+    XCTAssertEqual(shell.recoveryState(for: "home").reason, .unsavedWebContentLost)
+  }
+
+  /// The commit of Back comes before the page says which tab it shows.
+  func testBackInASharedWebViewKeepsTheAddressOfEachTab() throws {
+    enum Order { case reportAfter, reportBefore, duringANewLoad }
+    for order in [Order.reportAfter, .reportBefore, .duringANewLoad] {
+      var shell = try shell(.sharedWebView)
+      try load("a", "/home/page1", .initial, in: &shell)
+      try load("b", "/notes/doc1", .tabSwitch, in: &shell, id: "notes")
+      let back = try XCTUnwrap(
+        shell.begin(destinationID: "notes", url: url("/home/page1"), kind: .back, epoch: "fresh"))
+      if order == .reportBefore {
+        XCTAssertFalse(shell.documentReported(.back(epoch: "a"), for: "notes"))
+      }
+      _ = shell.markReady(transitionID: back.id, epoch: "fresh")
+      XCTAssertEqual(shell.commit(transitionID: back.id, epoch: "fresh"), .applied)
+      if order == .duringANewLoad {
+        XCTAssertNotNil(
+          shell.begin(destinationID: "notes", url: url("/notes/doc2"), kind: .link, epoch: "c"))
+      }
+      if order != .reportBefore {
+        XCTAssertTrue(shell.documentReported(.back(epoch: "a"), for: "notes"))
+      }
+      XCTAssertEqual(shell.activeDestinationID, order == .duringANewLoad ? "notes" : "home")
+      XCTAssertEqual(shell.lastCommittedURL(for: "home"), url("/home/page1"), "\(order)")
+      XCTAssertEqual(shell.lastCommittedURL(for: "notes"), url("/notes/doc1"), "\(order)")
+    }
+
+    // The tab never had an address of its own, and a page that is really new keeps the new one.
+    var shell = try shell(.sharedWebView)
+    try load("a", "/home/page1", .initial, in: &shell)
+    try load("b", "/home/page2", in: &shell)
+    try load("fresh", "/home/page1", .back, in: &shell, connects: false)
+    XCTAssertFalse(shell.documentReported(.new(epoch: "fresh"), for: "home"))
+    XCTAssertEqual(shell.lastCommittedURL(for: "home"), url("/home/page1"))
+    XCTAssertNil(shell.lastCommittedURL(for: "notes"))
+  }
+
+  func testAnEditInAFrameBelongsToThePageOnScreen() throws {
+    var shell = try shell()
+    shell.frameEdited(for: "home")
+    XCTAssertNil(shell.textState(for: "home"), "No page yet")
+    try load("a", "/home", .initial, in: &shell)
+    // The next page is on its way, and the frame is still in this one.
+    _ = shell.begin(destinationID: "home", url: url("/next"), kind: .link, epoch: "b")
+    shell.frameEdited(for: "home")
+    XCTAssertEqual(shell.textState(for: "home"), .edited)
+    XCTAssertTrue(DocumentScripts.isEditInFrame(["kind": "frame-edited", "epoch": "b"]))
+    XCTAssertFalse(DocumentScripts.isEditInFrame(["kind": "edited", "epoch": "a"]))
+    XCTAssertNil(DocumentScripts.report(from: ["kind": "frame-edited", "epoch": "a"]))
+  }
+
   func testAKillNamesTheTabsWhoseTextIsLost() throws {
     var shell = try shell(.sharedWebView)
     try load("a", "/home", .initial, in: &shell)
@@ -691,6 +802,8 @@ final class DocumentTests: XCTestCase {
     var history: [Page] = []
     var index = -1
     var isAlive = true
+    /// A page with text left the history: a link after Back, or a page that WebKit loaded again.
+    var hasDroppedText = false
     var page: Page? { isAlive && history.indices.contains(index) ? history[index] : nil }
   }
 
@@ -725,11 +838,19 @@ final class DocumentTests: XCTestCase {
         guard let epoch = commit(id, path, kind) else { return }
         var view = views[id]!
         if kind == .link || kind == .deepLink || !view.isAlive || view.history.isEmpty {
-          view.history = Array(view.history.prefix(view.index + 1).suffix(15))
-          if !view.isAlive { view.history = [] }
+          let kept = Array(view.history.prefix(view.index + 1).suffix(15))
+          if view.history.filter(\.isEdited).count > kept.filter(\.isEdited).count {
+            view.hasDroppedText = true
+          }
+          view.history = kept
+          if !view.isAlive {
+            view.history = []
+            view.hasDroppedText = false
+          }
           view.history.append(Page(epoch: epoch, path: path))
           view.index = view.history.count - 1
         } else {
+          if view.history[view.index].isEdited { view.hasDroppedText = true }
           view.history[view.index] = Page(epoch: epoch, path: path)
         }
         view.isAlive = true
@@ -752,6 +873,7 @@ final class DocumentTests: XCTestCase {
           view.index -= 1
           if random(4) == 0 {
             // WebKit no longer had the page in memory, so it loaded a new one.
+            if target.isEdited { view.hasDroppedText = true }
             view.history[view.index] = Page(epoch: fresh, path: target.path)
             _ = shell.documentReported(.new(epoch: fresh), for: id)
             XCTAssertTrue(send("handshake", fresh, in: &shell, id: id))
@@ -771,18 +893,23 @@ final class DocumentTests: XCTestCase {
           views[id]!.history[views[id]!.index].isCovered = covers
           shell.pageDraftChanged(isRemoved: false, for: id, coversPage: covers, epoch: page.epoch)
         case 7:
-          let lost = views[id]?.page?.isEdited == true
-          guard views[id]?.page != nil else { continue }
+          guard let view = views[id], view.page != nil else { continue }
           shell.handleWebContentProcessTerminated(for: id)
           views[id]!.isAlive = false
-          XCTAssertEqual(shell.recoveryState(for: id).reason == .unsavedWebContentLost, lost)
+          let isReported = shell.recoveryState(for: id).reason == .unsavedWebContentLost
+          if view.history.contains(where: \.isEdited) { XCTAssertTrue(isReported) }
+          // WebKit does not say that it dropped a page behind Back, so its text counts until now.
+          if isReported {
+            XCTAssertTrue(view.history.contains(where: \.isEdited) || view.hasDroppedText)
+          }
           let target = try XCTUnwrap(shell.recoveryURL(for: id))
           open(id, target.path, .recovery)
         case 8:
           for released in shell.evictCleanInactive(keeping: 1 + random(2)) {
-            let page = views[released]?.page
+            let view = views[released]!
             XCTAssertNotEqual(released, id)
-            XCTAssertFalse(page?.isEdited == true, "Unsaved text")
+            // After a kill the text is gone already.
+            XCTAssertFalse(view.isAlive && view.history.contains(where: \.isEdited), "Unsaved text")
             views[released] = View()
           }
         case 9:

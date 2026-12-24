@@ -1410,6 +1410,8 @@ export function createShellLifecycleController(config: ShellConfig) {
     selection: [number, number] | null
     /** By tab: text typed after the last draft, or text that a draft has. */
     text: Map<string, "edited" | "saved">
+    /** The same for pages behind this one, which only the web view keeps. */
+    behind: Map<string, "edited" | "saved">
     /** Tabs whose text ended with a web process, until a page of that tab commits. */
     lostText: Set<string>
     sheet: ShellState["sheet"]
@@ -1460,6 +1462,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     focus: null,
     selection: null,
     text: new Map(),
+    behind: new Map(),
     lostText: new Set(),
     sheet: null,
     pending: null,
@@ -1666,6 +1669,9 @@ export function createShellLifecycleController(config: ShellConfig) {
       slot.epoch = item.epoch
       slot.focus = null
       slot.selection = null
+      if (item.kind !== "recovery") {
+        for (const [tab, state] of slot.text) if (slot.behind.get(tab) !== "edited") slot.behind.set(tab, state)
+      }
       slot.text.clear()
       slot.sheet = null
       beginSlotSession(slot)
@@ -1732,8 +1738,9 @@ export function createShellLifecycleController(config: ShellConfig) {
   function handleWebContentTermination() {
     if (disposed) return
     const slot = activeSlot()
-    for (const [tab, state] of slot.text) if (state === "edited") slot.lostText.add(tab)
+    for (const [tab, state] of [...slot.behind, ...slot.text]) if (state === "edited") slot.lostText.add(tab)
     slot.text.clear()
+    slot.behind.clear()
     if (slot.pending && slot.pending.kind !== "recovery") {
       failedUrls.set(slot.pending.tab, slot.pending.url)
     }
@@ -1932,7 +1939,7 @@ export function createShellLifecycleController(config: ShellConfig) {
       if (excess <= 0) break
       if (id === activeTab || !views.has(id)) continue
       const slot = slots.get(id)!
-      if (slot.pending !== null || slot.text.size > 0 || drafts.peek(id) !== undefined) continue
+      if (slot.pending !== null || slot.text.size + slot.behind.size > 0 || drafts.peek(id) !== undefined) continue
       invalidateSlot(slot)
       slot.hasDocument = false
       slot.epoch = ""
@@ -1957,6 +1964,7 @@ export function createShellLifecycleController(config: ShellConfig) {
       slot.sheet = null
       slot.focus = slot.selection = null
       slot.text.clear()
+      slot.behind.clear()
       slot.lostText.clear()
     }
     latestPendingSlotKey = null

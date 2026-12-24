@@ -56,6 +56,8 @@
     private var stepTask: Task<Void, Never>?
     /// The document's address when WebKit began to leave it, or `nil` if a swipe was faster.
     private(set) var committedURL: URL?
+    /// The load that WebKit is about to start sends a form with POST.
+    private var isSendingForm = false
     /// The web process has a page, so WebKit can reload it, also behind Retry.
     private var hasPage = false
     /// The web process ended and nothing has loaded since. Reload then starts a new one.
@@ -155,7 +157,8 @@
         WKUserScript(
           source: DocumentScripts.makeScript(epoch: handshake.epoch),
           injectionTime: .atDocumentStart,
-          forMainFrameOnly: true,
+          // An editor can live in a frame. Only this script runs there, never the bridge.
+          forMainFrameOnly: false,
           in: .defaultClient
         )
       )
@@ -530,6 +533,8 @@
         }
         tracker.recordAllowedMainFrameAction(
           url: action.request.url, kind: kind, isSameDocument: isSameDocument)
+        isSendingForm = kind == .link
+          && (action.request.httpMethod ?? "GET").uppercased() == "POST"
       }
       return .allow
     }
@@ -603,6 +608,8 @@
           retiredNavigations.add(prev)
         }
         let transition = runtime.beginPageLoad(url, kind: kind, on: self)
+        if isSendingForm, let transition { runtime.noteFormSent(transition) }
+        isSendingForm = false
         startedNavigation = transition == nil ? nil : navigation
         tracker.markStarted(token: token, transition: transition)
       }
@@ -619,7 +626,8 @@
       hasPage = true
       cancelDialog()
       runtime?.didCommit(result.transition, on: self)
-      cancelRestore()
+      // A page that nobody asked for did not answer the restore, so its timer goes on.
+      if result.transition != nil { cancelRestore() }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

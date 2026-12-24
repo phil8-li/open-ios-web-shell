@@ -1933,6 +1933,30 @@ test("text typed after the last draft is reported as lost, for its own tab, unti
   }
 })
 
+test("text on a page behind Back keeps its tab, and a kill reports it as lost", () => {
+  const model = () => api.createLifecycleTestHarness({ ...config, mode: "per-tab" }).controller
+  const follow = (c, tab, path) => {
+    const load = c.beginTransition(tab, origin + path)
+    c.markReady(load.transitionId, load.epoch)
+    assert.equal(c.commitTransition(load.transitionId, load.epoch), true)
+  }
+  const kept = model()
+  kept.setFocus("comment")
+  follow(kept, "home", "/next")
+  kept.switchTab("notes")
+  assert.deepEqual(kept.evictCleanInactive(1), [])
+  kept.switchTab("home")
+  kept.handleWebContentTermination()
+  assert.equal(kept.getRecoveryState("home").reason, "unsaved-webcontent-lost")
+  kept.dispose()
+
+  const empty = model()
+  follow(empty, "home", "/next")
+  empty.switchTab("notes")
+  assert.deepEqual(empty.evictCleanInactive(1), ["home"])
+  empty.dispose()
+})
+
 test("backgrounding ends an open back gesture in both shared and per-tab modes", () => {
   for (const mode of ["shared", "per-tab"]) {
     const h = api.createLifecycleTestHarness({ ...config, mode })

@@ -1,5 +1,6 @@
 /// The shell's own script in each main-frame document. It runs in a content world that page code
-/// cannot see, and it tells the shell which document is on screen and that the user typed.
+/// cannot see, and it tells the shell which document is on screen and that the user typed. In a frame
+/// it only tells that the user typed.
 enum DocumentScripts {
   /// Registered in the client's content world only.
   static let handlerName = "webShellDocument"
@@ -12,22 +13,27 @@ enum DocumentScripts {
         function post(kind) {
           window.webkit.messageHandlers.\(handlerName).postMessage({ kind: kind, epoch: epoch });
         }
-        post("new");
-        // Runs again when Back or Forward shows this document from memory, before the page's own
-        // handlers. The script keeps the epoch the document was loaded with.
-        window.addEventListener("pageshow", function(event) {
-          if (event.persisted) post("back");
-        }, true);
+        // The epoch belongs to the main frame. A frame can load while the next page is on its way,
+        // and then the epoch in this script is not the one of its page.
+        var isFrame = window !== window.top, typed = isFrame ? "frame-edited" : "edited";
+        if (!isFrame) {
+          post("new");
+          // Runs again when Back or Forward shows this document from memory, before the page's own
+          // handlers. The script keeps the epoch the document was loaded with.
+          window.addEventListener("pageshow", function(event) {
+            if (event.persisted) post("back");
+          }, true);
+        }
         // At most two reports in one turn: the first edit at once, and later ones together at the
         // end, because the page may save a draft between them.
         var isWaiting = false, hasMore = false;
         function edited() {
           if (isWaiting) { hasMore = true; return; }
           isWaiting = true;
-          post("edited");
+          post(typed);
           queueMicrotask(function() {
             isWaiting = false;
-            if (hasMore) { hasMore = false; post("edited"); }
+            if (hasMore) { hasMore = false; post(typed); }
           });
         }
         ["input", "change", "compositionstart"].forEach(function(name) {
@@ -47,5 +53,9 @@ enum DocumentScripts {
     case "edited": return .edited(epoch: epoch)
     default: return nil
     }
+  }
+
+  static func isEditInFrame(_ body: Any) -> Bool {
+    (body as? [String: Any])?["kind"] as? String == "frame-edited"
   }
 }

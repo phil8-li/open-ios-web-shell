@@ -64,6 +64,9 @@ public struct NavigationRefusal: Equatable, Sendable {
     /// A shared page did not answer a tab change. It may hold unsaved text, so the shell kept it
     /// and selected its tab again.
     case unansweredTabChange
+    /// A page asked for a new window with an address of your own origins or without one, for example
+    /// with `target="_blank"`. `ShellOptions.allowSameOriginPopupsInPlace` opens it in the tab.
+    case newWindow
   }
 
   /// From the page. Check it before you open it. A `mailto:` or `tel:` address is private data.
@@ -106,6 +109,10 @@ public protocol NavigationProvider: Sendable {
   /// A tap or a script asked for a page that the shell did not open. Called once for each refusal,
   /// so the app can offer Safari, Mail or a message instead of a link that does nothing.
   func didRefuseNavigation(_ refusal: NavigationRefusal)
+  /// The system ended the web process of a tab. Called once for the tab on screen in that web view,
+  /// and once for each other tab whose text was lost with it. It comes before Retry appears or the
+  /// page loads again. If `reason` is `.unsavedWebContentLost`, tell the user that text is gone.
+  func didLosePage(_ state: ShellRecoveryState)
 }
 
 public extension NavigationProvider {
@@ -114,6 +121,7 @@ public extension NavigationProvider {
   func didAcknowledgeNavigation(destinationID: String, epoch: String) {}
   func didRequestExternalURL(_ url: URL, destinationID: String) {}
   func didRefuseNavigation(_ refusal: NavigationRefusal) {}
+  func didLosePage(_ state: ShellRecoveryState) {}
 }
 
 /// Opt-in app-owned bridge provider for script injection, document epochs, and message handling.
@@ -178,7 +186,8 @@ public struct ShellOptions: Sendable {
   /// A released tab returns with its route, scroll position and history.
   /// `nil` keeps one web view for each destination the user has opened.
   public var maxActiveWebViews: Int?
-  /// Load same-origin `target="_blank"` and `window.open` requests in the current tab.
+  /// Load same-origin `target="_blank"` and `window.open` requests in the current tab. `false`
+  /// refuses them, and `didRefuseNavigation` hears `newWindow`.
   public var allowSameOriginPopupsInPlace: Bool
   /// Lets pages save drafts in the app. `nil` offers no drafts to pages.
   public var drafts: ShellDraftOptions? = nil
@@ -212,6 +221,8 @@ public struct ShellOptions: Sendable {
       switch capability {
       case "haptics": return hapticProvider != nil
       case "sheet": return sheetProvider != nil
+      case "requests": return requestProvider != nil
+      case "drafts": return drafts != nil
       default: return true
       }
     }

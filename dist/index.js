@@ -1167,6 +1167,7 @@ export function createShellLifecycleController(config) {
         focus: null,
         selection: null,
         text: new Map(),
+        behind: new Map(),
         lostText: new Set(),
         sheet: null,
         pending: null,
@@ -1404,6 +1405,11 @@ export function createShellLifecycleController(config) {
             slot.epoch = item.epoch;
             slot.focus = null;
             slot.selection = null;
+            if (item.kind !== "recovery") {
+                for (const [tab, state] of slot.text)
+                    if (slot.behind.get(tab) !== "edited")
+                        slot.behind.set(tab, state);
+            }
             slot.text.clear();
             slot.sheet = null;
             beginSlotSession(slot);
@@ -1479,10 +1485,11 @@ export function createShellLifecycleController(config) {
         if (disposed)
             return;
         const slot = activeSlot();
-        for (const [tab, state] of slot.text)
+        for (const [tab, state] of [...slot.behind, ...slot.text])
             if (state === "edited")
                 slot.lostText.add(tab);
         slot.text.clear();
+        slot.behind.clear();
         if (slot.pending && slot.pending.kind !== "recovery") {
             failedUrls.set(slot.pending.tab, slot.pending.url);
         }
@@ -1713,7 +1720,7 @@ export function createShellLifecycleController(config) {
             if (id === activeTab || !views.has(id))
                 continue;
             const slot = slots.get(id);
-            if (slot.pending !== null || slot.text.size > 0 || drafts.peek(id) !== undefined)
+            if (slot.pending !== null || slot.text.size + slot.behind.size > 0 || drafts.peek(id) !== undefined)
                 continue;
             invalidateSlot(slot);
             slot.hasDocument = false;
@@ -1741,6 +1748,7 @@ export function createShellLifecycleController(config) {
             slot.sheet = null;
             slot.focus = slot.selection = null;
             slot.text.clear();
+            slot.behind.clear();
             slot.lostText.clear();
         }
         latestPendingSlotKey = null;
