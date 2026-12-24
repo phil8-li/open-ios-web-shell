@@ -224,7 +224,7 @@ final class DemoUITests: XCTestCase {
           + "'\(element?.label ?? "not found")' \(frame) \(issue.detailedDescription)"
         // UIKit draws both bars in system colors, and shows a large title in place of larger text when
         // the user holds a tab. The shell sets neither.
-        let isSystemBar = bars.contains { $0.contains(frame) }
+        let isSystemBar = element != nil && bars.contains { $0.contains(frame) }
           && (issue.auditType == .contrast || issue.auditType == .dynamicType)
         print("AUDIT \(isSystemBar ? "ignored" : "problem") \(line)")
         if !isSystemBar { problems.append(line) }

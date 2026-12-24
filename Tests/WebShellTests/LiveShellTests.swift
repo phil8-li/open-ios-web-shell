@@ -430,11 +430,14 @@
           try await stage.ready("/p/home")
           try await stage.type("half a sentence")
           try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
-          var loads = 0
-          stage.host.onLoss = { loads = stage.coordinator.metrics.begunTransitions }
+          let isFirst = TestFlag()
+          stage.host.onLoss = { [weak stage] in
+            isFirst.set(stage?.coordinator.metrics.begunTransitions == 1)
+          }
           stage.killWebProcess()
           try await stage.until("the loss") { !stage.host.losses.isEmpty }
-          XCTAssertEqual(loads, 1, "Before the next load")
+          XCTAssertTrue(isFirst.value, "Before the next load")
+          stage.host.onLoss = nil
           XCTAssertEqual(stage.host.losses.map(\.reason), [.unsavedWebContentLost])
           XCTAssertEqual(stage.host.losses.first?.recoveryURL, stage.url("/p/home"))
           if !isAutomatic { stage.runtime.recover("home") }
@@ -452,7 +455,8 @@
         shared.selectTab("guide")
         try await shared.until("answer") { shared.host.count("navigated guide") == 1 }
         // The host answers the loss with another page. Retry must not hide it.
-        shared.host.onLoss = {
+        shared.host.onLoss = { [weak shared] in
+          guard let shared else { return }
           shared.host.onLoss = nil
           XCTAssertTrue(shared.runtime.openDeepLink(shared.url("/p/guide/after")))
         }
@@ -466,7 +470,7 @@
 
         let ended = try TestStage(base: base, tabs: ["home"]) { $0.recoversAutomatically = true }
         try await ended.ready("/p/home")
-        ended.host.onLoss = { ended.runtime.teardown() }
+        ended.host.onLoss = { [weak ended] in ended?.runtime.teardown() }
         ended.killWebProcess()
         try await ended.until("the end") { ended.coordinator.isTornDown }
         XCTAssertEqual(ended.runtime.activeViewCount, 0)
