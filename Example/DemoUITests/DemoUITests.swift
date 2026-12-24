@@ -1,6 +1,5 @@
-// NOTE: Written without Xcode or an iOS Simulator on the development machine.
-// This UI test file has NOT been compiled or executed locally; CI on macos-15
-// (`simulator` job in .github/workflows/test.yml) compiles and runs it.
+// These tests need Xcode and an iOS Simulator. The job `simulator` in .github/workflows/test.yml runs
+// them. A simulator is not an iPhone: docs/COMPATIBILITY.md says what ran where.
 import XCTest
 
 @MainActor
@@ -16,20 +15,56 @@ final class DemoUITests: XCTestCase {
     return app
   }
 
-  private func clearAndType(_ text: String, into element: XCUIElement) {
-    element.tap()
-    if let existing = element.value as? String, !existing.isEmpty {
-      let selectAll = XCUIApplication().menuItems["Select All"]
-      element.doubleTap()
-      if selectAll.waitForExistence(timeout: 1) {
-        selectAll.tap()
-        element.typeText(XCUIKeyboardKey.delete.rawValue)
-      }
-    }
-    element.typeText(text)
+  /// Opens Notes and removes the draft that an earlier test left, so the editor is empty.
+  private func openEmptyNotes(_ app: XCUIApplication) -> XCUIElement {
+    app.tabBars.buttons["Notes"].tap()
+    let editor = app.textViews.firstMatch
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    // The page has loaded its draft when it says one of these.
+    let ready = NSPredicate(
+      format: "label == %@ OR label == %@", "Drafts save automatically on this iPhone",
+      "Restored saved draft from this iPhone (not sent)")
+    XCTAssertTrue(app.staticTexts.matching(ready).firstMatch.waitForExistence(timeout: 10))
+    app.buttons["Clear draft"].tap()
+    XCTAssertTrue(app.staticTexts["Cleared saved draft"].waitForExistence(timeout: 10))
+    return editor
   }
 
-  /// 1. All five native destinations open and render their headings.
+  private func type(_ text: String, into editor: XCUIElement) {
+    editor.tap()
+    editor.typeText(text)
+    waitFor("value == '\(text)'", editor)
+  }
+
+  private func waitFor(_ condition: String, _ element: XCUIElement) {
+    wait(
+      for: [expectation(for: NSPredicate(format: condition), evaluatedWith: element)], timeout: 10)
+  }
+
+  /// The keyboard covers the tab bar, so a user closes it before the next tab.
+  private func closeKeyboard(_ app: XCUIApplication) {
+    app.buttons["Done"].firstMatch.tap()
+    waitFor("exists == false", app.keyboards.firstMatch)
+  }
+
+  private func openGuideFromHome(_ app: XCUIApplication) {
+    let link = app.links["Open Guide in this tab"]
+    XCTAssertTrue(link.waitForExistence(timeout: 10))
+    link.tap()
+    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 10))
+  }
+
+  /// Presses at the left edge, drags to `end` (a part of the width) and lets go after a rest, so that
+  /// only the distance decides and not the speed.
+  private func swipeFromLeftEdge(
+    _ app: XCUIApplication, start: Double = 0, to end: Double, velocity: XCUIGestureVelocity = .default
+  ) {
+    app.coordinate(withNormalizedOffset: CGVector(dx: start, dy: 0.6)).press(
+      forDuration: 0.1,
+      thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: end, dy: 0.6)),
+      withVelocity: velocity, thenHoldForDuration: 0.3)
+  }
+
   func testFiveTabsOpen() throws {
     let app = launchDemo()
     let tabs: [(name: String, heading: String)] = [
@@ -44,19 +79,31 @@ final class DemoUITests: XCTestCase {
       XCTAssertTrue(button.waitForExistence(timeout: 10), "Missing tab \(tab.name)")
       button.tap()
       let heading = app.staticTexts[tab.heading]
-      XCTAssertTrue(heading.waitForExistence(timeout: 10), "Missing heading \(tab.heading) on \(tab.name)")
+      XCTAssertTrue(
+        heading.waitForExistence(timeout: 10), "Missing heading \(tab.heading) on \(tab.name)")
     }
   }
 
-  /// 2. Typed text in Notes survives switching across other tabs and returning.
+  /// The title bar and the tab bar lie outside of the web view, so the page must not make room for
+  /// them again.
+  func testThePageStartsRightBelowTheTitleBar() throws {
+    let app = launchDemo()
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 10))
+    let top = app.webViews.firstMatch.frame.minY
+    XCTAssertEqual(app.navigationBars.firstMatch.frame.maxY, top, accuracy: 1)
+    let brand = app.staticTexts["Field Workspace · Home"].frame.minY
+    XCTAssertLessThan(brand - top, 30, "An empty band above the page")
+    let heard = NSPredicate(format: "label CONTAINS 'ACCEPT viewport'")
+    XCTAssertTrue(app.staticTexts.matching(heard).firstMatch.exists, "The page knows its safe area")
+    XCTAssertTrue(app.staticTexts["0/0/0/0px"].exists, "Nothing covers the web view")
+  }
+
   func testTextSurvivesTabChange() throws {
     let app = launchDemo()
-    app.tabBars.buttons["Notes"].tap()
-    let editor = app.textViews.firstMatch
-    XCTAssertTrue(editor.waitForExistence(timeout: 10))
-
+    let editor = openEmptyNotes(app)
     let marker = "tab-change-\(Int(Date().timeIntervalSince1970))"
-    clearAndType(marker, into: editor)
+    type(marker, into: editor)
+    closeKeyboard(app)
 
     app.tabBars.buttons["Guide"].tap()
     XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 10))
@@ -65,63 +112,87 @@ final class DemoUITests: XCTestCase {
     app.tabBars.buttons["Notes"].tap()
 
     XCTAssertTrue(editor.waitForExistence(timeout: 10))
-    let value = (editor.value as? String) ?? ""
-    XCTAssertTrue(value.contains(marker), "Expected Notes editor to keep '\(marker)', got '\(value)'")
+    XCTAssertEqual(editor.value as? String, marker)
   }
 
-  /// 3. Typed text in Notes survives sending the app to Home and returning.
   func testTextSurvivesHomeAndReturn() throws {
     let app = launchDemo()
-    app.tabBars.buttons["Notes"].tap()
-    let editor = app.textViews.firstMatch
-    XCTAssertTrue(editor.waitForExistence(timeout: 10))
-
+    let editor = openEmptyNotes(app)
     let marker = "home-return-\(Int(Date().timeIntervalSince1970))"
-    clearAndType(marker, into: editor)
-
-    let savedStatus = app.staticTexts["Saved on this iPhone"]
-    _ = savedStatus.waitForExistence(timeout: 5)
+    type(marker, into: editor)
+    XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 10))
 
     XCUIDevice.shared.press(.home)
     sleep(1)
     app.activate()
 
     XCTAssertTrue(editor.waitForExistence(timeout: 10))
-    let value = (editor.value as? String) ?? ""
-    XCTAssertTrue(value.contains(marker), "Expected Notes editor to keep '\(marker)' after Home, got '\(value)'")
+    XCTAssertEqual(editor.value as? String, marker)
   }
 
-  /// 4. Edge-swipe back pops one page; a cancelled left-edge swipe keeps the current page.
+  func testASavedDraftReturnsAfterTheAppEnds() throws {
+    let app = launchDemo()
+    let marker = "restart-\(Int(Date().timeIntervalSince1970))"
+    type(marker, into: openEmptyNotes(app))
+    XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 10))
+    app.terminate()
+
+    let again = launchDemo()
+    again.tabBars.buttons["Notes"].tap()
+    XCTAssertTrue(
+      again.staticTexts["Restored saved draft from this iPhone (not sent)"]
+        .waitForExistence(timeout: 10))
+    XCTAssertEqual(again.textViews.firstMatch.value as? String, marker)
+  }
+
+  func testBackButtonReturnsToThePageWithItsBridge() throws {
+    let app = launchDemo()
+    openGuideFromHome(app)
+    let back = app.navigationBars.buttons["Back"]
+    XCTAssertTrue(back.isEnabled)
+    back.tap()
+    XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 10))
+    XCTAssertTrue(
+      app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 10),
+      "The app still answers the page that Back brought back")
+    XCTAssertFalse(back.isEnabled)
+  }
+
   func testEdgeSwipeBackAndCancelledSwipe() throws {
     let app = launchDemo()
-    let link = app.links["Open Guide in this tab"]
-    XCTAssertTrue(link.waitForExistence(timeout: 10))
-    link.tap()
-    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 10))
-
-    // Short left-edge drag then release back near the edge (cancelled swipe).
-    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
-    let partial = app.coordinate(withNormalizedOffset: CGVector(dx: 0.14, dy: 0.5))
-    start.press(forDuration: 0.05, thenDragTo: partial)
+    openGuideFromHome(app)
+    swipeFromLeftEdge(app, to: 0.2, velocity: .slow)
     XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.staticTexts["Field notes"].exists, "A short swipe ends on the same page")
 
-    // Full left-edge swipe across the screen returns to Home.
-    let across = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
-    start.press(forDuration: 0.05, thenDragTo: across)
-    XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 10))
+    swipeFromLeftEdge(app, to: 0.9)
+    guard !app.staticTexts["Field notes"].waitForExistence(timeout: 10) else { return }
+    XCTFail("The swipe did not go back. \(whatSwipesWork())")
   }
 
-  /// 5. Rotating portrait -> landscape -> portrait with the software keyboard open keeps typed text.
+  /// Runs only after a failure. It says whether the test or the shell is wrong: other ways to swipe in
+  /// the shell, and the same swipe in a web view of WebKit alone.
+  private func whatSwipesWork() -> String {
+    let ways: [(isPlain: Bool, start: Double, velocity: XCUIGestureVelocity)] = [
+      (true, 0, .default), (true, 0.02, .default),
+      (false, 0, .fast), (false, 0.01, .default), (false, 0.02, .default),
+    ]
+    return ways.map { way in
+      let app = launchDemo(extraArguments: way.isPlain ? ["-PlainWebView"] : [])
+      openGuideFromHome(app)
+      swipeFromLeftEdge(app, start: way.start, to: 0.9, velocity: way.velocity)
+      let isBack = app.staticTexts["Field notes"].waitForExistence(timeout: 5)
+      return "\(way.isPlain ? "WebKit alone" : "Shell") from \(way.start) at "
+        + "\(way.velocity.rawValue) pt/s: \(isBack ? "back" : "nothing")"
+    }.joined(separator: "; ")
+  }
+
   func testRotationWithKeyboardOpen() throws {
     let app = launchDemo()
     defer { XCUIDevice.shared.orientation = .portrait }
-
-    app.tabBars.buttons["Notes"].tap()
-    let editor = app.textViews.firstMatch
-    XCTAssertTrue(editor.waitForExistence(timeout: 10))
-
+    let editor = openEmptyNotes(app)
     let marker = "rotate-\(Int(Date().timeIntervalSince1970))"
-    clearAndType(marker, into: editor)
+    type(marker, into: editor)
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
 
     XCUIDevice.shared.orientation = .landscapeLeft
@@ -130,29 +201,53 @@ final class DemoUITests: XCTestCase {
     sleep(1)
 
     XCTAssertTrue(editor.exists)
-    let value = (editor.value as? String) ?? ""
-    XCTAssertTrue(value.contains(marker), "Expected Notes editor to keep '\(marker)' across rotation, got '\(value)'")
+    XCTAssertEqual(editor.value as? String, marker)
   }
 
-  /// 6. Automated accessibility audit on iOS 17+, and Retry button shown when the server is unreachable.
-  func testAccessibilityAuditAndRetryWithServerOff() throws {
+  /// Looks at each page and lists every problem, so one run shows them all.
+  func testAccessibilityAudit() throws {
+    guard #available(iOS 17.0, *) else { throw XCTSkip("The audit needs iOS 17") }
     let app = launchDemo()
-    XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 10))
-    if #available(iOS 17.0, *) {
-      try app.performAccessibilityAudit()
-      app.tabBars.buttons["Notes"].tap()
-      XCTAssertTrue(app.staticTexts["Draft editor"].waitForExistence(timeout: 10))
-      try app.performAccessibilityAudit()
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 10))
+    var problems: [String] = []
+    for name in ["Home", "Guide", "Notes", "Tasks", "Settings"] {
+      app.tabBars.buttons[name].tap()
+      XCTAssertTrue(
+        app.staticTexts["Field Workspace · \(name)"].waitForExistence(timeout: 10), name)
+      problems += smallControls(app).map { "\(name): \($0)" }
+      let bars = [app.navigationBars.firstMatch.frame, app.tabBars.firstMatch.frame]
+      try app.performAccessibilityAudit { issue in
+        // The audit can name an element that the test does not find again.
+        let element = issue.element.flatMap { $0.exists ? $0 : nil }
+        let frame = element?.frame ?? .null
+        let line = "\(name): \(issue.compactDescription) [\(issue.auditType.rawValue)] "
+          + "'\(element?.label ?? "not found")' \(frame) \(issue.detailedDescription)"
+        // UIKit draws both bars in system colors, and shows a large title in place of larger text when
+        // the user holds a tab. The shell sets neither.
+        let isSystemBar = bars.contains { $0.contains(frame) }
+          && (issue.auditType == .contrast || issue.auditType == .dynamicType)
+        print("AUDIT \(isSystemBar ? "ignored" : "problem") \(line)")
+        if !isSystemBar { problems.append(line) }
+        return true
+      }
     }
-    app.terminate()
+    XCTAssertEqual(problems, [], "\(problems.count) problems")
+  }
 
-    // Launch against a closed loopback port so the initial load fails and Retry appears.
-    let offline = launchDemo(extraArguments: ["-DemoOrigin", "http://127.0.0.1:1"])
-    let retry = offline.buttons["Retry"]
-    let unavailable = offline.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Retry'")).firstMatch
-    XCTAssertTrue(
-      retry.waitForExistence(timeout: 15) || unavailable.waitForExistence(timeout: 5),
-      "Expected Retry button when local server is off"
-    )
+  /// The audit does not always say which control it means.
+  private func smallControls(_ app: XCUIApplication) -> [String] {
+    let page = app.webViews.firstMatch
+    return [page.buttons, page.links, page.switches, page.checkBoxes]
+      .flatMap(\.allElementsBoundByIndex)
+      .filter { !$0.frame.isEmpty && ($0.frame.height < 44 || $0.frame.width < 44) }
+      .map { "smaller than 44 points: '\($0.label)' \($0.frame)" }
+  }
+
+  /// A closed port in place of the server.
+  func testRetryAppearsWithServerOff() throws {
+    let app = launchDemo(extraArguments: ["-DemoOrigin", "http://127.0.0.1:1"])
+    let retry = app.buttons["Page unavailable. Retry"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 20))
+    XCTAssertGreaterThanOrEqual(retry.frame.height, 44)
   }
 }

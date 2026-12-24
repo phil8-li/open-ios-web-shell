@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import WebKit
 import WebShell
 
 @main
@@ -36,7 +37,7 @@ private final class DemoShellHolder: ObservableObject {
   #endif
   @Published var activeSheet: DemoSheetRequest?
   @Published var pendingSafari: PendingSafariPrompt?
-  @Published var storageNotice: String?
+  @Published var notice: String?
   weak var shell: WebShellController?
 }
 
@@ -107,6 +108,7 @@ private struct DemoSheetProvider: SheetProvider {
 
 private struct DemoNavigationProvider: NavigationProvider {
   let onExternalPrompt: @MainActor @Sendable (PendingSafariPrompt) -> Void
+  let onTextLost: @MainActor @Sendable (String) -> Void
 
   func didRequestExternalURL(_ url: URL, destinationID: String) {
     promptIfSupported(url: url, destinationID: destinationID)
@@ -115,12 +117,17 @@ private struct DemoNavigationProvider: NavigationProvider {
   func didRefuseNavigation(_ refusal: NavigationRefusal) {
     guard let url = refusal.url else { return }
     switch refusal.reason {
-    case .untrustedOrigin, .externalScheme, .download:
+    case .untrustedOrigin, .externalScheme, .download, .newWindow:
       guard refusal.isUserTap else { return }
       promptIfSupported(url: url, destinationID: refusal.destinationID)
     case .httpStatus, .unsupportedType, .deniedByHost, .unansweredTabChange:
       break
     }
+  }
+
+  func didLosePage(_ state: ShellRecoveryState) {
+    guard state.reason == .unsavedWebContentLost else { return }
+    Task { @MainActor in onTextLost(state.destinationID) }
   }
 
   private func promptIfSupported(url: URL, destinationID: String) {
@@ -235,38 +242,53 @@ private struct DemoRootView: View {
   }
 
   var body: some View {
+    #if DEBUG
+      if ProcessInfo.processInfo.arguments.contains("-PlainWebView") {
+        PlainWebView(url: URL(string: originConfig.origin)!)
+      } else {
+        shellBody
+      }
+    #else
+      shellBody
+    #endif
+  }
+
+  @ViewBuilder private var shellBody: some View {
     let config = originConfig
     VStack(spacing: 0) {
+      // A menu and not a segmented control: its text follows the text size, and each control is at
+      // least 44 points high.
       HStack(spacing: 12) {
-        Picker("Shell mode", selection: $holder.sharedWebView) {
-          Text("Per-Tab").tag(false)
-          Text("Shared").tag(true)
+        Menu {
+          Picker("Shell mode", selection: $holder.sharedWebView) {
+            Text("Per-Tab").tag(false)
+            Text("Shared").tag(true)
+          }
+        } label: {
+          Label(holder.sharedWebView ? "Shared" : "Per-Tab", systemImage: "chevron.up.chevron.down")
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(maxWidth: 180)
         .accessibilityLabel("Shell mode")
+        .accessibilityValue(holder.sharedWebView ? "Shared" : "Per-Tab")
         .accessibilityIdentifier("demo-mode-picker")
 
         Spacer(minLength: 8)
 
-        Toggle("Bridge", isOn: $holder.enableBridge)
-          .labelsHidden()
+        Toggle(isOn: $holder.enableBridge) { Text("Bridge").frame(minHeight: 44) }
+          .fixedSize()
           .disabled(!config.allowsDemoBridge)
-          .accessibilityLabel("Enable opt-in bridge")
           .accessibilityIdentifier("demo-bridge-toggle")
-        Text("Bridge")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
       }
+      .foregroundStyle(.primary)
       .padding(.horizontal, 12)
-      .padding(.vertical, 8)
+      .padding(.vertical, 4)
       .background(Color(uiColor: .secondarySystemBackground))
 
-      if let storageNotice = holder.storageNotice {
-        Text(storageNotice)
+      if let notice = holder.notice {
+        Text(notice)
           .font(.footnote)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(.primary)
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 12)
           .padding(.vertical, 6)
@@ -383,11 +405,11 @@ private struct ShellContainer: UIViewControllerRepresentable {
   let holder: DemoShellHolder
 
   private static let destinations: [Destination] = [
-    .init(id: "home", title: "Home", path: "/"),
-    .init(id: "guide", title: "Guide", path: "/guide.html"),
-    .init(id: "notes", title: "Notes", path: "/notes.html"),
-    .init(id: "tasks", title: "Tasks", path: "/tasks.html"),
-    .init(id: "settings", title: "Settings", path: "/settings.html"),
+    .init(id: "home", title: "Home", path: "/", symbolName: "house"),
+    .init(id: "guide", title: "Guide", path: "/guide.html", symbolName: "book"),
+    .init(id: "notes", title: "Notes", path: "/notes.html", symbolName: "note.text"),
+    .init(id: "tasks", title: "Tasks", path: "/tasks.html", symbolName: "checkmark.circle"),
+    .init(id: "settings", title: "Settings", path: "/settings.html", symbolName: "gearshape"),
   ]
 
   private static func draftsDirectory() -> URL? {
@@ -407,9 +429,12 @@ private struct ShellContainer: UIViewControllerRepresentable {
         allowLoopback: allowLoopback
       )
       var options = ShellOptions(sharedWebView: sharedWebView)
-      options.navigationProvider = DemoNavigationProvider { [weak holder] prompt in
-        holder?.pendingSafari = prompt
-      }
+      let titles = Dictionary(uniqueKeysWithValues: Self.destinations.map { ($0.id, $0.title) })
+      options.navigationProvider = DemoNavigationProvider(
+        onExternalPrompt: { [weak holder] prompt in holder?.pendingSafari = prompt },
+        onTextLost: { [weak holder] id in
+          holder?.notice = "The system closed the page of \(titles[id] ?? id). Text that was not saved is gone."
+        })
       if enableBridge {
         options.bridgeProvider = DemoBridgeProvider()
         options.hapticProvider = DemoHapticProvider()
@@ -425,7 +450,7 @@ private struct ShellContainer: UIViewControllerRepresentable {
         options.drafts = ShellDraftOptions(
           storage: storage,
           storageFailed: { [weak holder] failure in
-            holder?.storageNotice = "Draft storage \(failure.operation.rawValue) failed: \(failure.message)"
+            holder?.notice = "Draft storage \(failure.operation.rawValue) failed: \(failure.message)"
           }
         )
       }
@@ -464,3 +489,20 @@ private struct ShellContainer: UIViewControllerRepresentable {
     return fallback
   }
 }
+
+#if DEBUG
+  /// The same pages in a web view of WebKit alone. The UI tests swipe here too, to tell a fault of the
+  /// shell from one of the test or the system.
+  private struct PlainWebView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+      let web = WKWebView()
+      web.allowsBackForwardNavigationGestures = true
+      web.load(URLRequest(url: url))
+      return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+  }
+#endif

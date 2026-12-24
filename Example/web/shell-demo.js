@@ -60,7 +60,7 @@
     return bytes;
   }
 
-  // Track epochs that already completed a handshake or were retired by pagehide/bfcache.
+  // Track epochs that already completed a handshake or were retired when their page ended.
   const handshakedEpochs = new Set();
   const retiredEpochs = new Set();
   let handshakeTimer = null;
@@ -259,7 +259,7 @@
         const key = `task-${idx}`;
         const cb = el("input", { type: "checkbox", "data-task": key });
         cb.checked = checkedTasks.has(key);
-        return el("li", null, [el("label", null, [cb, labelText])]);
+        return el("li", null, [el("label", null, [cb, el("span", { textContent: labelText })])]);
       }));
       wrap.appendChild(el("section", { className: "card", id: "checklist" }, [
         el("h1", { textContent: "Verification checklist" }),
@@ -836,19 +836,15 @@
     handleNativeMessage(event.detail);
   });
 
-  // Drop active native peer and stop polling when entering bfcache or unloading so a
-  // restored document never retains chromeConfirmed on a retired epoch.
-  window.addEventListener("pagehide", () => {
-    retireNativeSession("pagehide");
+  // A page that can come back with Back keeps its session: the app knows its epoch again, and sends
+  // lifecycle, viewport and chrome anew.
+  window.addEventListener("pagehide", (event) => {
+    if (!event.persisted) retireNativeSession("pagehide");
   });
 
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted) return;
-    if (window.__webShellBridge && typeof window.__webShellBridge.epoch === "string") {
-      retiredEpochs.add(window.__webShellBridge.epoch);
-    }
-    retireNativeSession("bfcache-stale-epoch");
-    pushLog("BFCACHE restore: retired prior epoch, staying in plain web mode");
+    pushLog(`BACK: same page, same session (${state.mode})`);
     updateUI();
   });
 
