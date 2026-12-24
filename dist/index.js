@@ -1166,7 +1166,8 @@ export function createShellLifecycleController(config) {
         chrome: false,
         focus: null,
         selection: null,
-        mayHoldDraft: false,
+        text: new Map(),
+        lostText: new Set(),
         sheet: null,
         pending: null,
         reader: createNavigationEventReader(initial ? initialEpoch : "", acceptsTab, { structured: true, capabilities: [] }),
@@ -1174,7 +1175,6 @@ export function createShellLifecycleController(config) {
         timer: undefined,
         version: null,
         lastLossReason: null,
-        lostUnsavedDraftTab: null,
     });
     if (mode === "shared") {
         slots.set("", createSlot("", activeTab, true));
@@ -1404,7 +1404,7 @@ export function createShellLifecycleController(config) {
             slot.epoch = item.epoch;
             slot.focus = null;
             slot.selection = null;
-            slot.mayHoldDraft = false;
+            slot.text.clear();
             slot.sheet = null;
             beginSlotSession(slot);
         }
@@ -1422,7 +1422,7 @@ export function createShellLifecycleController(config) {
         failedUrls.delete(item.tab);
         slot.terminated = false;
         slot.lastLossReason = null;
-        slot.lostUnsavedDraftTab = null;
+        slot.lostText.delete(item.tab);
         if (item.kind === "recovery") {
             draftCapacityIssues.delete(item.tab);
             if (drafts.peek(item.tab))
@@ -1479,7 +1479,10 @@ export function createShellLifecycleController(config) {
         if (disposed)
             return;
         const slot = activeSlot();
-        const hadUnsaved = (slot.mayHoldDraft || slot.focus !== null) && !drafts.peek(activeTab);
+        for (const [tab, state] of slot.text)
+            if (state === "edited")
+                slot.lostText.add(tab);
+        slot.text.clear();
         if (slot.pending && slot.pending.kind !== "recovery") {
             failedUrls.set(slot.pending.tab, slot.pending.url);
         }
@@ -1487,7 +1490,6 @@ export function createShellLifecycleController(config) {
         invalidateSlot(slot);
         slot.terminated = true;
         slot.lastLossReason = "process-terminated";
-        slot.lostUnsavedDraftTab = hadUnsaved ? activeTab : null;
         slot.sheet = null;
         views.delete(activeTab);
         notify();
@@ -1529,7 +1531,7 @@ export function createShellLifecycleController(config) {
         slot.focus = id;
         slot.selection = id === null ? null : [start, end];
         if (id !== null)
-            slot.mayHoldDraft = true;
+            slot.text.set(activeTab, "edited");
         notify();
         return true;
     }
@@ -1640,6 +1642,9 @@ export function createShellLifecycleController(config) {
         }
         const result = drafts.setDetailed(tab, { ...meta, draft });
         if (result.ok) {
+            const { text } = slots.get(slotKey(tab));
+            if (text.has(tab))
+                text.set(tab, "saved");
             draftCapacityIssues.delete(tab);
             if (result.evictedKey)
                 draftCapacityIssues.set(result.evictedKey, "draft-capacity-evicted");
@@ -1665,13 +1670,13 @@ export function createShellLifecycleController(config) {
         const slot = slots.get(slotKey(tab));
         const hasInMemoryDraft = drafts.peek(tab) !== undefined;
         const recoveryUrl = recoveryUrlFor(tab);
+        if (slot.lostText.has(tab)) {
+            return {
+                tab, memoryState: "unrecoverable-memory", reason: "unsaved-webcontent-lost",
+                canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft,
+            };
+        }
         if (slot.terminated) {
-            if (slot.lostUnsavedDraftTab === tab && !hasInMemoryDraft) {
-                return {
-                    tab, memoryState: "unrecoverable-memory", reason: "unsaved-webcontent-lost",
-                    canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft: false,
-                };
-            }
             return {
                 tab, memoryState: "recoverable-process", reason: slot.lastLossReason ?? "process-terminated",
                 canRecoverUrl: recoveryUrl !== null, recoveryUrl, hasInMemoryDraft,
@@ -1708,14 +1713,13 @@ export function createShellLifecycleController(config) {
             if (id === activeTab || !views.has(id))
                 continue;
             const slot = slots.get(id);
-            if (slot.pending !== null || slot.mayHoldDraft || slot.focus !== null || drafts.peek(id) !== undefined)
+            if (slot.pending !== null || slot.text.size > 0 || drafts.peek(id) !== undefined)
                 continue;
             invalidateSlot(slot);
             slot.hasDocument = false;
             slot.epoch = "";
             slot.terminated = false;
             slot.lastLossReason = "clean-view-evicted";
-            slot.lostUnsavedDraftTab = null;
             slot.focus = slot.selection = null;
             slot.sheet = null;
             views.delete(id);
@@ -1736,7 +1740,8 @@ export function createShellLifecycleController(config) {
             invalidateSlot(slot);
             slot.sheet = null;
             slot.focus = slot.selection = null;
-            slot.mayHoldDraft = false;
+            slot.text.clear();
+            slot.lostText.clear();
         }
         latestPendingSlotKey = null;
         listeners.clear();
@@ -1773,6 +1778,9 @@ export function createShellLifecycleController(config) {
                 return;
             drafts.delete(tab);
             draftCapacityIssues.delete(tab);
+            const text = acceptsTab(tab) ? slots.get(slotKey(tab)).text : null;
+            if (text?.has(tab))
+                text.set(tab, "edited");
         },
         getRecoveryState,
         evictCleanInactive,

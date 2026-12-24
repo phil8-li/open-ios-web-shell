@@ -46,7 +46,8 @@ A few 0.1.0 defects change default behavior when upgrading to 0.2.0:
 - TypeScript lifecycle model (`createShellLifecycleController`) parity with Swift `ShellCoordinator`:
   - `beginTransition` and `routeDeepLink` now start loads while `lifecycle` is `"inactive"` or `"background"` (0.1.0 returned `null` and `false`), while `beginRecovery` continues to return `null` in `"background"`.
   - Entering `"background"` now discards only unfinished `"recovery"` and `"back"` transitions instead of cancelling every pending load.
-  - Non-same-document `commitTransition` (including recovery) now clears `focus`, `selection`, and `mayHoldDraft` so a freshly committed or recovered unedited document is not treated as holding unsaved edits.
+  - Non-same-document `commitTransition` (including recovery) now clears `focus` and `selection`, and forgets text of the old document, so a freshly committed or recovered unedited document is not treated as holding unsaved edits.
+  - `getRecoveryState(tab).reason` is now `"unsaved-webcontent-lost"` also when an older draft exists but the user typed after it (`hasInMemoryDraft` is then `true`). The reason stays until that tab has a page again.
   - Terminating a process during a provisional load now records that pending target URL for `getRecoveryState().recoveryUrl` and `beginRecovery()` so Retry returns to the requested page rather than the previous committed page.
 
 ## Upgrade, downgrade, and rollback for drafts

@@ -1898,6 +1898,41 @@ test("200 seeded event sequences match Swift ShellCoordinator across tab, epoch 
   }
 })
 
+test("text typed after the last draft is reported as lost, for its own tab, until that tab has a page again", () => {
+  for (const mode of ["shared", "per-tab"]) {
+    const h = api.createLifecycleTestHarness({ ...config, mode })
+    const c = h.controller
+    const reason = tab => c.getRecoveryState(tab).reason
+    // A draft has the text, so a kill loses nothing.
+    assert.equal(c.setFocus("editor"), true)
+    assert.equal(c.saveDraft("home", "saved"), true)
+    h.terminate()
+    assert.equal(reason("home"), "process-terminated")
+    assert.equal(h.recover(), true)
+    // The older draft must not hide text that was typed after it.
+    assert.equal(c.setFocus("editor"), true)
+    h.terminate()
+    assert.equal(reason("home"), "unsaved-webcontent-lost")
+    assert.equal(c.getRecoveryState("home").hasInMemoryDraft, true)
+    h.terminate()
+    assert.equal(reason("home"), "unsaved-webcontent-lost", "A second kill keeps the reason")
+    // Another tab gets a page. The loss of the first one is still true.
+    assert.equal(c.switchTab("notes"), true)
+    assert.equal(reason("notes"), "active")
+    assert.equal(reason("home"), "unsaved-webcontent-lost")
+    assert.equal(c.switchTab("home"), true)
+    assert.equal(reason("home"), "active")
+    // Text whose draft was removed is unsaved again.
+    assert.equal(c.setFocus("editor"), true)
+    assert.equal(c.saveDraft("home", "again"), true)
+    c.clearDraft("home")
+    c.clearDraft("unknown")
+    h.terminate()
+    assert.equal(reason("home"), "unsaved-webcontent-lost")
+    c.dispose()
+  }
+})
+
 test("backgrounding ends an open back gesture in both shared and per-tab modes", () => {
   for (const mode of ["shared", "per-tab"]) {
     const h = api.createLifecycleTestHarness({ ...config, mode })

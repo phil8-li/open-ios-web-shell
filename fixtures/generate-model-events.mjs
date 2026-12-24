@@ -83,7 +83,7 @@ function buildCases() {
       } else if (op === 6) {
         lifecycleState = pick(["active", "inactive", "background"])
         events.push({ type: "lifecycle", state: lifecycleState })
-      } else if (op === 7 && !activeTerminated) {
+      } else if (op === 7) {
         events.push({ type: "terminate" })
         activeTerminated = true
       } else if (op === 8) {
@@ -297,7 +297,10 @@ try {
     cases: cases.map((c, i) => ({ ...c, expected: expected[i] })),
   }
 
-  writeFileSync(resolve(values.out), JSON.stringify(fixture, null, 1) + "\n")
+  // One case on each line, so a diff names the cases that changed.
+  const { cases: rows, ...head } = fixture
+  const lines = rows.map((row) => "  " + JSON.stringify(row)).join(",\n")
+  writeFileSync(resolve(values.out), `${JSON.stringify(head, null, 2).slice(0, -2)},\n  "cases": [\n${lines}\n  ]\n}\n`)
   console.log(`Wrote ${fixture.cases.length} cases to ${resolve(values.out)}`)
 } finally {
   rmSync(tmp, { recursive: true, force: true })
