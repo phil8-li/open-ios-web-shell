@@ -147,13 +147,21 @@
     func type(_ text: String) async throws { try await js("p.type('\(text)'); return 0") }
     var typed: String { get async { await peek("t.value") } }
 
-    /// Kills the web process of this stage's own web view, as the system does for memory. There is
-    /// no public way to do that, so only this test helper reads the process number.
+    /// The process of this stage's own web view. There is no public way to read it, so only the tests
+    /// do. 0 without a process.
+    var webProcess: Int32 {
+      (web.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+    }
+
+    /// Kills the web process, as the system does for memory.
     func killWebProcess() {
-      let id = (web.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+      let id = webProcess
       precondition(id > 1)
       kill(id, SIGKILL)
     }
+
+    /// How often the shell asked again, because WebKit began nothing.
+    var repeatedLoads: Int { (web.navigationDelegate as? WebViewHost)?.repeatedLoads ?? 0 }
 
     /// Nobody sees this window, so WebKit lets the process of its page sleep. The answer of the server
     /// then waits, for a minute or longer, until something runs in the page.

@@ -30,6 +30,8 @@
     }
   }
 
+  @MainActor private final class ProcessAnswer { var hasCome = false }
+
   /// One web view and its WebKit callbacks. It reports what happened; the runtime decides.
   @MainActor
   final class WebViewHost: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -73,6 +75,9 @@
     var isBehindRetry = false
     /// The epoch of the document that each entry of WebKit's history belongs to.
     private let entries = NSMapTable<WKBackForwardListItem, NSString>.weakToStrongObjects()
+    /// How often WebKit began nothing, so that the shell asked again by address. Such a load has lost
+    /// the scroll position.
+    private(set) var repeatedLoads = 0
     /// Ends when WebKit begins the load that the shell asked for.
     private var startTask: Task<Void, Never>?
 
@@ -250,6 +255,7 @@
     /// nothing then, and the tab would wait for ever.
     private func startAgain(_ transition: ShellTransition, isLastTry: Bool) {
       guard let runtime, runtime.isCurrent(transition) else { return }
+      repeatedLoads += 1
       guard !isLastTry else { return runtime.fail(transition, on: self) }
       let isReload = reloadedID != transition.id && hasPage && documentURL == transition.url
       reloadedID = isReload ? transition.id : nil
@@ -257,20 +263,23 @@
       if !begin(navigation, for: transition, isLastTry: true) { runtime.cancel(transition, on: self) }
     }
 
-    /// Calls `body` once if `isWaiting` is still `true` after a second in which WebKit had time to
-    /// begin something. A page that hangs begins its load later, so this asks it first.
+    /// Calls `body` once if `isWaiting` is still `true` a second after the web process answered. A
+    /// process that starts or hangs begins its load later: after it was killed, the next one can need
+    /// more than a second on a busy device.
     private func whenNothingBegins(
       while isWaiting: @escaping @MainActor (WebViewHost) -> Bool,
       then body: @escaping @MainActor (WebViewHost) -> Void
     ) -> Task<Void, Never> {
-      Task { @MainActor [weak self] in
+      let answer = ProcessAnswer()
+      return Task { @MainActor [weak self] in
         for _ in 1...60 {
           try? await Task.sleep(nanoseconds: 1_000_000_000)
           guard !Task.isCancelled, let self, isWaiting(self) else { return }
-          self.whenResponsive { [weak self] in
-            if let self, isWaiting(self) { body(self) }
-          }
+          guard !answer.hasCome else { return body(self) }
+          self.ask(answer)
         }
+        // No answer in a minute. Do not wait for ever.
+        if !Task.isCancelled, let self, isWaiting(self) { body(self) }
       }
     }
 
@@ -293,6 +302,13 @@
       web.evaluateJavaScript(
         "history.replaceState(history.state, '')", in: nil, in: .defaultClient,
         completionHandler: { _ in })
+    }
+
+    /// An error is no answer: it can come from WebKit itself, when there is no process.
+    private func ask(_ answer: ProcessAnswer) {
+      web.evaluateJavaScript("1") { _, error in
+        if error == nil { answer.hasCome = true }
+      }
     }
 
     // MARK: History
@@ -374,6 +390,7 @@
       restoredTransitionID = nil
       restoreTask = nil
       guard let transition = tracker.takeRestoring() else { return }
+      repeatedLoads += 1
       loadAddress(transition)
     }
 

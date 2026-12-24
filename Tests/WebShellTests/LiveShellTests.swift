@@ -242,6 +242,7 @@
         try await stage.until("the page", seconds: 20) {
           stage.coordinator.session(for: "home")?.epoch == "again"
         }
+        XCTAssertEqual(stage.repeatedLoads, 1)
         try await stage.ready("/p/home")
         XCTAssertEqual(stage.retryTabs, [])
         stage.runtime.teardown()
@@ -261,8 +262,34 @@
         try await stage.until("Retry") { stage.retryTabs.contains("home") }
         stage.runtime.recover("home")
         try await stage.ready("/p/home-42")
+        XCTAssertEqual(stage.repeatedLoads, 0, "A load by address has no scroll position")
         try await stage.until("scroll position") { await stage.peek("Math.round(scrollY)") == "1500" }
         XCTAssertEqual(stage.web.backForwardList.backList.count, 1)
+        stage.runtime.teardown()
+      }
+    }
+
+    /// On a busy device the new web process needs its time. That is no load that did not begin.
+    @MainActor
+    func test03ASlowWebProcessKeepsTheScrollPosition() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        try await stage.js("scrollTo(0, 1500); return 0")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let old = stage.webProcess
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        stage.runtime.recover("home")
+        try await stage.until("a new process") { stage.webProcess > 1 && stage.webProcess != old }
+        let new = stage.webProcess
+        kill(new, SIGSTOP)
+        defer { kill(new, SIGCONT) }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        kill(new, SIGCONT)
+        try await stage.ready("/p/home")
+        XCTAssertEqual(stage.repeatedLoads, 0)
+        try await stage.until("scroll position") { await stage.peek("Math.round(scrollY)") == "1500" }
         stage.runtime.teardown()
       }
     }
@@ -1075,6 +1102,7 @@
         stage.web.stopLoading()
         host.restore(transition, from: Data("not a session".utf8))
         try await stage.ready("/p/home")
+        XCTAssertEqual(stage.repeatedLoads, 1)
         XCTAssertEqual(stage.coordinator.metrics.restoredTabs, 0)
         stage.runtime.teardown()
       }
