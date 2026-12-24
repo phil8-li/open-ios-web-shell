@@ -154,17 +154,21 @@ const utf8Len = (s: string) => (enc ??= new TextEncoder()).encode(s).byteLength
 const parseDraft = (v: unknown): StoredDraft | null =>
   isObj(v) && isStr(v.text) && isInt(v.revision) && isStr(v.savedAt) ? { text: v.text, revision: v.revision, savedAt: v.savedAt } : null
 
-function measure(v: unknown, max: number, d = 0, n = 0): number {
-  if (d > 32) return -2
-  if (v == null) return n
-  if (isStr(v)) return v.length > max - n || (n += utf8Len(v)) > max ? -1 : n
-  if (typeof v === "boolean" || Number.isFinite(v)) return (n += 8) > max ? -1 : n
-  if (typeof v !== "object") return -2
-  try {
-    for (const [k, val] of Array.isArray(v) ? v.entries() : Object.entries(v as Record<string, unknown>)) {
-      if (val !== undefined && ((isStr(k) && (n = measure(k, max, d + 1, n)) < 0) || (n = measure(val, max, d + 1, n)) < 0)) return n
+/** Counts like the app. -1: too large, -2: too deep or no JSON. */
+function measure(v: unknown, max: number): number {
+  let n = 0, left = max
+  const add = (v: unknown, d: number) => {
+    if (isStr(v)) n += v.length > max - n ? Infinity : utf8Len(v)
+    else if (typeof v === "boolean" || Number.isFinite(v)) n += 8
+    else if (v != null) {
+      if (d > 32 || !/ (Object|Array)]/.test({}.toString.call(v))) throw -2
+      for (const [k, val] of Array.isArray(v) ? v.entries() : Object.entries(v)) {
+        if (val !== undefined) { if (isStr(k)) add(k, d); add(val, d + 1) }
+      }
     }
-  } catch { return -2 }
+    if (n > max || --left < 0) throw -1
+  }
+  try { add(v, 1) } catch (e) { return e === -1 ? -1 : -2 }
   return n
 }
 
@@ -308,11 +312,9 @@ export function createShellClient<T extends string = string>(options?: ShellClie
       }
       return prev[0]
     }
-    if (eds.size >= 1000) {
-      for (const [k, e] of eds) {
-        if (e[5]()) { eds.delete(k); if (eds.size < 1000) break }
-      }
-    }
+    // Only an editor with nothing to save may go.
+    for (const [k, e] of eds) if (eds.size >= 1000 && (!req || e[5]())) eds.delete(k)
+    if (eds.size >= 1000) throw new RangeError("1000 unsaved drafts; save or clear one.")
 
     let st: DraftStatus = "idle", text: string | null = null, ver = 0, saved = 0, base = 0, lastVer = 0
     let cf = false, rm = false, rmSent = false, rt = false, busy = false, ld = 0

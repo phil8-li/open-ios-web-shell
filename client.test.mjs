@@ -18,8 +18,9 @@ function utf8Bytes(s) {
   return ENC.encode(s).byteLength
 }
 
-function measureAppBytes(v, max, depth = 0, acc = { n: 0 }) {
-  if (depth > 32) return "invalid"
+/** Counts as `MessageMeter` in RequestCenter.swift does. */
+function measureAppBytes(v, max, depth = 1, acc = { n: 0, values: 0 }) {
+  if (++acc.values > max) return "too-large"
   if (v == null) return "ok"
   const t = typeof v
   if (t === "string") {
@@ -36,6 +37,7 @@ function measureAppBytes(v, max, depth = 0, acc = { n: 0 }) {
     acc.n += 8
     return acc.n > max ? "too-large" : "ok"
   }
+  if (t === "object" && depth > 32) return "invalid"
   if (Array.isArray(v)) {
     for (const x of v) {
       const r = measureAppBytes(x, max, depth + 1, acc)
@@ -1657,6 +1659,55 @@ test("regression (P2-3): confirmed drafts drop retained text and editor table is
   const firstAgain = c.draft("chat-0")
   assert.notEqual(firstAgain, first)
   c.dispose()
+})
+
+test("a message is refused in the page exactly when the app would refuse it", async () => {
+  const sent = []
+  const limit = 2_000
+  const app = new FakeApp({ messageBytes: limit, intercept: (msg) => { if (msg.method === "echo") sent.push(msg); return undefined } })
+  const client = createShellClient({ bridge: () => app.bridge(), target: new MockTarget() })
+  await client.ready
+  const answer = (params) => client.request("echo", params).then(() => "ok", (error) => error.code)
+  const nest = (levels, inner) => { let value = inner; for (let i = 0; i < levels; i++) value = i % 2 ? [value] : { a: value }; return value }
+
+  // The message and its parameters are the first two of 32 levels.
+  assert.equal(await answer({ a: nest(30, 1) }), "ok")
+  assert.equal(await answer({ a: nest(30, {}) }), "invalid")
+  assert.equal(await answer({ a: nest(31, 1) }), "invalid")
+  // Values without bytes cost the app time.
+  assert.equal(await answer({ a: Array(limit - 20).fill(null) }), "ok")
+  assert.equal(await answer({ a: Array(limit).fill(null) }), "too-large")
+  assert.equal(await answer({ a: "x".repeat(limit) }), "too-large")
+  // WebKit makes an empty object of these, or a value that the app refuses.
+  const before = sent.length
+  for (const value of [new Date(), new Map([[1, 2]]), new Set([1]), /x/, new Uint8Array(2), new Blob(["x"]), Promise.resolve(), 1n, NaN, () => {}, Symbol("x")]) {
+    assert.equal(await answer({ a: value }), "invalid", Object.prototype.toString.call(value))
+  }
+  assert.equal(sent.length, before, "Nothing went to the app")
+  class Point { x = 1 }
+  assert.equal(await answer({ a: new Point(), b: Object.assign(Object.create(null), { y: 2 }), c: undefined }), "ok")
+  client.dispose()
+})
+
+test("the table of editors has a limit, and no unsaved text is dropped for it", async () => {
+  // In a browser nothing can be saved, so an old editor may go and the page works on.
+  const web = createShellClient({ bridge: () => undefined, target: new MockTarget() })
+  const first = web.draft("d-0")
+  for (let i = 0; i < 1_500; i++) web.draft(`d-${i}`).update("hello")
+  assert.notEqual(web.draft("d-0"), first)
+  web.dispose()
+
+  const app = new FakeApp({ maxEntries: 5_000 })
+  const client = createShellClient({ bridge: () => app.bridge(), target: new MockTarget() })
+  await client.ready
+  for (let i = 0; i < 1_000; i++) client.draft(`d-${i}`, { delayMs: 60_000 }).update(`text ${i}`)
+  assert.throws(() => client.draft("one more"), RangeError)
+  const known = client.draft("d-7")
+  assert.equal(known.status, "waiting", "An editor that exists still works")
+  assert.equal(await known.flush(), "memory")
+  client.draft("one more", { delayMs: 60_000 }).update("text")
+  assert.throws(() => client.draft("and another"), RangeError)
+  client.dispose()
 })
 
 test("regression (P2-5, P2-6): error messages name cause+repair; throwing getter and invalid save replies fail safely", async () => {
