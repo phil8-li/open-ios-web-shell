@@ -1,6 +1,6 @@
 {
   "name": "@phil8-li/open-ios-web-shell",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -14,11 +14,23 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js",
+      "default": "./dist/client.js"
     }
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs",
+    "test": "npm run build && node --test test.mjs client.test.mjs",
+    "test:smoke": "npm run build && node --test client.test.mjs",
+    "test:regression": "npm test",
+    "test:integration": "swift test",
+    "test:performance": "node bench.mjs",
+    "test:stress": "npm run build && node --expose-gc stress.mjs",
+    "test:soak": "npm run build && node --expose-gc stress.mjs --minutes 10",
+    "test:compatibility": "npm run build && node compatibility.mjs",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "bench": "node bench.mjs",
