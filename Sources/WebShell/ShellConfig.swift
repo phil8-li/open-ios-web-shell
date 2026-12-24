@@ -4,11 +4,18 @@ public struct Destination: Equatable, Hashable, Sendable, Decodable {
   public let id: String
   public let title: String
   public let path: String
+  /// SF Symbol for the tab. `nil`, or a name the system does not know, shows a globe.
+  public let symbolName: String?
 
   public init(id: String, title: String, path: String) {
+    self.init(id: id, title: title, path: path, symbolName: nil)
+  }
+
+  public init(id: String, title: String, path: String, symbolName: String?) {
     self.id = id
     self.title = title
     self.path = path
+    self.symbolName = symbolName
   }
 }
 

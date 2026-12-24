@@ -61,6 +61,26 @@ public enum NavigationPolicy: Sendable {
     return .allow
   }
 
+  /// Evaluates a load inside an embedded frame. It accepts what the main frame accepts, plus the
+  /// documents that a trusted page writes itself: `srcdoc`, `about:blank` and its own `blob:`
+  /// URLs. Such a frame can never use the bridge.
+  public static func subframe(url: URL?, config: ShellConfig) -> Decision {
+    let base = action(url: url, targetFrameIsNil: false, config: config)
+    guard !base.isAllowed, let url else { return base }
+    let raw = url.absoluteString
+    guard let colon = raw.firstIndex(of: ":") else { return base }
+    let rest = raw[raw.index(after: colon)...]
+    switch raw[..<colon].lowercased() {
+    case "about":
+      let name = rest.prefix { $0 != "?" && $0 != "#" }.lowercased()
+      return name == "srcdoc" || name == "blank" ? .allow : base
+    case "blob":
+      return URL(string: String(rest)).map(config.permits) == true ? .allow : base
+    default:
+      return base
+    }
+  }
+
   /// Evaluates every hop in a redirect chain in order and rejects the first disallowed hop.
   public static func redirectChain(_ hops: [URL?], config: ShellConfig) -> Decision {
     guard !hops.isEmpty else { return .cancel(.missingURL) }
@@ -124,6 +144,13 @@ public enum NavigationPolicy: Sendable {
     else { return false }
     guard target.fragment != nil || isBackForward else { return false }
     return current.fragment != target.fragment
+  }
+
+  /// The same address, including the fragment.
+  static func isSameURL(_ current: URL?, _ target: URL) -> Bool {
+    guard let current, let currentKey = DocumentKey(current), let targetKey = DocumentKey(target)
+    else { return false }
+    return currentKey == targetKey && current.fragment == target.fragment
   }
 
   /// A URL without its fragment, with scheme, host and default port normalized.
