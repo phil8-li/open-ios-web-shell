@@ -3,7 +3,10 @@
 // Usage:
 //   node stress.mjs
 //   node stress.mjs --module /path/to/dist/index.js --seed 20261222 --batches 5
+//   node stress.mjs --self-test
+//   node stress.mjs --minutes 10
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
@@ -13,6 +16,8 @@ const { values } = parseArgs({
     module: { type: "string" },
     seed: { type: "string", default: "20261222" },
     batches: { type: "string", default: "5" },
+    minutes: { type: "string" },
+    "self-test": { type: "boolean", default: false },
     json: { type: "boolean", default: false },
   },
 })
@@ -20,14 +25,7 @@ const { values } = parseArgs({
 const modulePath = resolve(values.module ?? process.env.WEBSHELL_MODULE ?? "./dist/index.js")
 const seed = (Number.parseInt(values.seed, 10) || 20261222) >>> 0
 const batchCount = Math.max(2, Number.parseInt(values.batches, 10) || 5)
-const api = await import(pathToFileURL(modulePath).href)
-
-const requiredExports = ["createLifecycleTestHarness", "replayShellEvents"]
-for (const name of requiredExports) {
-  if (typeof api[name] !== "function") {
-    throw new Error(`Missing required export "${name}" in ${modulePath}. Pass --module <path> or run npm run build.`)
-  }
-}
+const soakMinutes = values.minutes !== undefined ? Number.parseFloat(values.minutes) : null
 
 function mulberry32(initial) {
   let a = initial >>> 0
@@ -49,17 +47,64 @@ const DESTINATIONS = [
 ]
 const CAPS = ["navigation", "menu", "action", "chrome", "viewport", "lifecycle", "insets", "haptics", "sheet"]
 
-function assertDraftsIntact(controller, expectedDrafts, context) {
-  for (const [tab, expected] of expectedDrafts) {
-    assert.equal(
-      controller.getDraft(tab)?.draft,
-      expected,
-      `Lost/corrupted draft for "${tab}" (${context})`,
-    )
+/**
+ * Independent ledger outside the lifecycle model. Records every saved draft and every forged
+ * stale-epoch message sent so `lostDrafts` and `staleEpochAccepts` are measured from observed
+ * state rather than trusted from the model's own counters.
+ */
+function createExternalLedger() {
+  const savedDrafts = new Map()
+  let lostDraftChecks = 0
+  let forgedAccepted = 0
+  let forgedStateChanges = 0
+
+  return {
+    recordDraft(tab, text) {
+      savedDrafts.set(tab, text)
+    },
+    checkDraft(controller, tab) {
+      if (!savedDrafts.has(tab)) return true
+      const actual = controller.getDraft(tab)?.draft
+      if (actual !== savedDrafts.get(tab)) {
+        lostDraftChecks++
+        return false
+      }
+      return true
+    },
+    auditAllDrafts(controller) {
+      let missingNow = 0
+      for (const [tab, expected] of savedDrafts) {
+        if (controller.getDraft(tab)?.draft !== expected) missingNow++
+      }
+      lostDraftChecks += missingNow
+      return missingNow
+    },
+    sendForged(harness, message) {
+      const c = harness.controller
+      const before = c.getState()
+      const beforeChrome = c.shouldHideWebControls()
+      const accepted = harness.send(message)
+      const after = c.getState()
+      const afterChrome = c.shouldHideWebControls()
+      const mutated =
+        after.activeTab !== before.activeTab ||
+        after.epoch !== before.epoch ||
+        after.url !== before.url ||
+        afterChrome !== beforeChrome
+      if (accepted) forgedAccepted++
+      if (mutated) forgedStateChanges++
+      return accepted
+    },
+    get lostDrafts() {
+      return lostDraftChecks
+    },
+    get staleEpochAccepts() {
+      return Math.max(forgedAccepted, forgedStateChanges)
+    },
   }
 }
 
-function runUserJourney(mode, rng) {
+function runUserJourney(api, mode, rng) {
   const wallStart = performance.now()
   const h = api.createLifecycleTestHarness({
     origin: ORIGIN,
@@ -69,6 +114,7 @@ function runUserJourney(mode, rng) {
     capabilities: CAPS,
   })
   const c = h.controller
+  const ledger = createExternalLedger()
   let notifications = 0
   const unsub1 = c.subscribe(() => { notifications++ })
   const unsub2 = c.subscribe(() => {})
@@ -85,8 +131,7 @@ function runUserJourney(mode, rng) {
   h.setMainFrame(true)
   assert.equal(c.shouldHideWebControls(), true)
 
-  const expectedDrafts = new Map()
-  let staleEpochsSeen = []
+  const staleEpochsSeen = []
   let switches = 0
   let backGesturesCancelled = 0
 
@@ -94,6 +139,7 @@ function runUserJourney(mode, rng) {
   for (let round = 0; round < 200; round++) {
     for (let d = 0; d < DESTINATIONS.length; d++) {
       const dest = DESTINATIONS[d]
+      const otherTab = DESTINATIONS[(d + 1) % DESTINATIONS.length].id
       const prevEpoch = c.getState().epoch
       staleEpochsSeen.push(prevEpoch)
       if (staleEpochsSeen.length > 8) staleEpochsSeen.shift()
@@ -113,18 +159,16 @@ function runUserJourney(mode, rng) {
 
       assert.equal(h.connect(), true)
 
-      // Verify existing committed draft before overwriting it.
-      if (expectedDrafts.has(dest.id)) {
-        assert.equal(
-          c.getDraft(dest.id)?.draft,
-          expectedDrafts.get(dest.id),
-          `${mode}: draft lost before overwrite for ${dest.id} at round ${round}`,
-        )
-      }
-      // Edit draft and verify stored immediately in bounded store.
+      // Verify existing committed draft before overwriting it through the external ledger.
+      assert.equal(
+        ledger.checkDraft(c, dest.id),
+        true,
+        `${mode}: draft lost before overwrite for ${dest.id} at round ${round}`,
+      )
+      // Edit draft and record it in the external ledger.
       const draftText = `${mode}-draft-${dest.id}-r${round}`
       assert.equal(c.saveDraft(dest.id, draftText, { scrollY: round * 10 + d }), true)
-      expectedDrafts.set(dest.id, draftText)
+      ledger.recordDraft(dest.id, draftText)
 
       // Rotate viewport & update keyboard inset periodically.
       if (switches % 10 === 0) {
@@ -164,11 +208,15 @@ function runUserJourney(mode, rng) {
         backGesturesCancelled++
       }
 
-      // Inject stale-epoch message; must be dropped.
+      // Inject forged stale-epoch message targeting another tab; ledger verifies no acceptance or mutation.
       if (staleEpochsSeen.length > 0) {
         const oldEpoch = staleEpochsSeen[0]
         if (oldEpoch !== c.getState().epoch) {
-          assert.equal(h.send({ type: "navigate", tab: "settings", epoch: oldEpoch }), false)
+          assert.equal(
+            ledger.sendForged(h, { type: "navigate", tab: otherTab, epoch: oldEpoch }),
+            false,
+            `${mode}: forged stale-epoch message accepted at switch ${switches}`,
+          )
         }
       }
 
@@ -185,7 +233,11 @@ function runUserJourney(mode, rng) {
         assert.equal(c.getState().terminated, false)
         // Chrome takeover remains false until native re-confirms on the new epoch.
         assert.equal(c.shouldHideWebControls(), false)
-        assertDraftsIntact(c, expectedDrafts, `${mode} post-recovery switch ${switches}`)
+        assert.equal(
+          ledger.auditAllDrafts(c),
+          0,
+          `${mode}: draft lost after recovery at switch ${switches}`,
+        )
       }
     }
   }
@@ -217,17 +269,18 @@ function runUserJourney(mode, rng) {
     }
   }
 
-  // Verify zero lost committed drafts across all 5 destinations.
-  assertDraftsIntact(c, expectedDrafts, `${mode} final`)
-  const lostDrafts = 0
-
+  // Compute final lostDrafts and staleEpochAccepts from the external ledger and model metrics.
+  ledger.auditAllDrafts(c)
   const metrics = c.getMetrics()
+  const lostDrafts = ledger.lostDrafts
+  const staleEpochAccepts = Math.max(metrics.staleEpochAccepts, ledger.staleEpochAccepts)
+
   assert.equal(switches, 1000)
   assert.equal(backgroundRoundTrips, 100)
   assert.equal(backGesturesCancelled, Math.floor(1000 / 15))
   assert.equal(lostDrafts, 0)
   assert.equal(metrics.duplicateCommits, 0)
-  assert.equal(metrics.staleEpochAccepts, 0)
+  assert.equal(staleEpochAccepts, 0)
   assert(metrics.rejectedNonMainFrame >= 1)
   assert(notifications > 0)
 
@@ -248,14 +301,14 @@ function runUserJourney(mode, rng) {
     pageContentMs: metrics.pageContentMs,
     nativeTransitionMs: metrics.nativeTransitionMs,
     duplicateCommits: metrics.duplicateCommits,
-    staleEpochAccepts: metrics.staleEpochAccepts,
+    staleEpochAccepts,
     rejectedNonMainFrame: metrics.rejectedNonMainFrame,
     lostDrafts,
     transitionsProcessed: metrics.transitionsProcessed,
   }
 }
 
-function runDeterministicReplays(rng) {
+function runDeterministicReplays(api, rng) {
   const wallStart = performance.now()
   const replayRuns = 1_000
   let totalEvents = 0
@@ -284,8 +337,9 @@ function runDeterministicReplays(rng) {
       }
       events.push({ type: "draft", tab, draft: `replay-${i}-${step}` })
     }
-    // Inject stale epoch message + recovery cycle.
-    events.push({ type: "message", message: { type: "navigate", tab: "settings", epoch: "stale-epoch" } })
+    // Inject forged stale-epoch message targeting another tab + recovery cycle.
+    const forgedTab = expectedTab === "settings" ? "guide" : "settings"
+    events.push({ type: "message", message: { type: "navigate", tab: forgedTab, epoch: "stale-epoch" } })
     events.push({ type: "terminate" })
     events.push({ type: "recover" })
     events.push({ type: "advance", ms: 4 })
@@ -329,7 +383,7 @@ function runDeterministicReplays(rng) {
   }
 }
 
-function runRecoveryInterruptions(rng) {
+function runRecoveryInterruptions(api, rng) {
   const wallStart = performance.now()
   let recoveries = 0
   let interruptions = 0
@@ -346,25 +400,26 @@ function runRecoveryInterruptions(rng) {
       capabilities: CAPS,
     })
     const c = h.controller
-    const expected = new Map()
+    const ledger = createExternalLedger()
     for (const d of DESTINATIONS) {
       const text = `committed-${mode}-${d.id}`
       assert.equal(c.saveDraft(d.id, text), true)
-      expected.set(d.id, text)
+      ledger.recordDraft(d.id, text)
     }
 
     for (let i = 0; i < 100; i++) {
       const targetTab = DESTINATIONS[i % DESTINATIONS.length].id
-      // Check committed draft before overwriting it.
+      const otherTab = DESTINATIONS[(i + 1) % DESTINATIONS.length].id
       assert.equal(
-        c.getDraft(targetTab)?.draft,
-        expected.get(targetTab),
+        ledger.checkDraft(c, targetTab),
+        true,
         `${mode}: draft lost before overwrite at recovery ${i}`,
       )
       const updatedText = `committed-${mode}-${targetTab}-${i}`
       assert.equal(c.saveDraft(targetTab, updatedText), true)
-      expected.set(targetTab, updatedText)
+      ledger.recordDraft(targetTab, updatedText)
 
+      const staleEpoch = c.getState().epoch
       h.send({ type: "chrome", status: "confirmed" })
       h.terminate()
       assert.equal(c.shouldHideWebControls(), false)
@@ -382,18 +437,15 @@ function runRecoveryInterruptions(rng) {
 
       const kind = i % 4
       if (kind === 0) {
-        // Interrupt with tab switch
-        const nextTab = DESTINATIONS[(i + 1) % DESTINATIONS.length].id
-        assert.equal(c.switchTab(nextTab), true, `${mode}: switchTab interruption failed at ${i}`)
+        assert.equal(c.switchTab(otherTab), true, `${mode}: switchTab interruption failed at ${i}`)
         assert.equal(
           c.getState().handshake === "connected" || h.connect(),
           true,
           `${mode}: reconnect after switchTab interruption failed at ${i}`,
         )
-        assert.equal(c.getState().activeTab, nextTab)
+        assert.equal(c.getState().activeTab, otherTab)
         interruptions++
       } else if (kind === 1) {
-        // Interrupt with deep link
         const nextDest = DESTINATIONS[(i + 2) % DESTINATIONS.length]
         const dl = `${ORIGIN}${nextDest.path === "/" ? "" : nextDest.path}/item-${i}`
         assert.equal(c.routeDeepLink(dl), true, `${mode}: routeDeepLink interruption failed at ${i}`)
@@ -401,18 +453,15 @@ function runRecoveryInterruptions(rng) {
         assert.equal(c.getState().activeTab, nextDest.id)
         interruptions++
       } else if (kind === 2) {
-        // Interrupt with backgrounding + second termination
         assert.equal(c.setAppLifecycle("background"), true)
         h.terminate()
         assert.equal(c.shouldHideWebControls(), false)
         assert.equal(c.setAppLifecycle("active"), true)
         interruptions++
       } else {
-        // Clean completion
         assert.equal(c.markReady(rec.transitionId, rec.epoch), true)
         h.clock.advance(2)
         assert.equal(c.commitTransition(rec.transitionId, rec.epoch), true)
-        // Duplicate commit must fail
         assert.equal(c.commitTransition(rec.transitionId, rec.epoch), false)
         assert.equal(h.connect(), true)
       }
@@ -427,18 +476,26 @@ function runRecoveryInterruptions(rng) {
       }
       assert.equal(c.getState().terminated, false)
       assert.equal(c.getState().pending, null)
+
+      // Send a forged message using the pre-crash epoch; ledger ensures no acceptance or hijack.
+      const hijackTab = c.getState().activeTab === "home" ? "guide" : "home"
+      assert.equal(
+        ledger.sendForged(h, { type: "navigate", tab: hijackTab, epoch: staleEpoch }),
+        false,
+        `${mode}: pre-crash stale epoch accepted at recovery ${i}`,
+      )
+
       // Verify all committed drafts survive every single recovery cycle.
-      assertDraftsIntact(c, expected, `${mode} recovery ${i}`)
+      assert.equal(ledger.auditAllDrafts(c), 0, `${mode}: draft lost after recovery ${i}`)
 
       recoveries++
     }
 
-    for (const [tab, text] of expected) {
-      if (c.getDraft(tab)?.draft !== text) lostDrafts++
-    }
+    ledger.auditAllDrafts(c)
     const m = c.getMetrics()
+    lostDrafts += ledger.lostDrafts
     duplicateCommits += m.duplicateCommits
-    staleEpochAccepts += m.staleEpochAccepts
+    staleEpochAccepts += Math.max(m.staleEpochAccepts, ledger.staleEpochAccepts)
     c.dispose()
     assert.equal(c.getActiveObserverCount(), 0)
     assert.equal(c.getActiveViewCount(), 0)
@@ -459,7 +516,7 @@ function runRecoveryInterruptions(rng) {
   }
 }
 
-function runMemoryBatchForMode(mode, batchIndex) {
+function runMemoryBatchForMode(api, mode, batchIndex) {
   const rng = mulberry32(seed + (mode === "shared" ? 1000 : 2000) + batchIndex)
   const h = api.createLifecycleTestHarness({
     origin: ORIGIN,
@@ -495,14 +552,14 @@ function runMemoryBatchForMode(mode, batchIndex) {
   return { activeObserversMid, activeViewsMid, activeObserversAfter: 0, activeViewsAfter: 0 }
 }
 
-function measureStrategyMemory(mode, warmupBatches) {
-  for (let w = 0; w < warmupBatches; w++) runMemoryBatchForMode(mode, -1 - w)
+function measureStrategyMemory(api, mode, warmupBatches) {
+  for (let w = 0; w < warmupBatches; w++) runMemoryBatchForMode(api, mode, -1 - w)
   if (typeof globalThis.gc === "function") globalThis.gc()
   const batches = []
   let peakRssBytes = 0
   let peakHeapBytes = 0
   for (let b = 0; b < batchCount; b++) {
-    const counts = runMemoryBatchForMode(mode, b)
+    const counts = runMemoryBatchForMode(api, mode, b)
     if (typeof globalThis.gc === "function") globalThis.gc()
     const mem = process.memoryUsage()
     if (mem.rss > peakRssBytes) peakRssBytes = mem.rss
@@ -537,16 +594,219 @@ function measureStrategyMemory(mode, warmupBatches) {
   }
 }
 
-const rng = mulberry32(seed)
-const sharedJourney = runUserJourney("shared", rng)
-const perTabJourney = runUserJourney("per-tab", rng)
-const replays = runDeterministicReplays(rng)
-const recoveries = runRecoveryInterruptions(rng)
+function linearSlopeMBPerMin(points, key) {
+  if (points.length < 2) return 0
+  const n = points.length
+  let sumX = 0
+  let sumY = 0
+  let sumXX = 0
+  let sumXY = 0
+  for (const p of points) {
+    const x = p.elapsedMs / 60_000
+    const y = p[key] / (1024 * 1024)
+    sumX += x
+    sumY += y
+    sumXX += x * x
+    sumXY += x * y
+  }
+  const denom = n * sumXX - sumX * sumX
+  if (denom <= 0) return 0
+  return (n * sumXY - sumX * sumY) / denom
+}
 
-// Warmup + 5-batch steady-state memory accounting measured separately for both strategies.
-const warmupBatches = 3
-const sharedMemory = measureStrategyMemory("shared", warmupBatches)
-const perTabMemory = measureStrategyMemory("per-tab", warmupBatches)
+function runSuite(api, runSeed) {
+  const rng = mulberry32(runSeed)
+  const sharedJourney = runUserJourney(api, "shared", rng)
+  const perTabJourney = runUserJourney(api, "per-tab", rng)
+  const replays = runDeterministicReplays(api, rng)
+  const recoveries = runRecoveryInterruptions(api, rng)
+
+  const warmupBatches = 3
+  const sharedMemory = measureStrategyMemory(api, "shared", warmupBatches)
+  const perTabMemory = measureStrategyMemory(api, "per-tab", warmupBatches)
+  return {
+    sharedJourney,
+    perTabJourney,
+    replays,
+    recoveries,
+    warmupBatches,
+    sharedMemory,
+    perTabMemory,
+  }
+}
+
+async function runSelfTest() {
+  const source = readFileSync(modulePath, "utf8")
+  const cases = [
+    {
+      name: "epoch-guards-removed",
+      mutate: (src) => {
+        const next = src
+          .replace("message.epoch !== current", "false")
+          .replace("incoming !== epoch) {", "false) {")
+        assert.equal(
+          next.split("false").length,
+          src.split("false").length + 2,
+          "self-test setup failed: epoch guards not found in module",
+        )
+        return next
+      },
+    },
+    {
+      name: "draft-writes-dropped",
+      mutate: (src) => {
+        const target = "drafts.setDetailed(tab, { ...meta, draft })"
+        assert(src.includes(target), "self-test setup failed: draft save call not found in module")
+        return src.replace(
+          target,
+          "{ ok: true, reason: null, bytes, maxEntryBytes: 65536, evictedKey: null, preservedPrevious: false }",
+        )
+      },
+    },
+  ]
+
+  const results = []
+  for (const item of cases) {
+    const mutatedSource = item.mutate(source)
+    const mutatedApi = await import(`data:text/javascript;base64,${Buffer.from(mutatedSource).toString("base64")}`)
+    let failedAsExpected = false
+    let errorMessage = ""
+    try {
+      const rng = mulberry32(seed)
+      runUserJourney(mutatedApi, "shared", rng)
+      runUserJourney(mutatedApi, "per-tab", rng)
+      runRecoveryInterruptions(mutatedApi, rng)
+    } catch (err) {
+      failedAsExpected = true
+      errorMessage = err instanceof Error ? err.message : String(err)
+    }
+    if (!failedAsExpected) {
+      console.error(`SELF-TEST FAILED: mutation "${item.name}" was not caught by stress.mjs`)
+      process.exit(1)
+    }
+    results.push({ mutation: item.name, caught: true, error: errorMessage })
+  }
+
+  if (values.json) {
+    console.log(JSON.stringify({ selfTestPassed: true, modulePath, results }, null, 2))
+  } else {
+    console.log(`Stress self-test PASSED | ${results.length}/${results.length} mutations caught`)
+    for (const r of results) {
+      console.log(`  [caught] ${r.mutation}: ${r.error}`)
+    }
+  }
+}
+
+function runSoak(api, minutes) {
+  if (!Number.isFinite(minutes) || minutes <= 0) {
+    throw new RangeError(`--minutes must be a positive number, got: ${values.minutes}`)
+  }
+  const targetMs = minutes * 60_000
+  const started = performance.now()
+  const samples = []
+  const rng = mulberry32(seed)
+  let rounds = 0
+  let totalSwitches = 0
+  let totalRecoveries = 0
+  let totalLostDrafts = 0
+  let totalStaleEpochAccepts = 0
+  let totalDuplicateCommits = 0
+
+  if (typeof globalThis.gc === "function") globalThis.gc()
+  const initialMem = process.memoryUsage()
+  samples.push({ elapsedMs: 0, rssBytes: initialMem.rss, heapUsedBytes: initialMem.heapUsed })
+
+  while (performance.now() - started < targetMs) {
+    const shared = runUserJourney(api, "shared", rng)
+    const perTab = runUserJourney(api, "per-tab", rng)
+    const rec = runRecoveryInterruptions(api, rng)
+    rounds++
+    totalSwitches += shared.switches + perTab.switches
+    totalRecoveries += rec.recoveries
+    totalLostDrafts += shared.lostDrafts + perTab.lostDrafts + rec.lostDrafts
+    totalStaleEpochAccepts += shared.staleEpochAccepts + perTab.staleEpochAccepts + rec.staleEpochAccepts
+    totalDuplicateCommits += shared.duplicateCommits + perTab.duplicateCommits + rec.duplicateCommits
+
+    if (typeof globalThis.gc === "function") globalThis.gc()
+    const mem = process.memoryUsage()
+    samples.push({ elapsedMs: performance.now() - started, rssBytes: mem.rss, heapUsedBytes: mem.heapUsed })
+  }
+
+  const durationMs = performance.now() - started
+  const secondHalf = samples.length >= 4 ? samples.slice(Math.floor(samples.length / 2)) : samples
+  const rssSlopeMBPerMin = linearSlopeMBPerMin(secondHalf, "rssBytes")
+  const heapSlopeMBPerMin = linearSlopeMBPerMin(secondHalf, "heapUsedBytes")
+
+  assert.equal(totalLostDrafts, 0)
+  assert.equal(totalStaleEpochAccepts, 0)
+  assert.equal(totalDuplicateCommits, 0)
+
+  const report = {
+    mode: "soak",
+    node: process.version,
+    platform: `${process.platform}-${process.arch}`,
+    seed,
+    requestedMinutes: minutes,
+    actualDurationSeconds: Number((durationMs / 1000).toFixed(2)),
+    actualDurationMinutes: Number((durationMs / 60_000).toFixed(3)),
+    rounds,
+    totalSwitches,
+    totalRecoveries,
+    lostDrafts: totalLostDrafts,
+    staleEpochAccepts: totalStaleEpochAccepts,
+    duplicateCommits: totalDuplicateCommits,
+    samples: samples.length,
+    rssSlopeMBPerMin: Number(rssSlopeMBPerMin.toFixed(4)),
+    heapSlopeMBPerMin: Number(heapSlopeMBPerMin.toFixed(4)),
+    gcExposed: typeof globalThis.gc === "function",
+  }
+
+  if (values.json) {
+    console.log(JSON.stringify(report, null, 2))
+  } else {
+    console.log(
+      `Stress soak PASSED | Node ${process.version} (${report.platform}) | seed=${seed} | ` +
+      `duration=${report.actualDurationSeconds}s (${report.actualDurationMinutes} min)`
+    )
+    console.log(
+      `[soak] rounds=${rounds}, switches=${totalSwitches}, recoveries=${totalRecoveries} | ` +
+      `dupCommits=${totalDuplicateCommits}, staleAccepts=${totalStaleEpochAccepts}, lostDrafts=${totalLostDrafts}`
+    )
+    console.log(
+      `[memory:soak] samples=${samples.length} (gcExposed=${report.gcExposed}) | ` +
+      `second-half slope: RSS=${report.rssSlopeMBPerMin} MB/min, heapUsed=${report.heapSlopeMBPerMin} MB/min`
+    )
+  }
+}
+
+if (values["self-test"]) {
+  await runSelfTest()
+  process.exit(0)
+}
+
+const api = await import(pathToFileURL(modulePath).href)
+const requiredExports = ["createLifecycleTestHarness", "replayShellEvents"]
+for (const name of requiredExports) {
+  if (typeof api[name] !== "function") {
+    throw new Error(`Missing required export "${name}" in ${modulePath}. Pass --module <path> or run npm run build.`)
+  }
+}
+
+if (soakMinutes !== null) {
+  runSoak(api, soakMinutes)
+  process.exit(0)
+}
+
+const {
+  sharedJourney,
+  perTabJourney,
+  replays,
+  recoveries,
+  warmupBatches,
+  sharedMemory,
+  perTabMemory,
+} = runSuite(api, seed)
+
 const batches = perTabMemory.batches
 const rssGrowthPct = perTabMemory.rssGrowthPct
 const heapGrowthPct = perTabMemory.heapGrowthPct
@@ -580,21 +840,21 @@ if (values.json) {
   console.log(
     `[shared]   ${sharedJourney.switches} switches, ${sharedJourney.backgroundRoundTrips} bg round-trips in ${sharedJourney.wallMs.toFixed(1)} ms wall | ` +
     `virtual page=${sharedJourney.pageContentMs} ms, native=${sharedJourney.nativeTransitionMs} ms | ` +
-    `dupCommits=0, staleAccepts=0, lostDrafts=0`
+    `dupCommits=${sharedJourney.duplicateCommits}, staleAccepts=${sharedJourney.staleEpochAccepts}, lostDrafts=${sharedJourney.lostDrafts}`
   )
   console.log(
     `[per-tab]  ${perTabJourney.switches} switches, ${perTabJourney.backgroundRoundTrips} bg round-trips, ${perTabJourney.warmSwitchesPreserved} warm-preserved in ${perTabJourney.wallMs.toFixed(1)} ms wall | ` +
     `virtual page=${perTabJourney.pageContentMs} ms, native=${perTabJourney.nativeTransitionMs} ms | ` +
-    `dupCommits=0, staleAccepts=0, lostDrafts=0`
+    `dupCommits=${perTabJourney.duplicateCommits}, staleAccepts=${perTabJourney.staleEpochAccepts}, lostDrafts=${perTabJourney.lostDrafts}`
   )
   console.log(
     `[replays]  ${replays.replayRuns} deterministic replays (${replays.totalEvents} events) in ${replays.wallMs.toFixed(1)} ms wall | ` +
     `virtual page=${replays.pageContentMs} ms, native=${replays.nativeTransitionMs} ms | ` +
-    `dupCommits=0, staleAccepts=0`
+    `dupCommits=${replays.duplicateCommits}, staleAccepts=${replays.staleEpochAccepts}`
   )
   console.log(
     `[recovery] ${recoveries.recoveries} recoveries (${recoveries.interruptions} interrupted) in ${recoveries.wallMs.toFixed(1)} ms wall | ` +
-    `dupCommits=0, staleAccepts=0, lostDrafts=0`
+    `dupCommits=${recoveries.duplicateCommits}, staleAccepts=${recoveries.staleEpochAccepts}, lostDrafts=${recoveries.lostDrafts}`
   )
   for (const [label, memData] of [["shared", sharedMemory], ["per-tab", perTabMemory]]) {
     console.log(`[memory:${label}] ${warmupBatches} warmup + ${batchCount} post-warmup batches (gcExposed=${summary.gcExposed}):`)

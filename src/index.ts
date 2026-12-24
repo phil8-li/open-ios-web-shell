@@ -1421,6 +1421,7 @@ export function createShellLifecycleController(config: ShellConfig) {
   const slotKey = (tab: string) => mode === "shared" ? "" : tab
   let activeTab = destinations[0].id
   last.set(activeTab, start.get(activeTab)!)
+  const failedUrls = new Map<string, string>()
   let lifecycle: ShellLifecycle = "active"
   let disposed = false
   let viewport: ShellViewport = { width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0, keyboard: 0 }
@@ -1475,6 +1476,8 @@ export function createShellLifecycleController(config: ShellConfig) {
   }
   const activeSlot = (): Slot => slots.get(slotKey(activeTab))!
   const recoveryUrlFor = (tab: string): string | null => {
+    const failed = failedUrls.get(tab)
+    if (failed) return resolveRetryUrl(failed, last.get(tab), start.get(tab)!, origin, policy)
     const slot = slots.get(slotKey(tab))!
     const current = mode === "per-tab" || tab === activeTab ? slot.url : null
     return resolveRetryUrl(current, last.get(tab), start.get(tab)!, origin, policy)
@@ -1597,7 +1600,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     return null
   }
   function begin(tab: string, target: string | undefined, kind: ShellTransition["kind"]): ShellTransition | null {
-    if (disposed || lifecycle !== "active") return null
+    if (disposed || (kind === "recovery" && lifecycle === "background")) return null
     if (!acceptsTab(tab)) { metrics.rejectedUnknownTab++; return null }
     const next = target ?? last.get(tab) ?? start.get(tab)!
     if (!trusted(next)) { metrics.rejectedOrigin++; return null }
@@ -1659,7 +1662,9 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (!sameDocument) {
       invalidateSlot(slot)
       slot.epoch = item.epoch
-      if (item.kind !== "recovery") { slot.focus = null; slot.selection = null; slot.mayHoldDraft = false }
+      slot.focus = null
+      slot.selection = null
+      slot.mayHoldDraft = false
       slot.sheet = null
       beginSlotSession(slot)
     }
@@ -1673,6 +1678,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     slot.hasDocument = true
     slot.url = item.url
     last.set(item.tab, slot.url)
+    failedUrls.delete(item.tab)
     slot.terminated = false
     slot.lastLossReason = null
     slot.lostUnsavedDraftTab = null
@@ -1725,6 +1731,9 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (disposed) return
     const slot = activeSlot()
     const hadUnsaved = (slot.mayHoldDraft || slot.focus !== null) && !drafts.peek(activeTab)
+    if (slot.pending && slot.pending.kind !== "recovery") {
+      failedUrls.set(slot.pending.tab, slot.pending.url)
+    }
     discardSlotPending(slot)
     invalidateSlot(slot)
     slot.terminated = true
@@ -1736,15 +1745,19 @@ export function createShellLifecycleController(config: ShellConfig) {
   }
   function beginRecovery() {
     const slot = activeSlot()
-    if (!slot.terminated) return null
+    if (!slot.terminated || lifecycle === "background") return null
     const target = recoveryUrlFor(activeTab)
     return target ? begin(activeTab, target, "recovery") : null
   }
   function setAppLifecycle(state: ShellLifecycle) {
     if (disposed || (state !== "active" && state !== "inactive" && state !== "background")) return false
     lifecycle = state
-    if (state !== "active") {
-      for (const slot of slots.values()) discardSlotPending(slot)
+    if (state === "background") {
+      for (const slot of slots.values()) {
+        if (slot.pending?.kind === "recovery" || slot.pending?.kind === "back") {
+          discardSlotPending(slot)
+        }
+      }
     }
     notify()
     return true
@@ -1822,7 +1835,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     if (slot.sheet && message.type === "sheet") return false
     const event = slot.reader(message)
     if (!event || current !== slot.epoch || disposed || slot.terminated || !slot.version) return false
-    if (slot.reader.getEpoch() !== current) metrics.staleEpochAccepts++
+    if (message.epoch !== slot.epoch) metrics.staleEpochAccepts++
     switch (event.type) {
       case "navigate": return switchTab(event.tab)
       case "chrome":
@@ -1948,6 +1961,7 @@ export function createShellLifecycleController(config: ShellConfig) {
     stacks.clear()
     drafts.clear()
     draftCapacityIssues.clear()
+    failedUrls.clear()
   }
   return {
     getState,

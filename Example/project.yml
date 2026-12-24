@@ -26,3 +26,25 @@ targets:
           - CFBundleURLName: org.example.webshell.demo
             CFBundleURLSchemes:
               - webshell-demo
+
+  DemoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DemoUITests]
+    dependencies:
+      - target: Demo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.webshell.demo.uitests
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: Demo
+
+schemes:
+  Demo:
+    build:
+      targets:
+        Demo: all
+        DemoUITests: [test]
+    test:
+      targets:
+        - DemoUITests

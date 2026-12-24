@@ -204,17 +204,33 @@
         ]),
       ]));
     } else if (tab === "notes") {
-      wrap.appendChild(el("section", { className: "card", id: "latest" }, [
+      const notesSection = el("section", { className: "card", id: "latest" }, [
         el("h1", { textContent: "Draft editor" }),
-        el("p", { className: "muted", textContent: "Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs; lost on real process restart)." }),
-        el("label", { for: "notes-draft", textContent: "Draft (notes — in page memory)" }),
-        el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", placeholder: "Capture field notes…", textContent: drafts.has("notes") ? getDraft("notes") : "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
-        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 65,536 UTF-8 bytes (page memory only)." }),
+        el("p", { className: "muted", textContent: "Edit a separate note per tab. When served with Example/serve.mjs inside the native app, Notes saves drafts through /lib/client.js so they survive a killed page and an app restart." }),
+        el("div", { className: "card", "data-draft-restore": "", hidden: true, role: "region", "aria-label": "Saved draft" }, [
+          el("p", { "data-draft-restore-text": "" }),
+          el("div", { className: "row" }, [
+            el("button", { type: "button", className: "primary", "data-draft-apply": "", textContent: "Use saved draft" }),
+            el("button", { type: "button", "data-draft-dismiss": "", textContent: "Keep current text" }),
+          ]),
+        ]),
+        el("div", { className: "card", "data-draft-conflict": "", hidden: true, role: "alert" }, [
+          el("p", { "data-draft-conflict-text": "" }),
+          el("div", { className: "row" }, [
+            el("button", { type: "button", className: "primary", "data-conflict-keep-saved": "", textContent: "Use saved draft" }),
+            el("button", { type: "button", "data-conflict-overwrite": "", textContent: "Replace saved draft" }),
+          ]),
+        ]),
+        el("label", { for: "notes-draft", textContent: "Draft (notes)" }),
+        el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", placeholder: "Capture offline field notes…", textContent: drafts.has("notes") ? getDraft("notes") : "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", "aria-live": "polite", textContent: "Max 65,536 UTF-8 bytes (page memory only unless served via Example/serve.mjs)." }),
         el("div", { className: "row" }, [
           el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "note-info", textContent: "Note info sheet" }),
-          el("button", { type: "button", "data-action": "clear-drafts", textContent: "Clear in-memory drafts" }),
+          el("button", { type: "button", "data-share-note": "", hidden: true, textContent: "Share note" }),
+          el("button", { type: "button", "data-action": "clear-drafts", "data-clear-saved-draft": "", textContent: "Clear draft" }),
         ]),
-      ]));
+      ]);
+      wrap.appendChild(notesSection);
       wrap.appendChild(el("section", { className: "card", id: "templates" }, [
         el("h2", { textContent: "Deep-link anchor: Templates" }),
         el("ul", { className: "links" }, [
@@ -223,6 +239,13 @@
           linkItem("./#draft-section", "Back to Home draft"),
         ]),
       ]));
+      import("./notes-client.js")
+        .then((mod) => {
+          if (mod && typeof mod.attachNotesClient === "function") {
+            mod.attachNotesClient(notesSection, { tab: "notes", coversPage: false });
+          }
+        })
+        .catch(() => {});
     } else if (tab === "tasks") {
       const items = [
         "Type a draft on Home, switch across all 5 tabs, and return.",
@@ -719,6 +742,7 @@
     document.addEventListener("input", (event) => {
       const target = event.target;
       if (!(target instanceof HTMLTextAreaElement) || !target.hasAttribute("data-draft")) return;
+      if (target.dataset.clientManaged === "true") return;
       const tab = target.dataset.draftTab || state.activeTab;
       const result = saveDraftDetailed(tab, target.value);
       const panel = target.closest(".shared-panel") || document;
@@ -799,6 +823,7 @@
       } else if (action === "clear-drafts") {
         drafts.clear();
         for (const editor of document.querySelectorAll("textarea[data-draft]")) {
+          if (editor.dataset.clientManaged === "true") continue;
           editor.value = "";
         }
         pushLog("CLEARED in-memory drafts");

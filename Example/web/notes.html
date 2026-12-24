@@ -21,15 +21,33 @@
 
     <section class="card" id="latest">
       <h1>Draft editor</h1>
-      <p class="muted">Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs; lost on a real WebContent restart unless persisted by the host).</p>
-      <label for="notes-draft">Draft (notes — in page memory)</label>
+      <p class="muted" data-draft-intro>Edit a separate note per tab. When served with <code>node Example/serve.mjs</code> inside the native app, this editor saves drafts through <code>/lib/client.js</code> so they survive a killed page and an app restart.</p>
+
+      <div class="card" data-draft-restore hidden role="region" aria-label="Saved draft">
+        <p data-draft-restore-text></p>
+        <div class="row">
+          <button type="button" class="primary" data-draft-apply>Use saved draft</button>
+          <button type="button" data-draft-dismiss>Keep current text</button>
+        </div>
+      </div>
+
+      <div class="card" data-draft-conflict hidden role="alert">
+        <p data-draft-conflict-text></p>
+        <div class="row">
+          <button type="button" class="primary" data-conflict-keep-saved>Use saved draft</button>
+          <button type="button" data-conflict-overwrite>Replace saved draft</button>
+        </div>
+      </div>
+
+      <label for="notes-draft" data-draft-label>Draft (notes)</label>
       <textarea id="notes-draft" data-draft data-draft-tab="notes" rows="7" placeholder="Capture offline field notes…">Sample log:
 - North creek gauge: 1.4 m
 - Canopy visibility: high</textarea>
-      <p class="muted" data-draft-status role="status">Max 65,536 UTF-8 bytes (page memory only).</p>
+      <p class="muted" data-draft-status role="status" aria-live="polite">Max 65,536 UTF-8 bytes (page memory only unless served via Example/serve.mjs).</p>
       <div class="row">
         <button type="button" data-action="open-sheet" data-sheet-id="note-info">Note info sheet</button>
-        <button type="button" data-action="clear-drafts">Clear in-memory drafts</button>
+        <button type="button" data-share-note hidden>Share note</button>
+        <button type="button" data-action="clear-drafts" data-clear-saved-draft>Clear draft</button>
       </div>
     </section>
 
@@ -51,5 +69,9 @@
     <a href="./settings.html" data-dest="settings">Settings</a>
   </nav>
   <script src="./shell-demo.js" defer></script>
+  <script type="module">
+    import { attachNotesClient } from "./notes-client.js";
+    attachNotesClient(document.getElementById("latest"), { tab: "notes", coversPage: true });
+  </script>
 </body>
 </html>
