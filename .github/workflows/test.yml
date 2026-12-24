@@ -123,7 +123,8 @@ jobs:
             process.exit(1)
           ')"
           echo "Selected iPhone Simulator UDID: $SIM_UDID"
-          xcrun simctl boot "$SIM_UDID" || true
+          # A simulator that still starts needs half a minute for one look at the screen.
+          xcrun simctl bootstatus "$SIM_UDID" -b
           node Example/serve.mjs --port 8080 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
