@@ -1005,6 +1005,32 @@
     }
 
     @MainActor
+    func testTheHostCanRemoveAStoredDraftWhoseTabIsGone() {
+      live { base in
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+          "webshell-gone-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let storage = FileDraftStorage(directory: folder)
+        for (tab, key) in [("old-tab", ""), ("old-tab", "chat-1"), ("home", "")] {
+          try await storage.save(
+            DraftRecord(
+              destinationID: tab, key: key, text: tab + key, revision: 1,
+              savedAt: Date(timeIntervalSince1970: 1)))
+        }
+        let stage = try TestStage(base: base) { $0.drafts = ShellDraftOptions(storage: storage) }
+        try await stage.until("the stored drafts") { stage.runtime.storedDrafts.count == 3 }
+        XCTAssertEqual(stage.runtime.draft(for: "old-tab", key: "chat-1")?.text, "old-tabchat-1")
+        stage.runtime.clearDraft(for: "old-tab", key: "")
+        stage.runtime.clearDraft(for: "old-tab", key: "chat-1")
+        XCTAssertEqual(stage.runtime.storedDrafts.map(\.text), ["home"])
+        await stage.runtime.finishDraftWrites(seconds: 20)
+        let left = try await FileDraftStorage(directory: folder).load().records
+        XCTAssertEqual(left.map(\.text), ["home"], "The files are gone too")
+        stage.runtime.teardown()
+      }
+    }
+
+    @MainActor
     func testTeardownLeavesNoWebViewAlive() {
       live { base in
         weak var web: WKWebView?
