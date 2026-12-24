@@ -30,7 +30,7 @@
     "test:performance": "node bench.mjs",
     "test:stress": "npm run build && node --expose-gc stress.mjs",
     "test:soak": "npm run build && node --expose-gc stress.mjs --minutes 10",
-    "test:compatibility": "npm run build && node compatibility.mjs",
+    "test:compatibility": "npm run build && node compatibility.mjs --strict",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "bench": "node bench.mjs",

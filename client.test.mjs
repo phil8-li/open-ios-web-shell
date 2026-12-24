@@ -1296,6 +1296,8 @@ test("source check: dist/client.js has no unload, eval, innerHTML, console, exte
   assert.deepEqual(imports, ["./index.js"])
   const gz = gzipSync(Buffer.from(dist, "utf8")).length
   assert.ok(gz <= 6435, `dist/client.js gzip ${gz} B exceeded +3% size guard (6435 B)`)
+  const root = gzipSync(readFileSync(join(HERE, "dist/index.js"))).length
+  assert.ok(root <= 17892, `dist/index.js gzip ${root} B exceeded the size of 0.1.0 by more than 3% (17892 B)`)
 })
 
 // 8. Regression tests for review findings
