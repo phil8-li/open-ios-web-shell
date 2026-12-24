@@ -119,7 +119,9 @@
     /// The page at this path runs, and it connected and loaded its draft if it has a bridge.
     func ready(_ path: String) async throws {
       try await until("page \(path)") {
-        await self.peek("location.pathname + (window.p && p.ready)") == "\(path)true"
+        // WebKit never answers a call to a page that is just leaving, so ask only the new page.
+        guard self.web.url?.path == path, !self.web.isLoading else { return false }
+        return await self.peek("location.pathname + (window.p && p.ready)") == "\(path)true"
       }
     }
 

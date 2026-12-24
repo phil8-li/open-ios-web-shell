@@ -30,6 +30,7 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 - **The order of WebKit's callbacks is not documented.** `LiveShellTests` holds what was seen. Add a test there before you change `WebViewHost`.
 - **The address of a page without a process** is `nil`. Retry then reloads the history item, not an address.
+- **WebKit never answers `callAsyncJavaScript` in a page that is just leaving,** and sometimes also not the next call. The shell does not use it. The tests ask only a page that has loaded, see `TestStage.ready`.
 - **`interactionState`** has no stable format. Keep it in memory, and fall back to the address when WebKit does not take it.
 - **WebKit ends a released process late,** up to over 40 seconds here. A memory test that looks too early sees no change.
 - **A text from WebKit is UTF-16.** Make it UTF-8 once, before you compare or measure it. Compare drafts by their bytes: `==` treats two spellings of one letter as equal.
