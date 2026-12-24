@@ -7,7 +7,7 @@ What is open, in this order. What exists is in the [changelog](../CHANGELOG.md).
 1. **Results from an iPhone** for the [list in the test guide](TESTING.md#physical-iphone-verification-protocol-hardware-only). Everything about touch, the keyboard, VoiceOver and memory pressure waits for this.
 2. **A green simulator job**, then make it required. 8 of 10 tests pass. Swipe back is open: after a failure the test also swipes in web views without the shell, to show whether the test or the shell is wrong. The accessibility audit has to run again after its corrections.
 3. **Scroll positions after a killed page.** WebKit reports them 200 to 400 ms late. The page would have to report them itself, and that must not disturb the restore of WebKit.
-4. **A smaller page client.** 6,247 bytes with gzip against a target of 5,120, without removing behavior.
+4. **A smaller page client.** 6,375 bytes with gzip against a target of 5,120, without removing behavior.
 5. **Times on a quiet machine** for the [targets that are open](PERFORMANCE.md#times).
 
 ## When someone needs it

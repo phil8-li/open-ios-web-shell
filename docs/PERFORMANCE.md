@@ -77,9 +77,9 @@ Median / p95. "No target" means that no limit was set before the work began.
 
 | File | 0.1.0 | 0.2.0 |
 | --- | ---: | ---: |
-| `dist/index.js`, gzip | 17,371 bytes | 17,466 bytes |
-| `dist/client.js`, gzip, without `index.js` | | 6,247 bytes |
-| `dist/client.js`, minified with esbuild, gzip | | 4,864 bytes |
+| `dist/index.js`, gzip | 17,371 bytes | 17,430 bytes |
+| `dist/client.js`, gzip, without `index.js` | | 6,375 bytes |
+| `dist/client.js`, minified with esbuild, gzip | | 4,940 bytes |
 
 The target for `client.js` was 5,120 bytes as shipped, and it is **not met**. The file is not minified, so that you can read it. The client imports `index.js`, so a page without a bundler loads both. `client.test.mjs` fails when one of the files grows by more than 3%.
 

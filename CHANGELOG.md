@@ -33,7 +33,7 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 - A shared tab without a bridge returns to its last page, not to its first one.
 - A page that connects while the app is not active is told so.
 - The TypeScript model does what the Swift state machine does: loads can start while the app is inactive, the background ends only an unfinished recovery and Back, a new page clears focus and selection, and a process that ends during a load recovers to that address.
-- `dist/index.js` is 0.5% larger with gzip.
+- `dist/index.js` is 0.3% larger with gzip.
 
 ### Fixed
 
