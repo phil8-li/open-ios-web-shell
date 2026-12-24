@@ -40,7 +40,7 @@ const call = (fn, ...a) => { if (fn)
 const utf8Len = (s) => (enc ??= new TextEncoder()).encode(s).byteLength;
 const parseDraft = (v) => isObj(v) && isStr(v.text) && isInt(v.revision) && isStr(v.savedAt)
     ? { text: v.text, revision: v.revision, savedAt: v.savedAt, stored: v.stored === "disk" ? "disk" : "memory" } : null;
-/** Counts like the app. -1: too large, -2: too deep or no JSON. */
+/** Counts like the app. -1: too large, -2: invalid. */
 function measure(v, max) {
     let n = 0, left = max;
     const add = (v, d) => {
@@ -257,7 +257,7 @@ export function createShellClient(options) {
             }
             return prev[0];
         }
-        // Only an editor with nothing to save may go.
+        // Only a saved editor may go.
         for (const [k, e] of eds)
             if (eds.size >= 1000 && (!req || e[5]()))
                 eds.delete(k);
@@ -383,20 +383,19 @@ export function createShellClient(options) {
                     if (valid && k === "refused") {
                         if (ver !== sVer)
                             continue;
-                        const { limit: lm, size, max } = d, x = {};
-                        if (lm === "entry-bytes" || lm === "total-bytes" || lm === "entries")
-                            x.limit = lm;
-                        if (isInt(size))
-                            x.size = size;
-                        if (isInt(max))
-                            x.max = max;
-                        return set("refused", x);
+                        const { limit, size, max } = d;
+                        return set("refused", {
+                            ...((limit === "entry-bytes" || limit === "total-bytes" || limit === "entries") && { limit }),
+                            ...(isInt(size) && { size }), ...(isInt(max) && { max }),
+                        });
                     }
                 }
                 if (/no-shell|left-page|closed|stale/.test(c))
                     return un(c);
                 if (ver !== sVer)
                     continue;
+                if (text && c === "too-large")
+                    return set("refused", { limit: "entry-bytes", size: utf8Len(text), max: info.limits.draftBytes });
                 set("failed", { error: c });
                 if (!rt) {
                     rt = true;

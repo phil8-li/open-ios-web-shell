@@ -161,7 +161,7 @@ const parseDraft = (v: unknown): StoredDraft | null =>
   isObj(v) && isStr(v.text) && isInt(v.revision) && isStr(v.savedAt)
     ? { text: v.text, revision: v.revision, savedAt: v.savedAt, stored: v.stored === "disk" ? "disk" : "memory" } : null
 
-/** Counts like the app. -1: too large, -2: too deep or no JSON. */
+/** Counts like the app. -1: too large, -2: invalid. */
 function measure(v: unknown, max: number): number {
   let n = 0, left = max
   const add = (v: unknown, d: number) => {
@@ -319,7 +319,7 @@ export function createShellClient<T extends string = string>(options?: ShellClie
       }
       return prev[0]
     }
-    // Only an editor with nothing to save may go.
+    // Only a saved editor may go.
     for (const [k, e] of eds) if (eds.size >= 1000 && (!req || e[5]())) eds.delete(k)
     if (eds.size >= 1000) throw new RangeError("1000 unsaved drafts; save or clear one.")
 
@@ -403,15 +403,16 @@ export function createShellClient<T extends string = string>(options?: ShellClie
           }
           if (valid && k === "refused") {
             if (ver !== sVer) continue
-            const { limit: lm, size, max } = d!, x: { limit?: DraftDetail["limit"]; size?: number; max?: number } = {}
-            if (lm === "entry-bytes" || lm === "total-bytes" || lm === "entries") x.limit = lm
-            if (isInt(size)) x.size = size
-            if (isInt(max)) x.max = max
-            return set("refused", x)
+            const { limit, size, max } = d!
+            return set("refused", {
+              ...((limit === "entry-bytes" || limit === "total-bytes" || limit === "entries") && { limit }),
+              ...(isInt(size) && { size }), ...(isInt(max) && { max }),
+            })
           }
         }
         if (/no-shell|left-page|closed|stale/.test(c)) return un(c)
         if (ver !== sVer) continue
+        if (text && c === "too-large") return set("refused", { limit: "entry-bytes", size: utf8Len(text), max: info!.limits.draftBytes })
         set("failed", { error: c })
         if (!rt) { rt = true; ts[2] = setTimeout(save, 2000) }
         return

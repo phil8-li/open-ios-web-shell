@@ -996,6 +996,29 @@ test("drafts: own save with lost answer recovers; real conflict waits for overwr
   client.dispose()
 })
 
+test("drafts: a text over the message limit is refused like one over the draft limit, and not sent again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const app = new FakeApp({ messageBytes: 600, draftBytes: 300, storedMode: "disk" })
+  const client = createShellClient({ bridge: () => app.bridge(), target: new MockTarget() })
+  await client.ready
+  const log = []
+  const ed = client.draft("long", { onStatus: (status, detail) => log.push([status, detail]) })
+  for (const length of [400, 700]) {
+    ed.update("a".repeat(length))
+    assert.equal(await ed.flush(), "refused", `${length} bytes`)
+    assert.equal(log.at(-1)[1].limit, "entry-bytes")
+    assert.equal(log.at(-1)[1].size, length)
+    assert.equal(log.at(-1)[1].max, 300)
+  }
+  const count = log.length
+  t.mock.timers.tick(5000)
+  await new Promise((done) => setImmediate(done))
+  assert.equal(log.length, count, "No second try")
+  ed.update("short")
+  assert.equal(await ed.flush(), "disk")
+  client.dispose()
+})
+
 test("drafts: storageError, refusal and recovery, clear during save, pagehide during save, kill and new client", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const target = new MockTarget()

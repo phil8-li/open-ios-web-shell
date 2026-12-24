@@ -46,6 +46,7 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 - When a link failed, the app refused the drafts of the page behind Retry, so text that was typed just before the link was lost.
 - A load that WebKit dropped without a report, for example after `window.stop()`, left the tab waiting for ever.
 - In quick navigations, a page could rarely start without its bridge and stay so. The shell keeps scripts in place while a load can commit, and loads a page that still has none again, once. `metrics` counts both in `missingScripts` and `scriptRepairs`.
+- A draft over the message limit ended with `failed` and was sent again. It is `refused` with `limit: "entry-bytes"` now, like each draft that is too long.
 - A restored page with text could be released as if it were empty.
 - A shared page with unsaved text was replaced when it did not answer a tab change in time.
 - Retry after a killed web process lost the history and the scroll position. A scroll in the last 200 to 400 ms is still lost.
