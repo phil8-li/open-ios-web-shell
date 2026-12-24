@@ -63,11 +63,16 @@ enum DraftFile {
     let version: Int
   }
 
-  /// The zero byte ends the tab. A tab with a zero byte of its own gets its length in front, or two
-  /// different drafts could have one file.
+  /// The zero byte ends the tab. Two different drafts could have one file if the tab is empty or has
+  /// a zero byte of its own. So these two begin with a zero byte, which no other tab does, and a 0 or a
+  /// 1; the second one also has its length in front.
   static func name(_ id: DraftID) -> String {
     var tab = Data(id.destinationID.utf8)
-    if tab.contains(0) { tab = [0] + Data("\(tab.count)".utf8) + [0] + tab }
+    if tab.isEmpty {
+      tab = Data([0, 0])
+    } else if tab.contains(0) {
+      tab = Data([0, 1]) + Data("\(tab.count)".utf8) + [0] + tab
+    }
     return hex(SHA256.hash(data: tab + [0] + Data(id.key.utf8)))
   }
 

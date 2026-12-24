@@ -130,6 +130,10 @@ class FakeApp {
     return `${tab}\0${key}`
   }
 
+  get place() {
+    return this.storageError ? "memory" : this.storedMode
+  }
+
   totalBytes() {
     let total = 0
     for (const r of this.drafts.values()) total += utf8Bytes(r.text)
@@ -244,7 +248,7 @@ class FakeApp {
 
       if (method === "draft.load") {
         if (!stored) return Promise.resolve({ ok: true, value: { found: false, revision: currentRev } })
-        return Promise.resolve({ ok: true, value: { found: true, text: stored.text, revision: stored.revision, savedAt: stored.savedAt } })
+        return Promise.resolve({ ok: true, value: { found: true, text: stored.text, revision: stored.revision, savedAt: stored.savedAt, stored: this.place } })
       }
       if (method === "draft.remove") {
         this.lastClean = p.clean === true
@@ -274,7 +278,7 @@ class FakeApp {
           value: {
             status: "conflict",
             revision: currentRev,
-            current: stored ? { text: stored.text, revision: stored.revision, savedAt: stored.savedAt } : null,
+            current: stored ? { text: stored.text, revision: stored.revision, savedAt: stored.savedAt, stored: this.place } : null,
           },
         })
       }
@@ -902,6 +906,31 @@ test("drafts: fast typing during slow save has at most 1 in flight and stores ne
   assert.equal(maxInFlight, 1)
   assert.equal(app.getDraft("notes", "chat")?.text, "t8")
   client.dispose()
+})
+
+test("drafts: load and a conflict say whether the stored text is on the disk", async () => {
+  for (const [app, expected] of [
+    [new FakeApp({ storedMode: "disk" }), "disk"],
+    [new FakeApp({ storedMode: "memory" }), "memory"],
+    [new FakeApp({ storedMode: "disk", storageError: "failed" }), "memory"],
+    // An answer without the field promises less, not more.
+    [new FakeApp({ storedMode: "disk", intercept: (message, next) => message.method === "draft.load" || message.method === "draft.save"
+      ? next().then((reply) => {
+        const { stored: _, ...value } = reply.value.current ?? reply.value
+        return { ok: true, value: reply.value.current ? { ...reply.value, current: value } : message.method === "draft.load" ? value : reply.value }
+      })
+      : undefined }), "memory"],
+  ]) {
+    app.hostSave(app.tab, "note", "from the app")
+    const details = []
+    const client = createShellClient({ bridge: () => app.bridge(), target: new MockTarget() })
+    const draft = client.draft("note", { onStatus: (status, detail) => details.push([status, detail]) })
+    draft.update("typed first")
+    assert.equal(await draft.flush(), "conflict")
+    assert.equal(details.at(-1)[1].current.stored, expected)
+    assert.deepEqual(await draft.load(), { text: "from the app", revision: 1, savedAt: app.getDraft(app.tab, "note").savedAt, stored: expected })
+    client.dispose()
+  }
 })
 
 test("drafts: own save with lost answer recovers; real conflict waits for overwrite or load", async () => {

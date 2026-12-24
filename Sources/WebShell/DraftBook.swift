@@ -22,6 +22,11 @@ struct DraftID: Hashable, Sendable {
 
 extension DraftRecord {
   var id: DraftID { DraftID(destinationID: destinationID, key: key) }
+
+  func with(revision: Int) -> DraftRecord {
+    DraftRecord(
+      destinationID: destinationID, key: key, text: text, revision: revision, savedAt: savedAt)
+  }
 }
 
 extension String {
@@ -60,10 +65,12 @@ struct DraftBook: Equatable, Sendable {
 
   /// How many revision numbers of removed drafts are remembered one by one.
   static let maxRemoved = 1_000
-  /// What `restore` accepts. A page reads a revision as a JavaScript number, which is exact up to
-  /// 2^53. The rest is room for new saves: one each microsecond would need 71 years to use it, so
-  /// `save` never makes a number that the page or the next start refuses.
-  private static let revisions = 1..<(1 << 51)
+  /// What `restore` accepts. A page reads a revision as a JavaScript number, which is exact up to 2^53.
+  private static let revisions = 1..<(1 << 52)
+  /// `restore` moves a higher number down to this one. The rest is room for the saves until the next
+  /// start: one each microsecond would need 71 years to use it. So `save` never makes a number that
+  /// the page or the next start refuses.
+  private static let highestAtStart = 1 << 51
 
   let limits: DraftLimits
   private var entries: [DraftID: DraftRecord] = [:]
@@ -101,9 +108,10 @@ struct DraftBook: Equatable, Sendable {
   /// The storage has a text for this draft that `restore` refused.
   func isUnread(_ id: DraftID) -> Bool { unread[id] != nil }
 
-  /// The same, and nobody saved or removed a text for it since then.
-  func isUntouchedAndUnread(_ id: DraftID) -> Bool {
-    entries[id] == nil && unread[id] == revision(id)
+  /// A page cannot know the number of such a draft, because it could not load it. So it saves its first
+  /// text with 0, also after a remove. Later it knows a number, and that one must be right.
+  func acceptsUnknownBase(_ base: Int, for id: DraftID) -> Bool {
+    entries[id] == nil && isUnread(id) && (base == 0 || unread[id] == revision(id))
   }
 
   /// The host app replaced or removed it, so its text in the storage may go.
@@ -176,9 +184,10 @@ struct DraftBook: Equatable, Sendable {
     var kept = 0
     var refused = 0
     var expired: [DraftRecord] = []
-    for record in records.sorted(by: Self.isNewer) {
+    for stored in records.sorted(by: Self.isNewer) {
+      let record = stored.with(revision: min(stored.revision, Self.highestAtStart))
       let id = record.id
-      guard Self.revisions.contains(record.revision) else {
+      guard Self.revisions.contains(stored.revision) else {
         refused += 1
         if entries[id] == nil, !gone.contains(id) { unread[id] = revision(id) }
         continue
@@ -214,9 +223,7 @@ struct DraftBook: Equatable, Sendable {
   private mutating func raise(_ id: DraftID, above revision: Int) {
     if let entry = entries[id] {
       guard entry.revision <= revision else { return }
-      entries[id] = DraftRecord(
-        destinationID: entry.destinationID, key: entry.key, text: entry.text,
-        revision: revision + 1, savedAt: entry.savedAt)
+      entries[id] = entry.with(revision: revision + 1)
     } else if let number = removed[id] {
       removed[id] = max(number, revision + 1)
     }

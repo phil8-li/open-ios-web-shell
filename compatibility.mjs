@@ -153,7 +153,7 @@ function createNewAppModel({
 
         if (raw.method === "draft.load") {
           if (!current) return ok({ found: false, revision: currentRev })
-          return ok({ found: true, text: current.text, revision: current.revision, savedAt: current.savedAt })
+          return ok({ found: true, text: current.text, revision: current.revision, savedAt: current.savedAt, stored: "memory" })
         }
 
         if (raw.method === "draft.remove") {
@@ -174,7 +174,7 @@ function createNewAppModel({
           return ok({
             status: "conflict",
             revision: currentRev,
-            current: current ? { text: current.text, revision: current.revision, savedAt: current.savedAt } : null,
+            current: current ? { text: current.text, revision: current.revision, savedAt: current.savedAt, stored: "memory" } : null,
           })
         }
         const size = utf8Bytes(params.text)
@@ -486,6 +486,7 @@ if (!hasClient || !hasFixture) {
       text: "hello world",
       revision: 3,
       savedAt: "2026-12-23T00:00:00Z",
+      stored: "memory",
     })
 
     // 33-byte CJK refusal preserves stored text.

@@ -92,7 +92,8 @@
      "current": {
       "text": "hello",
       "revision": 1,
-      "savedAt": "2026-12-23T00:00:00Z"
+      "savedAt": "2026-12-23T00:00:00Z",
+      "stored": "memory"
      }
     }
    }
@@ -162,7 +163,8 @@
      "found": true,
      "text": "hello world",
      "revision": 2,
-     "savedAt": "2026-12-23T00:00:00Z"
+     "savedAt": "2026-12-23T00:00:00Z",
+     "stored": "memory"
     }
    }
   },
@@ -209,7 +211,8 @@
      "found": true,
      "text": "hello world",
      "revision": 2,
-     "savedAt": "2026-12-23T00:00:00Z"
+     "savedAt": "2026-12-23T00:00:00Z",
+     "stored": "memory"
     }
    }
   },

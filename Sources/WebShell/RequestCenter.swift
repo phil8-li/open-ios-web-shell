@@ -304,7 +304,7 @@ import Foundation
         } else {
           let revision = self.book.revision(destinationID: draft.destinationID, key: draft.key)
           let current = self.book.record(destinationID: draft.destinationID, key: draft.key)
-          self.finish(key, gate, Self.conflict(revision, current))
+          self.finish(key, gate, self.conflict(revision, current))
         }
       }
     default:
@@ -331,7 +331,7 @@ import Foundation
     if let record = book.record(destinationID: draft.destinationID, key: draft.key) {
       finish(key, gate, [
         "found": true, "revision": record.revision, "text": record.text,
-        "savedAt": Self.iso8601(record.savedAt),
+        "savedAt": Self.iso8601(record.savedAt), "stored": place(of: record),
       ])
     } else if book.isUnread(draft) {
       open[key] = nil
@@ -353,10 +353,9 @@ import Foundation
   private func saveDraft(
     _ text: String, _ draft: DraftID, _ base: Int, _ covers: Bool, _ key: RequestID, _ gate: ReplyGate
   ) {
-    // The page cannot know the number of a draft that nobody read, and nothing here can conflict.
     let outcome = book.save(
       text, destinationID: draft.destinationID, key: draft.key,
-      base: book.isUntouchedAndUnread(draft) ? nil : base, now: now())
+      base: book.acceptsUnknownBase(base, for: draft) ? nil : base, now: now())
     switch outcome {
     case .saved(let record), .unchanged(let record):
       host?.draftChanged(
@@ -377,7 +376,7 @@ import Foundation
       }
       writer.save(record) { self.finish(key, gate, self.answer(record, $0)) }
     case .conflict(let revision, let current):
-      finish(key, gate, Self.conflict(revision, current))
+      finish(key, gate, conflict(revision, current))
     case .refused(let revision, let limit, let size, let max):
       finish(key, gate, [
         "status": "refused", "revision": revision, "limit": limit.rawValue, "size": size, "max": max,
@@ -392,7 +391,7 @@ import Foundation
     if outcome == .disk { return value }
     let current = book.record(destinationID: record.destinationID, key: record.key)
     guard let current, current.revision == record.revision else {
-      return Self.conflict(
+      return conflict(
         book.revision(destinationID: record.destinationID, key: record.key), current)
     }
     value["stored"] = "memory"
@@ -417,11 +416,17 @@ import Foundation
     gate.succeed(value)
   }
 
-  private static func conflict(_ revision: Int, _ current: DraftRecord?) -> [String: Any] {
+  /// "disk" only if the storage confirmed exactly this text.
+  private func place(of record: DraftRecord) -> String {
+    writer?.isStored(record) == true ? "disk" : "memory"
+  }
+
+  private func conflict(_ revision: Int, _ current: DraftRecord?) -> [String: Any] {
     var shown: Any = NSNull()
     if let current {
       shown = [
-        "text": current.text, "revision": current.revision, "savedAt": iso8601(current.savedAt),
+        "text": current.text, "revision": current.revision,
+        "savedAt": Self.iso8601(current.savedAt), "stored": place(of: current),
       ] as [String: Any]
     }
     return ["status": "conflict", "revision": revision, "current": shown]

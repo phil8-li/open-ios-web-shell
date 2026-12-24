@@ -92,6 +92,11 @@ import Foundation
   /// The storage already holds this record.
   func markStored(_ record: DraftRecord) { confirmed[record.id] = record.revision }
 
+  /// The storage confirmed this record, and nothing on its way changes that.
+  func isStored(_ record: DraftRecord) -> Bool {
+    confirmed[record.id] == record.revision && lanes[record.id] == nil && !mustClear && !isClearing
+  }
+
   func save(_ record: DraftRecord, then answer: (@MainActor (Outcome) -> Void)? = nil) {
     let id = record.id
     if confirmed[id] == record.revision {

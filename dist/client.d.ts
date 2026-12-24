@@ -53,6 +53,8 @@ export type StoredDraft = {
     readonly text: string;
     readonly revision: number;
     readonly savedAt: string;
+    /** "disk": it survives the end of the app. "memory": only the end of the page. */
+    readonly stored: "memory" | "disk";
 };
 /**
  * "memory": the app holds this exact text, and it survives the end of the page. "disk": it also survives the end of the app.

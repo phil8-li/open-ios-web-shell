@@ -901,6 +901,10 @@ final class RequestCenterTests: XCTestCase {
       XCTAssertEqual(page.value(page.send("draft.load", ["key": "a"]))?["text"] as? String, "typed more")
       XCTAssertEqual(page.summary(page.send("draft.remove", ["key": "a"])), "ok 8")
       XCTAssertEqual(page.code(page.send("draft.load", ["key": "a"])), "too-large")
+      // A page that opens now heard no number. The base of an older save is still wrong.
+      XCTAssertEqual(page.summary(page.save("typed", base: 6)), "conflict 8 null")
+      XCTAssertEqual(page.summary(page.save("new page", base: 0)), "saved 9 memory too-large")
+      XCTAssertEqual(page.summary(page.send("draft.remove", ["key": "a"])), "ok 10")
       await page.center.drain(seconds: 5)
       XCTAssertEqual(storage.log, ["load", "done load"])
 
@@ -910,7 +914,7 @@ final class RequestCenterTests: XCTestCase {
       await page.center.drain(seconds: 5)
       XCTAssertEqual(
         storage.log.filter { $0.hasPrefix("done") }.sorted(),
-        ["done load", "done remove b", "done save a 9"])
+        ["done load", "done remove b", "done save a 11"])
       let none = page.send("draft.load", ["key": "b"])
       XCTAssertEqual(page.value(none)?["found"] as? Bool, false)
     }

@@ -32,7 +32,7 @@ globalThis.__webShellBridge = {
   async request({ method, params }) {
     if (method === "shell.hello") return { ok: true, value: { version: 2, lifecycle: "active", visible: true, methods: ["share"], limits: { messageBytes: 1114112, draftBytes: 65536, concurrentRequests: 16 } } }
     if (method === "share") return { ok: true, value: { shared: true } }
-    if (method === "draft.load") return { ok: true, value: __text === null ? { found: false, revision: __revision } : { found: true, revision: __revision, text: __text, savedAt: "2027-01-15T08:00:00Z" } }
+    if (method === "draft.load") return { ok: true, value: __text === null ? { found: false, revision: __revision } : { found: true, revision: __revision, text: __text, savedAt: "2027-01-15T08:00:00Z", stored: "disk" } }
     __text = method === "draft.save" ? params.text : null
     return { ok: true, value: { status: "saved", revision: ++__revision, stored: "disk" } }
   },

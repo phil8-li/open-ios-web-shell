@@ -58,7 +58,13 @@ export type ShellClient = {
   dispose(): void
 }
 
-export type StoredDraft = { readonly text: string; readonly revision: number; readonly savedAt: string }
+export type StoredDraft = {
+  readonly text: string
+  readonly revision: number
+  readonly savedAt: string
+  /** "disk": it survives the end of the app. "memory": only the end of the page. */
+  readonly stored: "memory" | "disk"
+}
 
 /**
  * "memory": the app holds this exact text, and it survives the end of the page. "disk": it also survives the end of the app.
@@ -152,7 +158,8 @@ const report = (e: unknown) => queueMicrotask(() => { throw e })
 const call = <A extends unknown[]>(fn: ((...a: A) => void) | undefined, ...a: A) => { if (fn) try { fn(...a) } catch (e) { report(e) } }
 const utf8Len = (s: string) => (enc ??= new TextEncoder()).encode(s).byteLength
 const parseDraft = (v: unknown): StoredDraft | null =>
-  isObj(v) && isStr(v.text) && isInt(v.revision) && isStr(v.savedAt) ? { text: v.text, revision: v.revision, savedAt: v.savedAt } : null
+  isObj(v) && isStr(v.text) && isInt(v.revision) && isStr(v.savedAt)
+    ? { text: v.text, revision: v.revision, savedAt: v.savedAt, stored: v.stored === "disk" ? "disk" : "memory" } : null
 
 /** Counts like the app. -1: too large, -2: too deep or no JSON. */
 function measure(v: unknown, max: number): number {
@@ -373,7 +380,7 @@ export function createShellClient<T extends string = string>(options?: ShellClie
           catch (e) { c = e instanceof ShellRequestError ? e.code : "failed" }
           if (dead) return un("closed")
           const d = isObj(r) ? r : null, k = d?.status
-          const cur = k === "conflict" && d ? (d.current === null ? null : parseDraft(d.current)) : null
+          const cur = k === "conflict" ? parseDraft(d!.current) : null
           const valid = Boolean(d && isInt(d.revision)) && (
             (k === "saved" && (d!.stored === "memory" || d!.stored === "disk")) ||
             (k === "conflict" && (d!.current === null || cur !== null)) ||

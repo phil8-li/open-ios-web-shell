@@ -38,7 +38,8 @@ const call = (fn, ...a) => { if (fn)
         report(e);
     } };
 const utf8Len = (s) => (enc ??= new TextEncoder()).encode(s).byteLength;
-const parseDraft = (v) => isObj(v) && isStr(v.text) && isInt(v.revision) && isStr(v.savedAt) ? { text: v.text, revision: v.revision, savedAt: v.savedAt } : null;
+const parseDraft = (v) => isObj(v) && isStr(v.text) && isInt(v.revision) && isStr(v.savedAt)
+    ? { text: v.text, revision: v.revision, savedAt: v.savedAt, stored: v.stored === "disk" ? "disk" : "memory" } : null;
 /** Counts like the app. -1: too large, -2: too deep or no JSON. */
 function measure(v, max) {
     let n = 0, left = max;
@@ -351,7 +352,7 @@ export function createShellClient(options) {
                     if (dead)
                         return un("closed");
                     const d = isObj(r) ? r : null, k = d?.status;
-                    const cur = k === "conflict" && d ? (d.current === null ? null : parseDraft(d.current)) : null;
+                    const cur = k === "conflict" ? parseDraft(d.current) : null;
                     const valid = Boolean(d && isInt(d.revision)) && ((k === "saved" && (d.stored === "memory" || d.stored === "disk")) ||
                         (k === "conflict" && (d.current === null || cur !== null)) ||
                         k === "refused");

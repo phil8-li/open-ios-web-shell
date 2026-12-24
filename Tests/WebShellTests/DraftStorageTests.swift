@@ -290,9 +290,16 @@ final class FileDraftStorageTests: XCTestCase {
   }
 
   func testTwoDraftsNeverShareAFileName() {
-    let pairs = [("a", "b\0c"), ("a\0b", "c"), ("a\0b\0c", ""), ("a", "\0b\0c"), ("a\0", "b\0c")]
+    let pairs = [
+      ("a", "b\0c"), ("a\0b", "c"), ("a\0b\0c", ""), ("a", "\0b\0c"), ("a\0", "b\0c"),
+      ("", "3\0a\0b\0c"), ("", "\u{1}3\0a\0b\0c"), ("", "\0\u{1}3\0a\0b\0c"), ("", ""), ("\0", ""),
+    ]
     let names = pairs.map { DraftFile.name(DraftID(destinationID: $0.0, key: $0.1)) }
     XCTAssertEqual(Set(names).count, pairs.count)
+    // The names that every app has did not change.
+    XCTAssertEqual(
+      DraftFile.name(DraftID(destinationID: "a", key: "b")),
+      "59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138")
   }
 
   func testEveryPrefixAndEveryChangedByteIsDamaged() throws {
