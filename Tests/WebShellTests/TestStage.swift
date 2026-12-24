@@ -343,12 +343,13 @@
     @MainActor
     func live(
       timeout: TimeInterval = 170, file: StaticString = #filePath, line: UInt = #line,
+      site: @escaping @MainActor () throws -> LoopbackServer = { try TestSite.start() },
       _ body: @escaping @MainActor (_ base: String) async throws -> Void
     ) {
       let done = expectation(description: "live test")
       Task { @MainActor in
         do {
-          let server = try TestSite.start()
+          let server = try site()
           defer { server.stop() }
           try await body(try await server.start())
         } catch {

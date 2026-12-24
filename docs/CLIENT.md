@@ -122,7 +122,7 @@ const client = createShellClient<Tab>({
 const notesDraft = client.draft("main", { tab: "notes" })
 ```
 
-- Always pass `tab` to `client.draft(key, { tab })` in a shared web view. If `tab` is omitted, the client flushes pending edits before acknowledging `navigate` and binds edits to the last navigated tab; however, before the first `navigate` event arrives, only an explicit `tab` names the owning tab unambiguously.
+- Always pass `tab` to `client.draft(key, { tab })` in a shared web view. If `tab` is omitted, the client flushes pending edits before acknowledging `navigate` and binds edits to the last navigated tab; however, before the first `navigate` event arrives, only an explicit `tab` names the owning tab unambiguously. An editor without `tab` also has one revision for all tabs: after a tab change its first save reports `conflict` if you do not call `load()` first.
 - If a newer `navigate` event arrives before an older `onNavigate` promise resolves, the client skips acknowledging the older one.
 - If `onNavigate` is omitted or throws, the client does not acknowledge; the host app handles the timeout.
 - Exceptions thrown inside `onNavigate`, `onEvent`, `onMode`, `onRejected`, or `onStatus` are rethrown in a microtask so they never stop the client.
