@@ -46,7 +46,7 @@ Five tabs with a heavy page each (4,000 rows and 200,000 objects) and typed text
 | 15 s | 508 MB in 5 | 568 MB in 5 |
 | 45 s | 508 MB in 5 | 116 MB in 1 |
 
-0.1.0 never releases a tab with text. 0.2.0 releases it at once, but WebKit ends the process later, here between 15 and 45 seconds. [Memory and return time for each tab limit](WEBVIEWS.md#choose-a-tab-limit)
+The target was at least 50% less after 15 seconds. It is **not met** in this run: 0.2.0 releases the tabs at once, but WebKit ended their processes later, here between 15 and 45 seconds. In a second run on another day the 109 MB were reached within 15 seconds. 0.1.0 never releases a tab with text. [Memory and return time for each tab limit](WEBVIEWS.md#choose-a-tab-limit)
 
 ## Times
 
@@ -65,11 +65,13 @@ Median / p95. "No target" means that no limit was set before the work began.
 | The same without the package, as a control | 50 | | 28 / 126 ms | | |
 | Return to a released heavy tab | 100 | | 446 / 691 ms | 500 ms | **No** |
 | Change to a tab that is in memory | 1,000 | 1.7 / 8.2 ms | 3.4 / 18.0 ms | 100 ms | Yes |
+| The same, changes 9,001 to 10,000 of one session | 1,000 | 2.0 / 4.0 ms | 6.1 / 34.8 ms, one took 8.1 s | 100 ms | Yes |
+| One message of 1 KB to the app | 30 | 1.8 / 16.7 ms | 7.5 / 23.0 ms | 10 ms | **No** |
 | 1,000 messages in a row | 30 | 278 / 465 ms | 212 / 337 ms | No target | |
 | Coordinator: one tab change | 100 | 1.10 / 1.39 us | 1.07 / 1.22 us | No target | |
 | Coordinator: one message | 100 | 1.42 / 1.71 us | 1.00 / 1.18 us | No target | |
 
-**What these times cannot show.** The two runs of the tab change had a different load, 27 to 83 before and 83 to 103 after. So they do not say whether 0.2.0 is slower there. On a quieter machine 0.1.0 took 0.3 / 1.9 ms. The control rows miss the file targets too, so the file targets are open until a run on a quiet machine. The load of 100 drafts can miss its target there also, because the package added about 25 ms to the median here.
+**What these times cannot show.** The two runs of the tab changes and of the message had a different load, 27 to 83 before and 83 to 103 after. So they do not say whether 0.2.0 is slower there, and the message of 1 KB misses its target in both. On a quieter machine 0.1.0 took 0.3 / 1.9 ms for a tab change and 1.3 / 1.6 ms for the message. A later run of both versions in turn compared the processor time of the app for 3,000 tab changes: 0.2.0 used 6% more, but the four rounds went from 25% less to 25% more, so this proves nothing either. The control rows miss the file targets too, so the file targets are open until a run on a quiet machine. The load of 100 drafts can miss its target there also, because the package added about 25 ms to the median here.
 
 ## Size
 

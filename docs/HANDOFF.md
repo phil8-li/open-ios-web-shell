@@ -12,7 +12,7 @@ For the next maintainer. The rules for a change are in [AGENTS.md](../AGENTS.md)
 ## Look at these first
 
 1. **The first run of the workflow.** `swift test` now opens real pages on `macos-15`, where WebKit is older than on the development machine. A failure there can be a real difference between WebKit versions.
-2. **The job `simulator`.** `Example/DemoUITests` was written without Xcode and was never compiled. Make it a required job after three green runs.
+2. **The job `simulator`.** Its [first run](COMPATIBILITY.md#what-was-tested) passed 2 of 6 tests. The tests were corrected without Xcode, so read the log of the next run. If the swipe test fails, its message says which swipes work in the shell and in a plain web view. Remove `continue-on-error` when all tests are green.
 3. **Times on a quiet machine:** the change to a tab in memory, the return to a released tab, and the draft files.
 
 ## Release
@@ -31,6 +31,8 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - **The order of WebKit's callbacks is not documented.** `LiveShellTests` holds what was seen. Add a test there before you change `WebViewHost`.
 - **The address of a page without a process** is `nil`. Retry then reloads the history item, not an address.
 - **WebKit never answers `callAsyncJavaScript` in a page that is just leaving,** and sometimes also not the next call. The shell does not use it. The tests ask only a page that has loaded, see `TestStage.ready`.
+- **WebKit lets the process of a page sleep when nobody sees its window.** On macOS an answer of the server then waited for more than 45 seconds, until a script ran in the page. `TestStage.until` runs one each second while a page loads.
+- **A page can commit that nobody waits for.** If the shell is restoring a tab at that moment, the restore must still end, or the tab has a page without a bridge.
 - **`interactionState`** has no stable format. Keep it in memory, and fall back to the address when WebKit does not take it.
 - **WebKit ends a released process late,** up to over 40 seconds here. A memory test that looks too early sees no change.
 - **A text from WebKit is UTF-16.** Make it UTF-8 once, before you compare or measure it. Compare drafts by their bytes: `==` treats two spellings of one letter as equal.

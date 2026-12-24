@@ -81,7 +81,7 @@ stateDiagram-v2
 
 With `sharedWebView` there is one page. A tab change sends `navigate` and waits for `navigated`. Without an answer, the shell [loads the tab's address or keeps the page](WEBVIEWS.md#a-page-that-does-not-answer).
 
-**Text state.** For each tab the coordinator knows one of four states: no text, `edited`, `saved` (a draft has it, but the page may hold more) and `covered` (the page said that the draft is all). An edit always leads to `edited`. Only no text and `covered` allow a release.
+**Text state.** For each tab the coordinator knows one of four states: no text, `edited`, `saved` (a draft has it, but the page may hold more) and `covered` (the page said that the draft is all). An edit always leads to `edited`. Only no text and `covered` allow a release, for the page on screen and for each page behind Back.
 
 ## Invariants
 
@@ -93,7 +93,7 @@ Each one has tests. Do not change one without a reason that you write down.
 4. `disk` appears only after the storage confirmed that text. `memory` appears only while the app holds it.
 5. A refused or conflicting save changes nothing, and no limit removes another draft.
 6. A revision of a draft is never used twice while the shell lives.
-7. After a failed `load`, the storage is not written. So files that nobody read stay.
+7. A file that the shell could not read stays: after a failed `load` the storage is not written, and a page cannot change a stored draft that is over the limits.
 8. The shell never sends a stored draft and never repeats a request.
 9. No error, notice, counter or log contains the text of a draft, parameters or values.
 10. Each table has a limit. `teardown()` leaves no web view, timer or observer.

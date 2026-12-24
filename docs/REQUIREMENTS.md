@@ -12,7 +12,8 @@ Somebody writes a long message, looks something up in another tab, answers a cal
 | --- | --- |
 | A page of a foreign site never gets the bridge, also after a redirect or in a frame | `PolicyTests`, `WebOriginTests`, `LiveShellTests` |
 | No message of an old page changes the page on screen | `DocumentTests`, `LiveShellTests` |
-| The shell does not remove a page that may hold unsaved text | `DocumentTests` on random events |
+| The shell does not remove a page that may hold unsaved text, also behind Back or in a frame | `DocumentTests` on random events, `LiveShellTests` |
+| If the system ends a page and text is lost, the app hears it before the page loads again | `LiveShellTests` |
 | Text that the page saved comes back after Back, a release, a killed page and an app restart | `PageClientTests`, `DraftStorageTests` |
 | Each request gets one answer | `RequestCenterTests` |
 | An old page works in a new app, a new page in an old app, and both in a browser | `compatibility.mjs` |
@@ -21,4 +22,4 @@ Somebody writes a long message, looks something up in another tab, answers a cal
 
 ## Must be checked on a phone
 
-Input methods, the software keyboard, VoiceOver, swipe back, real suspension and real memory pressure. No result exists yet. [The list](TESTING.md#physical-iphone-verification-protocol-hardware-only)
+Input methods, dictation, paste, the software keyboard, VoiceOver, Dynamic Type, Reduce Motion, split view, swipe back, real suspension and real memory pressure. No result exists yet. [The list](TESTING.md#physical-iphone-verification-protocol-hardware-only)

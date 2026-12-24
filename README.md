@@ -115,7 +115,7 @@ The [example app](docs/EXAMPLES.md#the-example-app) shows five tabs, both web vi
 - **Bridge.** Off by default. With a `BridgeProvider`, the page and the app agree on version 1 or 2 and on a list of capabilities. Without an app, the same page works as a web page.
 - **Request.** `client.request("share", …)` runs your [`RequestProvider`](docs/REQUESTS.md) and gets one answer.
 - **Draft.** `client.draft("chat-42")` saves [text with a revision](docs/DRAFTS.md). Its status says where the text is: in the page, in the app's memory, or on the disk.
-- **Release and return.** A hidden tab may go when the user typed nothing, or when the page says that its draft has all the text. [The rules](docs/WEBVIEWS.md#when-a-hidden-tab-may-be-released)
+- **Release and return.** A hidden tab may go when the user typed nothing, or when the page says that its draft has all the text. This also counts for the pages behind Back. [The rules](docs/WEBVIEWS.md#when-a-hidden-tab-may-be-released)
 
 The app is the trusted side. Checks in the page help you find mistakes. They do not protect the app.
 
@@ -123,7 +123,7 @@ The app is the trusted side. Checks in the page help you find mistakes. They do 
 
 - Text of the last second can be lost when a process ends. The client saves 250 ms after a change and at most 1 s after the first one.
 - One draft has at most 65,536 bytes of UTF-8 unless you raise the limit. [All limits and errors](docs/LIMITS.md)
-- The tests use WebKit on macOS. The software keyboard, VoiceOver, suspension and memory pressure on an iPhone are not verified. [What was tested where](docs/COMPATIBILITY.md#what-was-tested)
+- Most tests use WebKit on macOS, and a few run in an iPhone simulator. Nothing was tested on an iPhone: not the keyboard, VoiceOver, Dynamic Type, suspension or memory pressure. [What was tested where](docs/COMPATIBILITY.md#what-was-tested)
 - Website data stays in memory unless you give a store with `websiteDataStore`.
 
 ## Documentation

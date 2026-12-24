@@ -30,7 +30,7 @@ Every public name, by language. The guides show how to use them: [page client](C
 | `draft(for:)`, `draft(for:key:)` | The text of the tab's own draft, or the `DraftRecord` that a page saved |
 | `clearDraft(for:)`, `clearDraft(for:key:)` | Removes a draft, also one of a tab that no longer exists |
 | `removeAllDrafts()` | `async throws`. For sign-out. Also works after `teardown()`. |
-| `recoveryState(for:)` | A `ShellRecoveryState`: is the tab healthy, can it load again, and did the user lose text? |
+| `recoveryState(for:)` | A `ShellRecoveryState`: is the tab healthy, can it load again, and did the user lose text? `hasInMemoryDraft` is `true` for any draft of the tab. |
 | `metrics` | [`ShellMetrics`](WEBVIEWS.md#metrics): counters without addresses or text |
 | `chromeTakeoverConfirmed`, `activeViewCount`, `activeObserverCount` | For tests and diagnosis |
 
@@ -41,7 +41,7 @@ Every public name, by language. The guides show how to use them: [page client](C
 | `bridgeProvider` | `nil` | Turns the bridge on. The page client, drafts and requests need it. |
 | `drafts` | `nil` | `ShellDraftOptions`: pages can save drafts |
 | `requestProvider` | `nil` | Your methods for `client.request` |
-| `navigationProvider` | `nil` | Allows or refuses a load, and hears of refused links |
+| `navigationProvider` | `nil` | Allows or refuses a load, and hears of refused links and lost pages |
 | `hapticProvider`, `sheetProvider`, `themeProvider` | `nil` | See [providers](#swift-providers) |
 | `sharedWebView` | `false` | One web view draws all tabs. The page must answer each tab change. |
 | `maxActiveWebViews` | `nil` | [Tab limit](WEBVIEWS.md#choose-a-tab-limit). `nil` keeps each opened tab. |
@@ -49,7 +49,7 @@ Every public name, by language. The guides show how to use them: [page client](C
 | `websiteDataStore` | `nil` | Your store for cookies and local storage. `nil` keeps them in memory. |
 | `handshakeTimeout` | 3 s | How long the shell waits for the page before it treats it as a plain web page |
 | `navigationAckTimeout` | `handshakeTimeout` | How long a shared page may take to answer a tab change |
-| `allowSameOriginPopupsInPlace` | `false` | Opens `target="_blank"` links of your origin in the same tab |
+| `allowSameOriginPopupsInPlace` | `false` | Opens `target="_blank"` links of your origin in the same tab. With `false` they do nothing, and `didRefuseNavigation` hears `newWindow`. |
 | `texts` | English | `ShellTexts`: `back`, `retry`, `ok`, `cancel` |
 
 ## Swift: requests and drafts
@@ -75,7 +75,7 @@ Each one is a protocol. All methods except those of `ThemeProvider`, `HapticProv
 | Protocol | Members |
 | --- | --- |
 | `BridgeProvider` | `handlerName`, `supportedVersions`, `capabilities` (default `["navigation"]`), `makeEpoch()`, `didReceiveValidatedMessage(_:)`, `didFallbackToWeb(destinationID:epoch:)` |
-| `NavigationProvider` | `shouldAllowNavigation(_:)`, `didCommitNavigation(_:)`, `didAcknowledgeNavigation(destinationID:epoch:)`, `didRequestExternalURL(_:destinationID:)`, `didRefuseNavigation(_:)` |
+| `NavigationProvider` | `shouldAllowNavigation(_:)`, `didCommitNavigation(_:)`, `didAcknowledgeNavigation(destinationID:epoch:)`, `didRequestExternalURL(_:destinationID:)`, `didRefuseNavigation(_:)`, [`didLosePage(_:)`](WEBVIEWS.md#after-the-system-ends-a-web-process) |
 | `ThemeProvider` | `currentTheme()` returns a `ShellTheme`. The shell uses `colorScheme` (`ShellTheme.ColorScheme`: `system`, `light`, `dark`), `accentHex` for the tab bar and `backgroundHex` for the web view. It does not use `tokens`. |
 | `HapticProvider` | `requestHaptic(_:destinationID:)` with a `HapticStyle` |
 | `SheetProvider` | `requestSheet(id:detents:destinationID:)` with one or two `SheetDetent`. Look the id up in your own list. |
@@ -84,7 +84,7 @@ Each one is a protocol. All methods except those of `ThemeProvider`, `HapticProv
 
 ### Capabilities
 
-Add a name to `BridgeProvider.capabilities` when both sides support it. Drafts and requests need no capability.
+Add a name to `BridgeProvider.capabilities` when both sides support it. Drafts and requests need no capability: the shell adds `drafts` and `requests` when the app has them.
 
 | Name | Direction | Message |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ Add a name to `BridgeProvider.capabilities` when both sides support it. Drafts a
 | `menu`, `action` | Page to app | `menu`; `action` with `revision` and `id`. They arrive in `didReceiveValidatedMessage`. |
 | `haptics` | Page to app, version 2 | `haptic` with `style`: `light`, `medium`, `heavy`, `selection`, `success`, `warning`, `error`. Needs a `hapticProvider`. |
 | `sheet` | Page to app, version 2 | `sheet` with `id` and `detents`: `medium`, `large`. Needs a `sheetProvider`. |
-| `viewport` | App to page, version 2 | `width`, `height`, `keyboard` and the safe area `top`, `right`, `bottom`, `left`, in points |
+| `viewport` | App to page, version 2 | `width` and `height` of the web view, the height that the `keyboard` covers, and the part of the safe area inside the web view: `top`, `right`, `bottom`, `left`. In points. `WebShellController` puts the web view between the bars, so these four are 0. |
 | `insets` | App to page | `bottom` is the height that the keyboard covers. Sent only when `viewport` is not possible. |
 | `lifecycle` | App to page | `state`: `active`, `inactive`, `background` |
 | `theme` | App to page | The root entry can read it. This shell does not send it. |

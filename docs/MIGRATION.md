@@ -21,6 +21,10 @@ Drafts that your own app stored before 0.2.0 stay yours. Copy one with `saveDraf
 These are corrections. Look here if a test of your app changes.
 
 - A page that Back brings back keeps its bridge. In 0.1.0 its messages were refused.
+- **`viewport` counts only what covers the web view.** `top`, `right`, `bottom` and `left` were the safe area of the whole screen. The web view lies inside it, so a page that used them as padding had the space twice: 44 points under the title bar. They are 0 now, and `width` and `height` are the size of the web view. If your page subtracted a bar itself, remove that. `keyboard` is unchanged.
+- A tab with unsaved text on a page behind Back is not released. In 0.1.0 that text was lost.
+- A `target="_blank"` link of your own site still does nothing by default, but `didRefuseNavigation` hears of it with `newWindow`.
+- If you used `requests` or `drafts` as capability names of your own, choose other names. The page sees them only when the app has a `requestProvider` or `drafts`.
 - A deep link to the open address does not reload a page with unsaved text. `ShellDeepLink.keepsPage` is then `true`.
 - A shared page with unsaved text that does not answer a tab change stays. The tab bar goes back to its tab. In 0.1.0 it was replaced.
 - Retry after a killed web process keeps the history and the scroll position. The answer to a form comes back with GET.

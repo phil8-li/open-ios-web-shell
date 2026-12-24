@@ -7,7 +7,7 @@ What works together, and what was tested. To move between versions, read [Migrat
 | Page | App | Result |
 | --- | --- | --- |
 | 0.1.0 | 0.1.0 | As before |
-| 0.1.0 | 0.2.0 | Works without a change, and keeps its bridge after Back. No drafts, no requests. |
+| 0.1.0 | 0.2.0 | Works, and keeps its bridge after Back. No drafts, no requests. Three things are refused that 0.1.0 accepted: an `action` without `seq` that repeats the last one, a message over 1,114,112 bytes, and a link with `download`. [What else is different](MIGRATION.md#what-is-different-without-any-new-option) |
 | 0.2.0 client | 0.1.0 | `mode` is `native`, `info` is `null`. Navigation works. `request` rejects with `no-shell`, and a draft says `unsaved`. |
 | 0.2.0 client | 0.2.0 | Everything |
 | Any | A browser | `mode` is `web`. The page keeps its own tab bar. `request` rejects with `no-shell`, and a draft says `unsaved`. |
@@ -41,15 +41,16 @@ Each column stands for itself. A pass in one does not prove another.
 | | Result | Where |
 | --- | --- | --- |
 | 0.2.0, Node tests | Passed | Node 22.24.0, 24.24.0 and 26.8.2 on macOS 27.2.1 |
-| 0.2.0, Swift tests, also with a real `WKWebView` | Passed | macOS 27.2.1, Swift 6.4.2, WebKit 22625.2.8. With a small replacement of XCTest, because `swift test` cannot start on that machine. |
+| 0.2.0, Swift tests, also with a real `WKWebView` | Passed, 220 of 220 | macOS 27.2.1, Swift 6.4.2, WebKit 22625.2.8. With a small replacement of XCTest, because `swift test` cannot start on that machine. |
 | 0.2.0, the real XCTest | Not yet | The workflow `Test` runs it on `macos-15`, which has an older WebKit |
-| `WebShellController` with UIKit | Compiled only | Type check for iOS on macOS. The web view tests use the runtime below it. |
-| Example app, `DemoUITests` | Not run | Job `simulator` of the workflow. It may fail without failing the workflow. |
-| An iPhone | **Not tested** | Keyboard, input methods, VoiceOver, swipe back, suspension, memory pressure, frame rate, energy, file protection, a signed release build |
+| `WebShellController` and the example app | Compiled and started | Xcode 16.4, simulator iPhone 17 Pro with iOS 26.2, an earlier commit of 0.2.0 |
+| Example app, `DemoUITests`, first run | **2 of 6 passed** | The same simulator. Passed: text survives the Home button and a return, and a rotation with the keyboard open. |
+| Example app, `DemoUITests`, now | Not run yet | The four failures led to corrections in the shell (an empty band above the page), in the example (small controls) and in the tests. Swipe back has not worked in a test yet, and the cause is not known. |
+| An iPhone | **Not tested** | Keyboard, input methods, dictation, paste, VoiceOver, Dynamic Type, Reduce Motion, split view, swipe back, suspension, memory pressure, frame rate, energy, file protection, a signed release build |
 | Safari, Firefox | Not tested | The page client without an app was tried in Chromium 153 |
 | Mac Catalyst, iPad windows, visionOS | Not supported | |
 
-What each test command covers is in [Tests](TESTING.md).
+A simulator is not an iPhone: it runs on the processor and memory of the Mac, and its touches come from a script. What each test command covers is in [Tests](TESTING.md).
 
 ## Promises for later versions
 

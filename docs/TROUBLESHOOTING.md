@@ -44,14 +44,15 @@ Each entry has a symptom, the cause and the repair. For an error code or a callb
 
 ## Tapping a link does nothing
 
-**Symptom:** The user taps an external URL, a `mailto:`/`tel:` link, a `download` link, or a link that redirects outside the trusted origin, and the web view stays on the current page.
+**Symptom:** The user taps an external URL, a `mailto:`/`tel:` link, a `download` link, a link of your own site with `target="_blank"`, or a link that redirects outside the trusted origin, and the web view stays on the current page.
 
-**Cause:** `NavigationPolicy` blocks untrusted origins, external schemes, downloads, and disallowed HTTP statuses on the main frame so untrusted content never inherits the native bridge. Without a `NavigationProvider.didRefuseNavigation(_:)` handler, the refusal is silent to the user.
+**Cause:** `NavigationPolicy` blocks untrusted origins, external schemes, downloads, and disallowed HTTP statuses on the main frame so untrusted content never inherits the native bridge. It also opens no second window, so a link of your own site that asks for one is refused with `newWindow`. Without a `NavigationProvider.didRefuseNavigation(_:)` handler, the refusal is silent to the user.
 
 **Repair:**
 1. Implement `NavigationProvider.didRefuseNavigation(_ refusal: NavigationRefusal)` and attach the provider to `options.navigationProvider`.
 2. Inspect `refusal.reason` and `refusal.isUserTap`: for `.untrustedOrigin`, `.externalScheme`, or `.download` with `isUserTap == true`, ask the user before calling `UIApplication.shared.open(url)` (as `Example/App/Demo.swift` does with `"Open in Safari?"`). Never auto-open external URLs when `isUserTap == false` (background redirects).
-3. For trusted embedded HTML (`<iframe srcdoc>` or same-origin `blob:`), verify you are on 0.2.0, where `NavigationPolicy.subframe` allows `about:srcdoc`, `about:blank`, and same-origin `blob:`.
+3. For `.newWindow`, remove `target="_blank"` from links of your own site, or set `options.allowSameOriginPopupsInPlace = true`.
+4. For trusted embedded HTML (`<iframe srcdoc>` or same-origin `blob:`), verify you are on 0.2.0, where `NavigationPolicy.subframe` allows `about:srcdoc`, `about:blank`, and same-origin `blob:`.
 
 ## Tab reloads unexpectedly (or loses typed text)
 
@@ -64,8 +65,17 @@ Each entry has a symptom, the cause and the repair. For an error code or a callb
 
 **Repair:**
 1. Wire `options.drafts = ShellDraftOptions(storage: FileDraftStorage(directory: ...))` on the host and `client.draft(key, { coversPage: true })` on the page, and load the draft on page start.
-2. Only pass `coversPage: true` when that draft covers all unsaved input on the page; otherwise keep `coversPage: false` so the shell never releases a tab holding other unsaved input.
-3. If your web app relies on persistent cookies or `localStorage`, provide a persistent store via `options.websiteDataStore`.
+2. Implement `NavigationProvider.didLosePage(_:)` and tell the user when `reason` is `.unsavedWebContentLost`. With `recoversAutomatically`, nothing else shows that text is gone.
+3. Only pass `coversPage: true` when that draft covers all unsaved input on the page; otherwise keep `coversPage: false` so the shell never releases a tab holding other unsaved input.
+4. If your web app relies on persistent cookies or `localStorage`, provide a persistent store via `options.websiteDataStore`.
+
+## An empty band above or below the page
+
+**Symptom:** The page starts about 44 points below the title bar, or has too much space at the bottom.
+
+**Cause:** Version 0.1.0 sent the safe area of the whole screen in `viewport`, although the web view already lies inside it. A page that adds `--webshell-top` and `--webshell-bottom` as padding then has the space twice.
+
+**Repair:** [Update the app](MIGRATION.md#what-is-different-without-any-new-option). The page needs no change.
 
 ## Retry button appears
 

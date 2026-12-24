@@ -28,7 +28,7 @@ Without `storage`, drafts are in memory only. Without `options.drafts`, a page c
 | --- | --- | --- |
 | `saved`, `stored: "disk"` | In a file. It survives the end of the app. | Nothing |
 | `saved`, `stored: "memory"` | In the app's memory. It survives the end of the page. | Nothing, if the app has no storage |
-| The same with `storageError` | In memory. The storage failed (`failed`) or was too slow (`timeout`). | Tell the user. The next save tries the storage again, except after a failed start. |
+| The same with `storageError` | In memory. The storage failed (`failed`), was too slow (`timeout`), or has an older text under this key that is over the limits (`too-large`). | Tell the user. The next save tries the storage again, except after a failed start and for `too-large`. |
 | `conflict` | Not stored. Another change came first, and `current` is that draft, or `null` if it was removed. | Let the user choose |
 | `refused` | Not stored. `limit`, `size` and `max` say why. The old draft is still there. | Tell the user what to shorten or remove |
 
@@ -90,11 +90,11 @@ A JavaScript string can hold half of a surrogate pair. UTF-8 cannot, so the app 
 The storage does not know who is signed in. Give each account its own folder, and give that folder to nothing else. When the user signs out:
 
 ```swift
-try await controller.removeAllDrafts()   // memory first, then the files
-controller.teardown()
+controller.teardown()                    // first, so that no page can save any more
+try await controller.removeAllDrafts()   // memory, then the files
 ```
 
-If it throws, the memory is empty but files can be left. Try again, or delete the folder after `teardown`. `removeAllDrafts()` also works after `teardown`.
+Keep this order. While the files are removed, a page that is still open can save its text again, and that file would stay. If `removeAllDrafts()` throws, the memory is empty but files can be left. Call it again, or delete the folder.
 
 `clearDraft(for:)` removes the draft from memory at once and from the folder soon after. If that fails, `storageFailed` reports `remove`, and the old text can be back at the next start.
 
@@ -117,7 +117,7 @@ The files are not in a backup, and they are encrypted until the first unlock aft
 `storageFailed` gets the operation, the tab, the key and a message. It never gets the text. [What the app should do](LIMITS.md#failures-that-the-app-hears)
 
 - **`load`, the storage threw or took more than 2 seconds.** The storage stays off until the shell is created again, so files that nobody read are not overwritten. Drafts work in memory. A `load` of the page for any other draft fails with `failed` or `timeout`, because "nothing is stored" would be a guess.
-- **`load`, with a count.** Damaged files were renamed, files of a newer version were left alone, or drafts did not fit the limits. The other drafts work. A draft that did not fit stays in its file until the page saves the same draft again.
+- **`load`, with a count.** Damaged files were renamed, files of a newer version were left alone, or drafts did not fit the limits. The other drafts work. A draft that did not fit stays in its file, and nothing that a page does changes it: `load` fails with `too-large`, and new text of the page for the same key stays in memory. Raise the limits, or replace or remove it in the app with `saveDraft(_:for:)` or `clearDraft(for:key:)`.
 - **`save`.** The text is in memory. The next save tries again. A write that takes more than 10 seconds is reported here; if it ends later, it counts.
 - **`remove`.** The old text can come back at the next start.
 
@@ -134,7 +134,7 @@ Any type with the four methods of `DraftPersistence` works, for example one that
 
 ## File format
 
-One file for each draft. The name is `<hash>.draft`, where the hash is the SHA-256 of the tab, one zero byte and the key, in hexadecimal.
+One file for each draft. The name is `<hash>.draft`, where the hash is the SHA-256 of the tab, one zero byte and the key, in hexadecimal. If the tab itself contains a zero byte, a zero byte, its length and one more zero byte come first.
 
 ```text
 {"bytes":106,"format":"webshell-draft","sha256":"…","version":1}

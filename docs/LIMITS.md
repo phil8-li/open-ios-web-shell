@@ -7,7 +7,7 @@ Every limit, and for each failure what the app and the page should do. How the p
 | What | Limit | What happens at the limit |
 | --- | --- | --- |
 | Tabs | 1 to 5 | `ShellConfig` throws `.destinations` |
-| One message of a page | 1,114,112 bytes, 32 levels deep | `too-large`, `invalid` |
+| One message of a page | 1,114,112 bytes, as many values, 32 levels of objects and lists | `too-large`, `invalid` |
 | Open requests of one page | 16 | `busy` |
 | App methods that ignore a cancellation and still run | 64 | New requests get `busy` |
 | Request `id`, `method`, draft `key` | 1 to 64, 1 to 128, 0 to 256 UTF-16 units | `invalid` |
@@ -15,6 +15,7 @@ Every limit, and for each failure what the app and the page should do. How the p
 | History of a released tab | 512 KiB | Only the address returns |
 | Load of the stored drafts | 2 s | The storage stays off until the shell is made again. Drafts work in memory. |
 | One write of a draft | 10 s | The page hears `memory` with `timeout` |
+| Editors of the page client with unsaved text | 1,000 for one page | `client.draft` throws a `RangeError`. An editor with nothing left to save makes room. |
 | Automatic recovery | 3 times in 60 s for one tab | Retry appears |
 | A shared page that does not run its script | 10 s, then one `navigationAckTimeout` | The tab bar goes back to the tab that the page shows |
 
@@ -49,8 +50,8 @@ Each `ShellRequestError` has one of these codes. The first 11 come from the app;
 | `stale-document` | The message is from a page that is not the current one | No | Nothing | Nothing. The new page asks for itself. |
 | `not-connected` | A request came before `shell.hello` | No | Nothing | Wait for `client.ready`. The client does this. |
 | `unsupported` | No such method, or drafts are off | No | Add the method to `methods`, or set `drafts` | Look in `client.info` before you show the button |
-| `invalid` | A field is missing or wrong, or the data is too deep | No, or your `decode` refused it | Correct the type that you decode | Correct the call. The message names the field. |
-| `too-large` | The message or the answer is over the limit | Yes, if the answer was too large | Return a reference in place of the data | Send less, or in parts |
+| `invalid` | A field is missing or wrong, or the data is too deep or no JSON, for example a `Date` or a `Map` | No, or your `decode` refused it | Correct the type that you decode | Correct the call. The message names the field. |
+| `too-large` | The message or the answer is over the limit, or a stored draft is over the draft limits of the app | Yes, if the answer was too large | Return a reference in place of the data | Send less, or in parts |
 | `busy` | Too many open requests, or your method said so | No | End your method when its task is cancelled | Wait for an answer, then ask again |
 | `inactive` | The page or the app is not in front | No | Add the method to `backgroundMethods` if it needs no screen | Ask again when the user is back |
 | `cancelled` | The page used its `AbortSignal` | Maybe | Stop the work in `withTaskCancellationHandler` | Nothing, or ask again |
@@ -79,7 +80,7 @@ A `rejected` message has one of these reasons. `onRejected` of the client gets i
 
 | `operation` | What it means | What the app does |
 | --- | --- | --- |
-| `load`, with a count of drafts | Some files were damaged, of a newer version, or over the limits. The others work. | Log it. Raise the limits if drafts did not fit. |
+| `load`, with a count of drafts | Some files were damaged, of a newer version, or over the limits. The others work. | Log it. Raise the limits if drafts did not fit, or remove these with `clearDraft`. [What the page sees](DRAFTS.md#when-the-storage-fails) |
 | `load`, other | Nothing was read. New drafts stay in memory, and the files stay as they are. | Tell the user. Make the shell again, for example after the first unlock. |
 | `save` | The text is in memory only. The next save tries again. | Tell the user that a restart loses it |
 | `remove` | The old text can be back at the next start | Remove it again |
@@ -92,17 +93,20 @@ A `rejected` message has one of these reasons. `onRejected` of the client gets i
 | `download` | If `isUserTap`, fetch the file yourself |
 | `httpStatus`, `unsupportedType` | Say that the page is not available |
 | `deniedByHost` | Nothing. Your `shouldAllowNavigation` refused it. |
+| `newWindow` | If `isUserTap`, open it in another app, or set `allowSameOriginPopupsInPlace` |
 | `unansweredTabChange` | Nothing. If it happens often, correct the page's `onNavigate`. |
 
-**`recoveryState(for:)`** gives a `ShellMemoryReason`.
+**`didLosePage`** gets a `ShellRecoveryState` when the system ended the process of a page. Its `reason` is `processTerminated` or `unsavedWebContentLost`.
+
+**`recoveryState(for:)`** gives the same type at any time. This is its `ShellMemoryReason`.
 
 | `reason` | What the app does |
 | --- | --- |
 | `active` | Nothing |
 | `processTerminated`, `loadFailed` | Nothing: Retry is on screen. Or set `recoversAutomatically`. |
 | `cleanViewEvicted` | Nothing. The tab comes back when the user selects it. |
-| `unsavedWebContentLost` | Tell the user that text of this tab is gone. If `hasInMemoryDraft`, an older draft exists. |
-| `draftCapacityRejected` | `saveDraft` was refused because of its size. Offer to shorten it. |
+| `unsavedWebContentLost` | Tell the user that text of this tab is gone. If `hasInMemoryDraft`, the app has a draft of this tab, with or without a key: look in `storedDrafts`. |
+| `draftCapacityRejected` | `saveDraft` was refused because of a [draft limit](#drafts). The text is still only in the page. Offer to shorten it or to remove another draft. |
 | `draftCapacityEvicted` | Only `ShellCoordinator` alone gives it. The controller drops no draft. |
 | `shellTornDown`, `unknownDestination` | Correct the caller |
 

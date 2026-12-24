@@ -4,7 +4,7 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 ## 0.2.0
 
-Text of a page survives Back, a released tab, a killed web process and, with file storage, a restart of the app. Pages can ask the app for something and get one answer. Apps and pages for 0.1.0 work without a change. [How to upgrade and go back](docs/MIGRATION.md)
+Text of a page survives Back, a released tab, a killed web process and, with file storage, a restart of the app. Pages can ask the app for something and get one answer. Code for 0.1.0 compiles without a change, and its pages work, with three exceptions: a repeated `action` without `seq`, a message over 1,114,112 bytes and a link with `download` are refused now. [How to upgrade and go back](docs/MIGRATION.md)
 
 ### Added
 
@@ -13,12 +13,13 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 - **Drafts of pages.** `ShellDraftOptions`, `DraftPersistence` and `FileDraftStorage`. Each draft has a revision, so a late save becomes a conflict and overwrites nothing. A limit refuses text and never deletes it. [Guide](docs/DRAFTS.md)
 - On `WebShellController`: `storedDrafts`, `draft(for:key:)`, `clearDraft(for:key:)`, `removeAllDrafts()` and `metrics`.
 - **Released tabs return** with their history and scroll position. A tab whose draft has all its text can be released. [Rules](docs/WEBVIEWS.md)
-- `NavigationProvider.didRefuseNavigation` with `NavigationRefusal` reports each refused load of a page.
+- `NavigationProvider.didRefuseNavigation` with `NavigationRefusal` reports each refused load of a page, also a link of your own site that asks for a new window.
+- `NavigationProvider.didLosePage` says that the system ended the process of a page, and if text was lost with it. It comes before the page loads again.
 - `ShellOptions`: `drafts`, `requestProvider`, `websiteDataStore`, `recoversAutomatically`, `texts`. `Destination.symbolName`, `ShellDeepLink.keepsPage`, `NavigationPolicy.subframe`, `TextMetrics`.
 - Version 2 pages get a `rejected` message when the app did not act on one of their messages.
 - The commands `test:smoke`, `test:regression`, `test:integration`, `test:performance`, `test:stress`, `test:soak` and `test:compatibility`. `stress.mjs` has `--self-test` and `--minutes`.
-- Swift tests that run the shell with a real `WKWebView` on macOS, and simulator tests for the example app that have no result yet.
-- `Example/serve.mjs`. The example saves its notes, shares text, and asks before it opens another site.
+- Swift tests that run the shell with a real `WKWebView` on macOS, and [simulator tests](docs/COMPATIBILITY.md#what-was-tested) for the example app.
+- `Example/serve.mjs`. The example saves its notes, shares text, asks before it opens another site, and has a symbol for each tab. Its controls are at least 44 points high, and its text follows the text size of the user.
 - Pages for the [API](docs/API.md), [limits and errors](docs/LIMITS.md), [examples](docs/EXAMPLES.md), [migration](docs/MIGRATION.md), [compatibility](docs/COMPATIBILITY.md), [performance](docs/PERFORMANCE.md) and [troubleshooting](docs/TROUBLESHOOTING.md). A test checks their samples, links and names.
 
 ### Changed
@@ -26,6 +27,9 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 - **A version 2 `action` without `seq` that repeats the last `revision` and `id` is refused.** Send `seq`.
 - A page message over 1,114,112 bytes is refused.
 - A link with `download` keeps the page and is reported. It replaced the page before.
+- **The `viewport` message counts only what covers the web view.** `width` and `height` are the size of the web view, and `top`, `right`, `bottom` and `left` are the part of the safe area inside it. The web view lies between the title bar and the tab bar, so these four are 0. In 0.1.0 a page that used them as padding had an empty band of 44 points at the top.
+- A tab stays in memory while a page behind Back holds text that no draft has. Text sent with a form (POST) does not count.
+- `requests` and `drafts` are capability names of the shell now. The page sees them only if the app has the provider.
 - A shared tab without a bridge returns to its last page, not to its first one.
 - A page that connects while the app is not active is told so.
 - The TypeScript model does what the Swift state machine does: loads can start while the app is inactive, the background ends only an unfinished recovery and Back, a new page clears focus and selection, and a process that ends during a load recovers to that address.
@@ -34,6 +38,8 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 ### Fixed
 
 - After Back, the app refused all messages of a page. It keeps its bridge now.
+- In a shared web view, Back wrote the address of the page to the tab that the user left.
+- Text in a frame of the page did not keep its tab in memory.
 - A deep link to the open page reloaded it and lost typed text.
 - A restored page with text could be released as if it were empty.
 - A shared page with unsaved text was replaced when it did not answer a tab change in time.

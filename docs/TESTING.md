@@ -44,8 +44,8 @@ Files in `fixtures/` are read by both languages. After a change of the state mac
 
 | Subject | Where it is tested |
 | --- | --- |
-| Tab bar, swipe back, rotation, automatic accessibility audit | `Example/DemoUITests` in the job `simulator`. No result yet. The job may fail without failing the workflow. |
-| Software keyboard, input methods, VoiceOver, real suspension and memory pressure, frame rate, energy, a signed build | Only on a phone, with the list below |
+| Tab bar, place of the page between the bars, Back, swipe back, rotation, a restart of the app, automatic accessibility audit, controls of at least 44 points | `Example/DemoUITests` in the job `simulator`. [Results](COMPATIBILITY.md#what-was-tested). The job may fail without failing the workflow until all its tests are green. |
+| Software keyboard, input methods, dictation, paste, VoiceOver, Dynamic Type, Reduce Motion, split view, real suspension and memory pressure, frame rate, energy, a signed build | Only on a phone, with the list below |
 
 Times from Node.js or from WebKit on macOS say nothing about a phone.
 
@@ -133,7 +133,15 @@ Execute these checks on a real iPhone running iOS 16+ and record exact device mo
 5. Open a native sheet (`Note info sheet`) and dismiss it with **Done**; confirm VoiceOver focus returns predictably to the page.
 6. Stop the HTTPS server and reload; confirm the Retry button is focusable, announces cleanly, and restores content after restarting the server.
 
-### 6. Instruments leak, observer, and RSS profiling
+### 6. Text size, motion, dictation, paste and split view
+
+1. Set the largest text size (Settings -> Accessibility -> Display & Text Size -> Larger Text). In each tab confirm that the page text grows, that no text is cut, and that Retry wraps onto more lines. The labels of the tab bar do not grow; hold one and confirm that iOS shows it large.
+2. Turn on Reduce Motion (Settings -> Accessibility -> Motion). Change tabs, go back with the button and with a swipe, and open a sheet. Confirm that each ends on the right page.
+3. Focus the `Notes` editor, dictate two sentences, and stop. Confirm that the text is there once, and that the status reaches **Saved on this iPhone**.
+4. Copy a long text in another app and paste it into `Notes`. Confirm that all of it is there and saved, or that the status says how many bytes are too many.
+5. Run `Demo` on an iPad in Split View and change the width. The package does not support iPad windows, so record only what happens to the text and to the size that the page receives.
+
+### 7. Instruments leak, observer, and RSS profiling
 
 1. Profile a Release-configured build (with your HTTPS origin, `allowLoopback: false`) using Xcode Instruments **Leaks**, **Allocations**, and **Core Animation** templates on a physical iPhone (60 Hz and 120 Hz ProMotion hardware).
 2. Perform 50+ rapid tab switches across all 5 destinations (both per-tab and shared modes), plus 10 rotations with keyboard open and 5 sheet presentations.

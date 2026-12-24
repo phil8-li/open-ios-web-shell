@@ -36,15 +36,18 @@ WebKit ends the process of a released tab in its own time. That took from under 
 | The page | Released? |
 | --- | --- |
 | The user typed nothing | Yes |
-| The user typed, and no draft has the text | No |
+| The user typed, and no draft has the text | No. Text in a frame of the page counts too. |
+| The user typed on a page behind Back, and no draft has the text | No, unless the page sent it with a form (POST) |
 | The page saved a draft, but can hold more text | No |
 | The page saved a draft with `clean: true` (in the client: `coversPage: true`) | Yes. One more edit ends this. |
 | The app saved a draft with `saveDraft(_:for:)` and the page did not | No. The page cannot load that draft by itself. |
 | It is loading, or came with Back and did not say yet which document it is | No |
 
-Set `coversPage` only if the user can type nowhere else on that page. The shell sees `input`, `change` and `compositionstart` events, and the keyboard. It cannot see text that a script changes without an event, or a drawing on a canvas. Save that text as a draft yourself.
+Set `coversPage` only if the user can type nowhere else on that page. The shell sees `input`, `change` and `compositionstart` events, and the keyboard. It sees them in frames too, because rich text editors often use one. It cannot see text that a script changes without an event, or a drawing on a canvas. Save that text as a draft yourself.
 
-What returns after a release: the address, the scroll position, the pages behind Back, and each draft that the page loads again. What does not return: script variables, open menus, and form fields without a draft. Pages behind Back load again, so text in them that no draft has is gone. If the history of a tab is over 512 KiB, or WebKit does not accept it, only the address returns. The history stays in memory. It is not written to disk, because it contains addresses and has no stable format.
+WebKit keeps only a few pages behind Back, and it does not say when it drops one. So a tab can stay in memory for text that is gone already, until the user returns to that page or opens 16 more. Save drafts with `coversPage` to avoid this.
+
+What returns after a release: the address, the scroll position, the pages behind Back, and each draft that the page loads again. What does not return: script variables, open menus, and form fields without a draft. If the history of a tab is over 512 KiB, or WebKit does not accept it, only the address returns. The history stays in memory. It is not written to disk, because it contains addresses and has no stable format.
 
 ## Back and Forward
 
@@ -60,7 +63,7 @@ The shell remembers 16 such pages for each web view. An older one still opens wi
 func didRefuseNavigation(_ refusal: NavigationRefusal) {
   guard refusal.isUserTap, let url = refusal.url else { return }
   switch refusal.reason {
-  case .untrustedOrigin, .externalScheme, .download: askBeforeOpening(url)
+  case .untrustedOrigin, .externalScheme, .download, .newWindow: askBeforeOpening(url)
   case .httpStatus, .unsupportedType: showMessage("This page is not available.")
   case .deniedByHost, .unansweredTabChange: break
   }
@@ -70,6 +73,8 @@ func didRefuseNavigation(_ refusal: NavigationRefusal) {
 - `isUserTap` is `true` only for a followed link. A redirect, a script and an HTTP error give `false`. Do not open another app without a tap. A script that clicks a link looks like a tap, so ask first.
 - The address comes from the page. Check it before you open it, and do not log it: `mailto:` and `tel:` addresses are private data.
 - An HTTPS link to another site that asks for a new window goes to `didRequestExternalURL`, as before, and not to `didRefuseNavigation`.
+- A link of your own site that asks for a new window has the reason `newWindow`. Set `allowSameOriginPopupsInPlace` if such links should open in the tab.
+- A page that is not on screen cannot ask for a window. The shell counts the attempt in `refusedNavigations` and does not call the app.
 
 Frames inside a page may also load `srcdoc`, `about:blank` and `blob:` documents of a trusted origin, so a page can show generated HTML in a sandboxed frame. Such a frame cannot use the bridge. `shouldAllowNavigation` can refuse it.
 
@@ -89,7 +94,16 @@ Retry loads the last address and keeps the history and the scroll position. WebK
 
 With `recoversAutomatically`, the visible tab loads again without a tap, at most 3 times in 60 seconds. Then Retry appears. In the background it waits until the app is active, and then does nothing if the user or a deep link has loaded the tab already.
 
-`recoveryState(for:)` gives `unsavedWebContentLost` for each tab whose text no draft had, also when an older draft exists. Drafts are the only text that survives; see [Drafts](DRAFTS.md).
+`NavigationProvider.didLosePage` tells the app at once, before Retry appears or the page loads again:
+
+```swift
+func didLosePage(_ state: ShellRecoveryState) {
+  guard state.reason == .unsavedWebContentLost else { return }
+  showMessage("Text that was not saved is gone.")   // state.hasInMemoryDraft: an older draft exists
+}
+```
+
+The shell calls it for the tab in the web view, and also for each other tab whose text ended with it: a shared page can hold text for several tabs. `recoveryState(for:)` says the same until the tab has a page again, so with `recoversAutomatically` it is too late to ask there. The text of pages behind Back counts too. Drafts are the only text that survives; see [Drafts](DRAFTS.md).
 
 ## Messages that the app did not act on
 
