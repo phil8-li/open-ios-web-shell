@@ -44,7 +44,7 @@ Files in `fixtures/` are read by both languages. After a change of the state mac
 
 | Subject | Where it is tested |
 | --- | --- |
-| Tab bar, place of the page between the bars, Back, swipe back, rotation, a restart of the app, automatic accessibility audit, controls of at least 44 points | `Example/DemoUITests` in the job `simulator`. [Results](COMPATIBILITY.md#what-was-tested). The job may fail without failing the workflow until all its tests are green. |
+| Tab bar, place of the page between the bars, Back, swipe back, rotation, a restart of the app, automatic accessibility audit, controls of at least 44 points | `Example/DemoUITests` in the job `simulator`. [Results](COMPATIBILITY.md#what-was-tested). It runs on iOS 18 and on the newest iOS of the build server. |
 | Software keyboard, input methods, dictation, paste, VoiceOver, Dynamic Type, Reduce Motion, split view, real suspension and memory pressure, frame rate, energy, a signed build | Only on a phone, with the list below |
 
 Times from Node.js or from WebKit on macOS say nothing about a phone.

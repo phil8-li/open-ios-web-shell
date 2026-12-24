@@ -11,8 +11,8 @@ For the next maintainer. The rules for a change are in [AGENTS.md](../AGENTS.md)
 
 ## Look at these first
 
-1. **The first run of the workflow.** `swift test` now opens real pages on `macos-15`, where WebKit is older than on the development machine. A failure there can be a real difference between WebKit versions.
-2. **The job `simulator`.** Its [last run](COMPATIBILITY.md#what-was-tested) passed 8 of 10 tests. The tests are written without Xcode, so read the log of each run. If the swipe test fails, its message and the lines with `SWIPE` say in which of five setups the swipe goes back. Remove `continue-on-error` when all tests are green.
+1. **The job `swift`.** It opens real pages on `macos-15`, where WebKit is older than on the development machine. It has found real differences between the two. A failure there can be one more.
+2. **The job `simulator`.** It runs on iOS 18 and on the newest iOS of the build server, and it must pass. [Results](COMPATIBILITY.md#what-was-tested). A test that failed is tried again, so read the log also when the job is green. The swipe test is skipped only if the same swipe does nothing in a plain `WKWebView`. If it fails, its message and the lines with `SWIPE` say in which of five setups the swipe goes back.
 3. **Times on a quiet machine:** the change to a tab in memory, the return to a released tab, and the draft files.
 
 ## Release
