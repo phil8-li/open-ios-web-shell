@@ -123,7 +123,7 @@ The app is the trusted side. Checks in the page help you find mistakes. They do 
 
 - Text of the last second can be lost when a process ends. The client saves 250 ms after a change and at most 1 s after the first one.
 - One draft has at most 65,536 bytes of UTF-8 unless you raise the limit. [All limits and errors](docs/LIMITS.md)
-- Most tests use WebKit on macOS, and a few run in an iPhone simulator. Nothing was tested on an iPhone: not the keyboard, VoiceOver, Dynamic Type, suspension or memory pressure. [What was tested where](docs/COMPATIBILITY.md#what-was-tested)
+- Most tests use WebKit on macOS, and a few run in an iPhone simulator. Swipe back is cancelled in the simulator, and the cause is not known yet; the Back button works. Nothing was tested on an iPhone: not the keyboard, VoiceOver, Dynamic Type, suspension or memory pressure. [What was tested where](docs/COMPATIBILITY.md#what-was-tested)
 - Website data stays in memory unless you give a store with `websiteDataStore`.
 
 ## Documentation

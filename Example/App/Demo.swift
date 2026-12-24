@@ -224,6 +224,9 @@ private struct DemoRequestProvider: RequestProvider {
 private struct DemoRootView: View {
   @StateObject private var holder = DemoShellHolder()
 
+  /// For the UI tests.
+  private static let isBridgeOff = ProcessInfo.processInfo.arguments.contains("-NoBridge")
+
   private var originConfig: (origin: String, allowLoopback: Bool, allowsDemoBridge: Bool) {
     #if DEBUG
       let args = ProcessInfo.processInfo.arguments
@@ -303,7 +306,7 @@ private struct DemoRootView: View {
         origin: config.origin,
         allowLoopback: config.allowLoopback,
         sharedWebView: holder.sharedWebView,
-        enableBridge: holder.enableBridge && config.allowsDemoBridge,
+        enableBridge: holder.enableBridge && config.allowsDemoBridge && !Self.isBridgeOff,
         holder: holder
       )
       .id("\(config.origin)-\(holder.sharedWebView)-\(holder.enableBridge && config.allowsDemoBridge)")
@@ -457,12 +460,32 @@ private struct ShellContainer: UIViewControllerRepresentable {
         )
       }
       let controller = makeWebShell(config, options: options)
+      #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-NoPopGestures") {
+          turnOffPopGestures(controller)
+        }
+      #endif
       holder.shell = controller as? WebShellController
       return controller
     } catch {
       return makeFallbackController(message: error.localizedDescription)
     }
   }
+
+  #if DEBUG
+    /// Only for the swipe comparison of the UI tests. iOS 26 has a second pop gesture, which the SDK of
+    /// Xcode 16 does not name.
+    private func turnOffPopGestures(_ controller: UITabBarController) {
+      for case let page as UINavigationController in controller.viewControllers ?? [] {
+        page.loadViewIfNeeded()
+        page.interactivePopGestureRecognizer?.isEnabled = false
+        let name = "interactiveContentPopGestureRecognizer"
+        if page.responds(to: NSSelectorFromString(name)) {
+          (page.value(forKey: name) as? UIGestureRecognizer)?.isEnabled = false
+        }
+      }
+    }
+  #endif
 
   func updateUIViewController(_ controller: UITabBarController, context: Context) {}
 

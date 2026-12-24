@@ -58,12 +58,12 @@ final class DemoUITests: XCTestCase {
   /// only the distance decides and not the speed.
   private func swipeFromLeftEdge(
     _ app: XCUIApplication, start: Double = 0, to end: Double,
-    velocity: XCUIGestureVelocity = .default, press: TimeInterval = 0.1
+    velocity: XCUIGestureVelocity = .default, hold: TimeInterval = 0.3
   ) {
     app.coordinate(withNormalizedOffset: CGVector(dx: start, dy: 0.6)).press(
-      forDuration: press,
+      forDuration: 0.1,
       thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: end, dy: 0.6)),
-      withVelocity: velocity, thenHoldForDuration: 0.3)
+      withVelocity: velocity, thenHoldForDuration: hold)
   }
 
   func testFiveTabsOpen() throws {
@@ -176,25 +176,28 @@ final class DemoUITests: XCTestCase {
   /// A retry of the test does not ask again.
   private static var swipeReport: String?
 
-  /// Runs only after a failure. It says who is wrong: the same swipes in a web view of WebKit alone, in
-  /// one between a title bar and a tab bar of UIKit, and in the shell.
+  /// Runs only after a failure. It changes one thing at a time to find who cancels the gesture: the
+  /// script, UIKit's bars, UIKit's own pop gestures, or the messages of the shell.
   private func whatSwipesWork() -> String {
     let places: [(name: String, arguments: [String])] = [
       ("WebKit alone", ["-PlainWebView", "full"]), ("WebKit between bars", ["-PlainWebView", "bars"]),
-      ("shell", []),
+      ("shell", []), ("shell without pop gestures", ["-NoPopGestures"]),
+      ("shell without bridge", ["-NoBridge"]),
     ]
-    let swipes: [(start: Double, velocity: XCUIGestureVelocity, press: TimeInterval)] = [
-      (0, .fast, 0), (0.01, .default, 0.5),
+    let swipes: [(name: String, velocity: XCUIGestureVelocity, hold: TimeInterval)] = [
+      ("rest at the end", .default, 0.3), ("fast, no rest", .fast, 0),
     ]
     var lines: [String] = []
     for place in places {
-      for (start, velocity, press) in swipes {
+      for swipe in swipes {
         let app = launchDemo(extraArguments: place.arguments)
-        // Without the app, the page has its own tab bar, and it covers the lower links.
-        openGuideFromHome(app, link: place.arguments.isEmpty ? "Open Guide in this tab" : "Guide")
-        swipeFromLeftEdge(app, start: start, to: 0.9, velocity: velocity, press: press)
+        // Without the bridge, the page has its own tab bar, and it covers the lower links.
+        let hasBridge = !place.arguments.contains { ["-PlainWebView", "-NoBridge"].contains($0) }
+        openGuideFromHome(app, link: hasBridge ? "Open Guide in this tab" : "Guide")
+        swipeFromLeftEdge(app, to: 0.9, velocity: swipe.velocity, hold: swipe.hold)
         let isBack = app.staticTexts["Field notes"].waitForExistence(timeout: 5)
-        lines.append("\(place.name), from \(start), press \(press) s: \(isBack ? "back" : "nothing")")
+        lines.append("\(place.name), \(swipe.name): \(isBack ? "back" : "cancelled")")
+        print("SWIPE \(lines[lines.count - 1])")
       }
     }
     return lines.joined(separator: "; ")
