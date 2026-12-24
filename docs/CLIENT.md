@@ -50,7 +50,7 @@ try {
   const result = await client.request(
     "share",
     { text: "Summary" },
-    { signal: controller.signal, timeoutMs: 10_000 },
+    { signal: controller.signal, timeoutMs: 300_000 }, // the user needs time
   )
   showShared(result)
 } catch (error) {

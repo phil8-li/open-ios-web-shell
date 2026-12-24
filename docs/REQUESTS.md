@@ -22,7 +22,8 @@ options.requestProvider = Actions()
 ```
 
 ```js
-const { shared } = await client.request("share", { text: "Hello" })
+// The user needs time, so wait longer than the default of 30 seconds.
+const { shared } = await client.request("share", { text: "Hello" }, { timeoutMs: 300_000 })
 ```
 
 On iPad, also give the sheet a source view.

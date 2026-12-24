@@ -105,7 +105,7 @@ This was a defect of 0.1.0: the app refused each message of the page. [Update th
 
 ## `npm install` puts the package in another folder
 
-npm looks for the nearest parent folder with a `package.json`. Run `npm init -y` in your folder first.
+npm looks for the nearest parent folder with a `package.json` or a `node_modules` folder. Run `npm init -y` in your folder first.
 
 ## `swift test` stops with "Killed: 9"
 
