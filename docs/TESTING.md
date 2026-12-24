@@ -114,7 +114,7 @@ Execute these checks on a real iPhone running iOS 16+ and record exact device mo
 2. Navigate back with the edge-swipe gesture or native Back button.
 3. Confirm the restored page keeps its typed text and scroll position AND that bridge calls (haptic, sheet, draft save, or `Share note`) still work immediately without reloading.
 4. Start a left-edge swipe back, drag partway, and release to cancel; confirm the current page, scroll position, and focused text input stay intact.
-5. Tap `https://foreign.example` and confirm the page does not leave the app silently and the host prompts **"Open in Safari?"**.
+5. Tap **Blocked external link** on `Home` and confirm the page does not leave the app silently and the host prompts **"Open in Safari?"**.
 
 ### 4. Low-memory tab release and WebContent termination recovery
 

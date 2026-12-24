@@ -24,7 +24,7 @@ Run `Demo` on an iPhone simulator and try this:
 
 1. Write in Notes until it says "Saved on this iPhone". Stop the app and start it again. The text is back.
 2. Open Guide from a link and go back. Haptics and sheets of the page still work.
-3. Tap the link to `foreign.example` in Home. The app asks before it opens Safari.
+3. Tap "Blocked external link" in Home. The app asks before it opens Safari.
 4. Stop the server and open another tab. Tap Retry after you start the server again.
 5. Change between "Per-Tab" and "Shared" at the top, and switch the bridge off. The web tab bar appears when the app does not control it.
 
