@@ -21,7 +21,7 @@
 
     <section class="card" id="latest">
       <h1>Draft editor</h1>
-      <p class="muted" data-draft-intro>Edit a separate note per tab. When served with <code>node Example/serve.mjs</code> inside the native app, this editor saves drafts through <code>/lib/client.js</code> so they survive a killed page and an app restart.</p>
+      <p class="muted" data-draft-intro>Each tab has its own note. In the app, this editor saves its draft with the page client, so the text survives a killed page and an app restart.</p>
 
       <div class="card" data-draft-restore hidden role="region" aria-label="Saved draft">
         <p data-draft-restore-text></p>
@@ -43,7 +43,7 @@
       <textarea id="notes-draft" data-draft data-draft-tab="notes" rows="7" placeholder="Capture offline field notes…">Sample log:
 - North creek gauge: 1.4 m
 - Canopy visibility: high</textarea>
-      <p class="muted" data-draft-status role="status" aria-live="polite">Max 65,536 UTF-8 bytes (page memory only unless served via Example/serve.mjs).</p>
+      <p class="muted" data-draft-status role="status" aria-live="polite">Max 65,536 UTF-8 bytes (in page memory only, without the page client).</p>
       <div class="row">
         <button type="button" data-action="open-sheet" data-sheet-id="note-info">Note info sheet</button>
         <button type="button" data-share-note hidden>Share note</button>

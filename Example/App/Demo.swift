@@ -243,8 +243,10 @@ private struct DemoRootView: View {
 
   var body: some View {
     #if DEBUG
-      if ProcessInfo.processInfo.arguments.contains("-PlainWebView") {
-        PlainWebView(url: URL(string: originConfig.origin)!)
+      let arguments = ProcessInfo.processInfo.arguments
+      if arguments.contains("-PlainWebView") {
+        PlainWebView(url: URL(string: originConfig.origin)!, hasBars: arguments.contains("bars"))
+          .ignoresSafeArea()
       } else {
         shellBody
       }
@@ -491,18 +493,33 @@ private struct ShellContainer: UIViewControllerRepresentable {
 }
 
 #if DEBUG
-  /// The same pages in a web view of WebKit alone. The UI tests swipe here too, to tell a fault of the
-  /// shell from one of the test or the system.
-  private struct PlainWebView: UIViewRepresentable {
+  /// The same pages without the shell: a web view of WebKit that fills the screen, or one between the
+  /// bars of UIKit. The UI tests swipe here too, to tell a fault of the shell from one of the test.
+  private struct PlainWebView: UIViewControllerRepresentable {
     let url: URL
+    let hasBars: Bool
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIViewController(context: Context) -> UIViewController {
       let web = WKWebView()
       web.allowsBackForwardNavigationGestures = true
       web.load(URLRequest(url: url))
-      return web
+      let page = UIViewController()
+      web.translatesAutoresizingMaskIntoConstraints = false
+      page.view.addSubview(web)
+      let area = page.view.safeAreaLayoutGuide
+      NSLayoutConstraint.activate([
+        web.topAnchor.constraint(equalTo: area.topAnchor),
+        web.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+        web.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+        web.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+      ])
+      guard hasBars else { return page }
+      page.title = "Plain"
+      let tabs = UITabBarController()
+      tabs.viewControllers = [UINavigationController(rootViewController: page)]
+      return tabs
     }
 
-    func updateUIView(_ web: WKWebView, context: Context) {}
+    func updateUIViewController(_ page: UIViewController, context: Context) {}
   }
 #endif

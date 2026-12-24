@@ -151,9 +151,9 @@
           linkItem("./guide.html#back-check", "Open Guide #back-check", " (same-origin fragment)"),
           linkItem("./notes.html?from=deeplink#templates", "Deep-link preview: Notes #templates"),
           linkItem("./tasks.html?filter=open", "Deep-link preview: Open tasks"),
-          linkItem("./guide.html#popup-target", "Same-origin popup (target=\"_blank\")", null, { blank: true }),
-          linkItem("https://foreign.example", "Blocked external link (https://foreign.example)"),
-          linkItem("https://foreign.example/popup", "Blocked external popup (target=\"_blank\")", null, { blank: true }),
+          linkItem("./guide.html#popup-target", "Link of this site that asks for a new window", null, { blank: true }),
+          linkItem("https://foreign.example", "Blocked external link"),
+          linkItem("https://foreign.example/popup", "Blocked external link that asks for a new window", null, { blank: true }),
         ]),
       ]));
       wrap.appendChild(el("section", { className: "card", id: "viewport-section" }, [
@@ -206,7 +206,7 @@
     } else if (tab === "notes") {
       const notesSection = el("section", { className: "card", id: "latest" }, [
         el("h1", { textContent: "Draft editor" }),
-        el("p", { className: "muted", textContent: "Edit a separate note per tab. When served with Example/serve.mjs inside the native app, Notes saves drafts through /lib/client.js so they survive a killed page and an app restart." }),
+        el("p", { className: "muted", textContent: "Each tab has its own note. In the app, this editor saves its draft with the page client, so the text survives a killed page and an app restart." }),
         el("div", { className: "card", "data-draft-restore": "", hidden: true, role: "region", "aria-label": "Saved draft" }, [
           el("p", { "data-draft-restore-text": "" }),
           el("div", { className: "row" }, [
@@ -223,7 +223,7 @@
         ]),
         el("label", { for: "notes-draft", textContent: "Draft (notes)" }),
         el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", placeholder: "Capture offline field notes…", textContent: drafts.has("notes") ? getDraft("notes") : "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
-        el("p", { className: "muted", "data-draft-status": "", role: "status", "aria-live": "polite", textContent: "Max 65,536 UTF-8 bytes (page memory only unless served via Example/serve.mjs)." }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", "aria-live": "polite", textContent: "Max 65,536 UTF-8 bytes (in page memory only, without the page client)." }),
         el("div", { className: "row" }, [
           el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "note-info", textContent: "Note info sheet" }),
           el("button", { type: "button", "data-share-note": "", hidden: true, textContent: "Share note" }),
@@ -248,11 +248,11 @@
         .catch(() => {});
     } else if (tab === "tasks") {
       const items = [
-        "Type a draft on Home, switch across all 5 tabs, and return.",
-        "Follow a same-origin link and a #fragment anchor.",
-        "Tap https://foreign.example and confirm it is blocked.",
+        "Type a draft on Home, open all 5 tabs, and return.",
+        "Follow a link to another page and a link within a page.",
+        "Tap the external link on Home and confirm that it is blocked.",
         "Start and cancel a swipe-back gesture without losing focus.",
-        "Confirm web tab bar stays visible until native v2 confirms chrome takeover.",
+        "Confirm that the web tab bar stays until the app shows its own.",
         "Trigger Retry after stopping and restarting the local server.",
       ];
       const list = el("ul", { className: "task-list" }, items.map((labelText, idx) => {
@@ -279,7 +279,7 @@
     } else {
       wrap.appendChild(el("section", { className: "card" }, [
         el("h1", { textContent: "Bridge & chrome diagnostics" }),
-        el("p", { className: "muted", textContent: "The bottom web tab bar hides only after a native v2 handshake grants chrome and delivers { type: \"chrome\", status: \"confirmed\" } on the active committed epoch." }),
+        el("p", { className: "muted", textContent: "The web tab bar at the bottom hides only after the app says that its own tab bar is on screen." }),
         el("dl", { className: "kv" }, [
           kvItem("Active tab", "activeTab", "settings"),
           kvItem("Epoch", "epoch", "none"),

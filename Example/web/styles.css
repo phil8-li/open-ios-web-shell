@@ -107,7 +107,7 @@ header.topbar {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
-  font-size: 0.78rem;
+  font-size: 0.85rem;
 }
 
 .badge {
@@ -300,7 +300,7 @@ ul.links {
 }
 .kv dt {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.85rem;
 }
 .kv dd {
   margin: 0;
@@ -314,7 +314,7 @@ ul.links {
   background: var(--surface-alt);
   border-radius: 8px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.8rem;
+  font-size: 0.85rem;
   max-height: 11rem;
   overflow-y: auto;
 }

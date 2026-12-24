@@ -47,8 +47,8 @@ final class DemoUITests: XCTestCase {
     waitFor("exists == false", app.keyboards.firstMatch)
   }
 
-  private func openGuideFromHome(_ app: XCUIApplication) {
-    let link = app.links["Open Guide in this tab"]
+  private func openGuideFromHome(_ app: XCUIApplication, link name: String = "Open Guide in this tab") {
+    let link = app.links[name]
     XCTAssertTrue(link.waitForExistence(timeout: 10))
     link.tap()
     XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 10))
@@ -57,10 +57,11 @@ final class DemoUITests: XCTestCase {
   /// Presses at the left edge, drags to `end` (a part of the width) and lets go after a rest, so that
   /// only the distance decides and not the speed.
   private func swipeFromLeftEdge(
-    _ app: XCUIApplication, start: Double = 0, to end: Double, velocity: XCUIGestureVelocity = .default
+    _ app: XCUIApplication, start: Double = 0, to end: Double,
+    velocity: XCUIGestureVelocity = .default, press: TimeInterval = 0.1
   ) {
     app.coordinate(withNormalizedOffset: CGVector(dx: start, dy: 0.6)).press(
-      forDuration: 0.1,
+      forDuration: press,
       thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: end, dy: 0.6)),
       withVelocity: velocity, thenHoldForDuration: 0.3)
   }
@@ -167,24 +168,36 @@ final class DemoUITests: XCTestCase {
 
     swipeFromLeftEdge(app, to: 0.9)
     guard !app.staticTexts["Field notes"].waitForExistence(timeout: 10) else { return }
-    XCTFail("The swipe did not go back. \(whatSwipesWork())")
+    let report = Self.swipeReport ?? whatSwipesWork()
+    Self.swipeReport = report
+    XCTFail("The swipe did not go back. \(report)")
   }
 
-  /// Runs only after a failure. It says whether the test or the shell is wrong: other ways to swipe in
-  /// the shell, and the same swipe in a web view of WebKit alone.
+  /// A retry of the test does not ask again.
+  private static var swipeReport: String?
+
+  /// Runs only after a failure. It says who is wrong: the same swipes in a web view of WebKit alone, in
+  /// one between a title bar and a tab bar of UIKit, and in the shell.
   private func whatSwipesWork() -> String {
-    let ways: [(isPlain: Bool, start: Double, velocity: XCUIGestureVelocity)] = [
-      (true, 0, .default), (true, 0.02, .default),
-      (false, 0, .fast), (false, 0.01, .default), (false, 0.02, .default),
+    let places: [(name: String, arguments: [String])] = [
+      ("WebKit alone", ["-PlainWebView", "full"]), ("WebKit between bars", ["-PlainWebView", "bars"]),
+      ("shell", []),
     ]
-    return ways.map { way in
-      let app = launchDemo(extraArguments: way.isPlain ? ["-PlainWebView"] : [])
-      openGuideFromHome(app)
-      swipeFromLeftEdge(app, start: way.start, to: 0.9, velocity: way.velocity)
-      let isBack = app.staticTexts["Field notes"].waitForExistence(timeout: 5)
-      return "\(way.isPlain ? "WebKit alone" : "Shell") from \(way.start) at "
-        + "\(way.velocity.rawValue) pt/s: \(isBack ? "back" : "nothing")"
-    }.joined(separator: "; ")
+    let swipes: [(start: Double, velocity: XCUIGestureVelocity, press: TimeInterval)] = [
+      (0, .fast, 0), (0.01, .default, 0.5),
+    ]
+    var lines: [String] = []
+    for place in places {
+      for (start, velocity, press) in swipes {
+        let app = launchDemo(extraArguments: place.arguments)
+        // Without the app, the page has its own tab bar, and it covers the lower links.
+        openGuideFromHome(app, link: place.arguments.isEmpty ? "Open Guide in this tab" : "Guide")
+        swipeFromLeftEdge(app, start: start, to: 0.9, velocity: velocity, press: press)
+        let isBack = app.staticTexts["Field notes"].waitForExistence(timeout: 5)
+        lines.append("\(place.name), from \(start), press \(press) s: \(isBack ? "back" : "nothing")")
+      }
+    }
+    return lines.joined(separator: "; ")
   }
 
   func testRotationWithKeyboardOpen() throws {
@@ -215,30 +228,24 @@ final class DemoUITests: XCTestCase {
       XCTAssertTrue(
         app.staticTexts["Field Workspace · \(name)"].waitForExistence(timeout: 10), name)
       problems += smallControls(app).map { "\(name): \($0)" }
-      let bars = [app.navigationBars.firstMatch.frame, app.tabBars.firstMatch.frame]
       try app.performAccessibilityAudit { issue in
         // The audit can name an element that the test does not find again.
         let element = issue.element.flatMap { $0.exists ? $0 : nil }
-        let frame = element?.frame ?? .null
-        let line = "\(name): \(issue.compactDescription) [\(issue.auditType.rawValue)] "
-          + "'\(element?.label ?? "not found")' \(frame) \(issue.detailedDescription)"
-        // UIKit draws both bars in system colors, and shows a large title in place of larger text when
-        // the user holds a tab. The shell sets neither.
-        let isSystemBar = element != nil && bars.contains { $0.contains(frame) }
-          && (issue.auditType == .contrast || issue.auditType == .dynamicType)
-        print("AUDIT \(isSystemBar ? "ignored" : "problem") \(line)")
-        if !isSystemBar { problems.append(line) }
+        let line = "\(name): \(issue.compactDescription) '\(element?.label ?? "not found")' "
+          + "\(element?.frame ?? .null) \(issue.detailedDescription)"
+        print("AUDIT \(line)")
+        problems.append(line)
         return true
       }
     }
     XCTAssertEqual(problems, [], "\(problems.count) problems")
   }
 
-  /// The audit does not always say which control it means.
+  /// The audit accepts less than the 44 points of Apple's guidelines. Links are missing here: WebKit
+  /// gives only the line of text as the frame of a link, without the padding that also takes the tap.
   private func smallControls(_ app: XCUIApplication) -> [String] {
     let page = app.webViews.firstMatch
-    return [page.buttons, page.links, page.switches, page.checkBoxes]
-      .flatMap(\.allElementsBoundByIndex)
+    return [page.buttons, page.switches].flatMap(\.allElementsBoundByIndex)
       .filter { !$0.frame.isEmpty && ($0.frame.height < 44 || $0.frame.width < 44) }
       .map { "smaller than 44 points: '\($0.label)' \($0.frame)" }
   }
