@@ -11,6 +11,11 @@ final class LoopbackServer: @unchecked Sendable {
     var body = ""
     /// Seconds to wait before the answer.
     var delay = 0.0
+    /// Ends the connection without an answer, which is an error for each version of WebKit.
+    var isCut = false
+    /// Promises more than `body` and ends the connection after these seconds, so the load fails when
+    /// the page is on screen already.
+    var breaksAfter: Double?
   }
 
   private let listener: NWListener
@@ -61,10 +66,16 @@ final class LoopbackServer: @unchecked Sendable {
       let reply = self.answer(path)
       var head = "HTTP/1.1 \(reply.status) Status\r\nContent-Type: \(reply.type)\r\n"
       for (name, value) in reply.headers { head += "\(name): \(value)\r\n" }
-      head += "Content-Length: \(reply.body.utf8.count)\r\nConnection: close\r\n\r\n"
+      let length = reply.body.utf8.count + (reply.breaksAfter == nil ? 0 : 1_000_000)
+      head += "Content-Length: \(length)\r\nConnection: close\r\n\r\n"
       let bytes = Data((head + reply.body).utf8)
       self.queue.asyncAfter(deadline: .now() + reply.delay) {
-        connection.send(content: bytes, completion: .contentProcessed { _ in connection.cancel() })
+        guard !reply.isCut else { return connection.cancel() }
+        connection.send(
+          content: bytes,
+          completion: .contentProcessed { [queue = self.queue] _ in
+            queue.asyncAfter(deadline: .now() + (reply.breaksAfter ?? 0)) { connection.cancel() }
+          })
       }
     }
   }

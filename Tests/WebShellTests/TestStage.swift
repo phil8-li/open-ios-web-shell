@@ -293,8 +293,8 @@
       """
     }
 
-    /// While set, WebKit cannot decode `/p/broken`, so its load fails with a real error after one
-    /// request.
+    /// While set, the server ends the connection for `/p/broken` without an answer, so its load fails
+    /// with a real error.
     static let isBroken = TestFlag()
     /// Set when a request for a `?slow` page arrives.
     static let isAnsweringSlowly = TestFlag()
@@ -306,7 +306,10 @@
           return .init(status: 302, headers: ["Location": "https://foreign.example/"])
         }
         if name == "/p/broken", isBroken.value {
-          return .init(headers: ["Content-Encoding": "gzip"], body: "not gzip")
+          return .init(isCut: true)
+        }
+        if name.hasPrefix("/p/half") {
+          return .init(body: page("half"), breaksAfter: isBroken.value ? 1 : 0)
         }
         if name.hasPrefix("/p/") {
           let isSlow = path.hasSuffix("?slow")
@@ -381,6 +384,8 @@
     ) {
       let done = expectation(description: "live test")
       Task { @MainActor in
+        // A test that failed must not break the pages of the next one.
+        defer { TestSite.isBroken.set(false) }
         do {
           let server = try site()
           defer { server.stop() }

@@ -72,7 +72,9 @@ public enum NavigationPolicy: Sendable {
     let rest = raw[raw.index(after: colon)...]
     switch raw[..<colon].lowercased() {
     case "about":
-      let name = rest.prefix { $0 != "?" && $0 != "#" }.lowercased()
+      // On macOS 15, `URL(string:)` writes the `#` and `?` of such an address as `%23` and `%3F`.
+      let name = rest.lowercased().replacingOccurrences(of: "%23", with: "#")
+        .replacingOccurrences(of: "%3f", with: "?").prefix { $0 != "?" && $0 != "#" }
       return name == "srcdoc" || name == "blank" ? .allow : base
     case "blob":
       return URL(string: String(rest)).map(config.permits) == true ? .allow : base

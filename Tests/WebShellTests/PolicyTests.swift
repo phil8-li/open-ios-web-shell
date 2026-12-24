@@ -471,10 +471,10 @@ final class PolicyTests: XCTestCase {
       destinations: [Destination(id: "home", title: "Home", path: "/")])
     let allowed = [
       "https://example.org/frame", "about:srcdoc", "about:srcdoc#part", "ABOUT:blank",
-      "about:blank?x", "blob:https://example.org/6f0b6a34-0000",
+      "about:blank?x", "about:srcdoc%23part", "about:blank%3Fx#part", "blob:https://example.org/6f0b6a34-0000",
     ]
     let refused = [
-      "https://foreign.example/", "about:config", "about:srcdocs", "blob:null/6f0b6a34",
+      "https://foreign.example/", "about:config", "about:srcdocs", "about:srcdoc%2Fx", "blob:null/6f0b6a34",
       "blob:https://foreign.example/6f0b6a34", "blob:https://example.org@foreign.example/x",
       "data:text/html,x", "javascript:alert(1)", "file:///etc/hosts", "mailto:a@example.org",
     ]
