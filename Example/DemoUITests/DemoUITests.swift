@@ -168,12 +168,36 @@ final class DemoUITests: XCTestCase {
 
     swipeFromLeftEdge(app, to: 0.9)
     guard !app.staticTexts["Field notes"].waitForExistence(timeout: 10) else { return }
+    // A simulator in which the script cannot swipe back in a web view without the shell says nothing
+    // about the shell. Only a phone can show it then.
+    let isPlainBack = Self.goesBackWithoutShell ?? swipesBackWithoutShell()
+    Self.goesBackWithoutShell = isPlainBack
+    guard isPlainBack else {
+      throw XCTSkip("This simulator cancels the same swipe in a WKWebView without the shell")
+    }
     let report = Self.swipeReport ?? whatSwipesWork()
     Self.swipeReport = report
-    XCTFail("The swipe did not go back. \(report)")
+    XCTFail("The swipe goes back without the shell, but not with it. \(report)")
+  }
+
+  /// Three tries in WebKit's own view, one of them without a rest at the end.
+  private func swipesBackWithoutShell() -> Bool {
+    let swipes: [(velocity: XCUIGestureVelocity, hold: TimeInterval)] = [
+      (.default, 0.3), (.default, 0.3), (.fast, 0),
+    ]
+    for swipe in swipes {
+      let app = launchDemo(extraArguments: ["-PlainWebView", "full"])
+      openGuideFromHome(app, link: "Guide")
+      swipeFromLeftEdge(app, to: 0.9, velocity: swipe.velocity, hold: swipe.hold)
+      let isBack = app.staticTexts["Field notes"].waitForExistence(timeout: 5)
+      print("SWIPE without the shell: \(isBack ? "back" : "cancelled")")
+      if isBack { return true }
+    }
+    return false
   }
 
   /// A retry of the test does not ask again.
+  private static var goesBackWithoutShell: Bool?
   private static var swipeReport: String?
 
   /// Runs only after a failure. It changes one thing at a time to find who cancels the gesture: the

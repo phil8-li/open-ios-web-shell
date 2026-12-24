@@ -92,8 +92,11 @@ jobs:
 
   simulator:
     runs-on: macos-15
-    continue-on-error: true # until all its tests are green
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        ios: [newest, "18"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -103,14 +106,19 @@ jobs:
       - run: npm run build
       - run: brew install xcodegen
       - name: Run DemoUITests on an installed iPhone Simulator
+        env:
+          IOS: ${{ matrix.ios }}
         run: |
           SIM_UDID="$(node --input-type=module -e '
             import { execFileSync } from "node:child_process"
             const data = JSON.parse(execFileSync("xcrun", ["simctl", "list", "devices", "available", "-j"], { encoding: "utf8" }))
-            const runtimes = Object.keys(data.devices).filter((k) => k.includes("SimRuntime.iOS")).sort().reverse()
+            const version = (key) => key.split("iOS-")[1].split("-").map(Number)
+            const runtimes = Object.keys(data.devices)
+              .filter((k) => k.includes("SimRuntime.iOS-") && (process.env.IOS === "newest" || version(k)[0] === Number(process.env.IOS)))
+              .sort((a, b) => version(b)[0] - version(a)[0] || version(b)[1] - version(a)[1])
             for (const rt of runtimes) {
               const phone = data.devices[rt].find((d) => d.isAvailable && d.name.startsWith("iPhone"))
-              if (phone) { console.log(phone.udid); process.exit(0) }
+              if (phone) { console.error(phone.name, rt); console.log(phone.udid); process.exit(0) }
             }
             process.exit(1)
           ')"
@@ -136,6 +144,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DemoUITests-xcresult
+          name: DemoUITests-xcresult-${{ matrix.ios }}
           path: ${{ runner.temp }}/DemoUITests.xcresult
           if-no-files-found: ignore
