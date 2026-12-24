@@ -11,7 +11,8 @@ Every limit, and for each failure what the app and the page should do. How the p
 | Open requests of one page | 16 | `busy` |
 | App methods that ignore a cancellation and still run | 64 | New requests get `busy` |
 | Request `id`, `method`, draft `key` | 1 to 64, 1 to 128, 0 to 256 UTF-16 units | `invalid` |
-| Pages in WebKit's back list that keep their session | 16 for one web view | An older page still opens, but works as a web page until it loads again |
+| Pages in WebKit's history that keep their session | 16 for one web view | An older page that returns from memory [connects again](WEBVIEWS.md#back-and-forward) |
+| A load that WebKit takes and does not begin | About 1 s, twice | The shell asks once more, then Retry appears |
 | History of a released tab | 512 KiB | Only the address returns |
 | Load of the stored drafts | 2 s | The storage stays off until the shell is made again. Drafts work in memory. |
 | One write of a draft | 10 s | The page hears `memory` with `timeout` |

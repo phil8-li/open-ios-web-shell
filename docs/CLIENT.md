@@ -90,6 +90,7 @@ Notes on draft behavior:
 
 - `update(text)` never copies or encodes the text on each keystroke. It saves immediately when `document.visibilityState` is `"hidden"` or on `pagehide`.
 - `flush()` and `overwrite(text)` always resolve to a final `DraftStatus` and never reject.
+- `load()` resolves with `{ text, revision, savedAt, stored }`. `stored` is `"disk"` or `"memory"`, so you can say "kept on this device" only when it is true. `detail.current` of a conflict has the same fields.
 - `load()` rejects with `ShellRequestError` when the app is unreachable or drafts are disabled, so your UI can distinguish "nothing stored" (`null`) from "cannot reach storage". If unsaved local text differs from the loaded draft, status becomes `conflict` so the stored draft is never silently overwritten.
 - `clear()` stops pending timers, waits for any in-flight save, and sends `draft.remove`. On a transient error (`busy`, `timeout`, `failed`), status becomes `failed` with `detail.error` and the remove stays pending for retry; on a slow start, the remove is sent after a late `shell.hello`.
 - Calling `client.draft(key, options)` again with the same `(tab, key)` returns the same `DraftEditor`. Passing different options throws a `TypeError`.

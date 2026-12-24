@@ -13,6 +13,7 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 - **Drafts of pages.** `ShellDraftOptions`, `DraftPersistence` and `FileDraftStorage`. Each draft has a revision, so a late save becomes a conflict and overwrites nothing. A limit refuses text and never deletes it. [Guide](docs/DRAFTS.md)
 - On `WebShellController`: `storedDrafts`, `draft(for:key:)`, `clearDraft(for:key:)`, `removeAllDrafts()` and `metrics`.
 - **Released tabs return** with their history and scroll position. A tab whose draft has all its text can be released. [Rules](docs/WEBVIEWS.md)
+- `draft.load` says in `stored` whether the text is on the disk or only in memory.
 - `NavigationProvider.didRefuseNavigation` with `NavigationRefusal` reports each refused load of a page, also a link of your own site that asks for a new window.
 - `NavigationProvider.didLosePage` says that the system ended the process of a page, and if text was lost with it. It comes before the page loads again.
 - `ShellOptions`: `drafts`, `requestProvider`, `websiteDataStore`, `recoversAutomatically`, `texts`. `Destination.symbolName`, `ShellDeepLink.keepsPage`, `NavigationPolicy.subframe`, `TextMetrics`.
@@ -41,6 +42,9 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 - In a shared web view, Back wrote the address of the page to the tab that the user left.
 - Text in a frame of the page did not keep its tab in memory.
 - A deep link to the open page reloaded it and lost typed text.
+- A deep link right after Back returned `true` and could leave the user on the page before.
+- When a link failed, the app refused the drafts of the page behind Retry, so text that was typed just before the link was lost.
+- A load that WebKit dropped without a report, for example after `window.stop()`, left the tab waiting for ever.
 - A restored page with text could be released as if it were empty.
 - A shared page with unsaved text was replaced when it did not answer a tab change in time.
 - Retry after a killed web process lost the history and the scroll position. A scroll in the last 200 to 400 ms is still lost.

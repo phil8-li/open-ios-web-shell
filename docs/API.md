@@ -133,7 +133,7 @@ Most apps never use these. They are public so that you can test your rules witho
 
 `ShellClient`: `ready`, `mode` (`ShellMode`), `info` (`ShellInfo`), `request(method, params?, options?)`, `draft(key?, options?)`, `dispose()`. `RequestOptions`: `signal`, `timeoutMs`. `RejectedMessage`: `of`, `reason`, `ref`.
 
-`DraftEditor`: `key`, `status` ([`DraftStatus`](CLIENT.md#draft-statuses)), `load()`, `update(text)`, `flush()`, `overwrite(text)`, `clear()`. `DraftOptions`: `tab`, `coversPage`, `delayMs` (250), `onStatus`. `DraftDetail`: `revision`, `current`, `limit`, `size`, `max`, `error`. `StoredDraft`: `text`, `revision`, `savedAt`.
+`DraftEditor`: `key`, `status` ([`DraftStatus`](CLIENT.md#draft-statuses)), `load()`, `update(text)`, `flush()`, `overwrite(text)`, `clear()`. `DraftOptions`: `tab`, `coversPage`, `delayMs` (250), `onStatus`. `DraftDetail`: `revision`, `current`, `limit`, `size`, `max`, `error`. `StoredDraft`: `text`, `revision`, `savedAt`, `stored`.
 
 ## TypeScript: the root entry
 

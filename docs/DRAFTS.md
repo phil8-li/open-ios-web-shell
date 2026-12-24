@@ -20,6 +20,8 @@ In the page, use [the editor of the page client](CLIENT.md#five-minute-start).
 
 Call `load` when the editor opens. If the user typed before its answer came and the stored draft is different, the status is `conflict` and nothing is overwritten.
 
+`load` also says where the text is: `stored` is `"disk"` or `"memory"`, with the same meaning as in the answer to a save. Right after a save it can still be `"memory"`, until the storage confirmed that text.
+
 Without `storage`, drafts are in memory only. Without `options.drafts`, a page cannot save drafts, and `hello` reports `draftBytes: 0`.
 
 ## What the answer to a save means
@@ -103,6 +105,7 @@ Keep this order. While the files are removed, a page that is still open can save
 | Event | Text that the page saved | Text that it did not save |
 | --- | --- | --- |
 | Back, or another tab | Yes | As long as WebKit keeps the page |
+| A link that cannot load | Yes, also if the save comes after the failure | Behind Retry, until another page is there |
 | The web process ends, or the shell releases the tab | Yes | No |
 | The app ends or is killed | If the answer was `disk` | No |
 | A power cut | The newest save can be missing. The one before it is intact. | No |
@@ -134,7 +137,7 @@ Any type with the four methods of `DraftPersistence` works, for example one that
 
 ## File format
 
-One file for each draft. The name is `<hash>.draft`, where the hash is the SHA-256 of the tab, one zero byte and the key, in hexadecimal. If the tab itself contains a zero byte, a zero byte, its length and one more zero byte come first.
+One file for each draft. The name is `<hash>.draft`, where the hash is the SHA-256 of the tab, one zero byte and the key, in hexadecimal. Two cases begin with a zero byte, so that no two drafts share a file: an empty tab counts as two zero bytes, and a tab that contains a zero byte has the bytes 0 and 1, its length and one more zero byte in front.
 
 ```text
 {"bytes":106,"format":"webshell-draft","sha256":"…","version":1}

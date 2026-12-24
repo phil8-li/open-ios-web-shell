@@ -279,15 +279,17 @@
       // WebKit asks before it goes back. A stop before that question would come too early.
       if backNavigation != nil, tracker.nextActionURL == nil {
         ignoresBackUntil = .now() + .seconds(1)
+        stopLoading()
+      } else {
+        stopLoading()
+        clearDroppedLoad()
       }
-      stopLoading()
-      clearDroppedLoad()
     }
 
     /// After WebKit dropped a load that it had asked for, `web.url` stays at that address and
     /// `isLoading` stays `true`. A change of the history that changes nothing ends that.
     private func clearDroppedLoad() {
-      guard hasPage else { return }
+      guard hasPage, web.isLoading else { return }
       web.evaluateJavaScript(
         "history.replaceState(history.state, '')", in: nil, in: .defaultClient,
         completionHandler: { _ in })

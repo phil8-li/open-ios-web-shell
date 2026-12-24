@@ -45,7 +45,7 @@ WebKit ends the process of a released tab in its own time. That took from under 
 
 Set `coversPage` only if the user can type nowhere else on that page. The shell sees `input`, `change` and `compositionstart` events, and the keyboard. It sees them in frames too, because rich text editors often use one. It cannot see text that a script changes without an event, or a drawing on a canvas. Save that text as a draft yourself.
 
-WebKit keeps only a few pages behind Back, and it does not say when it drops one. So a tab can stay in memory for text that is gone already, until the user returns to that page or opens 16 more. Save drafts with `coversPage` to avoid this.
+WebKit keeps only a few pages of its history in memory, and it does not say when it drops one. So a tab can stay in memory for text that is gone already, until the user returns to that page, the history loses it, or 16 newer pages are there. Save drafts with `coversPage` to avoid this.
 
 What returns after a release: the address, the scroll position, the pages behind Back, and each draft that the page loads again. What does not return: script variables, open menus, and form fields without a draft. If the history of a tab is over 512 KiB, or WebKit does not accept it, only the address returns. The history stays in memory. It is not written to disk, because it contains addresses and has no stable format.
 
@@ -53,7 +53,7 @@ What returns after a release: the address, the scroll position, the pages behind
 
 WebKit can keep a page in memory and show it again without a load. The shell then gives that page its old session: the same epoch, version, sequence numbers and text state. The page needs no new code. It gets `lifecycle`, `viewport` and `chrome` again, because they can have changed.
 
-The shell remembers 16 such pages for each web view. An older one still opens with Back, but works as a web page until it loads again.
+The shell remembers 16 such pages for each web view. It counts only pages that WebKit's history still has, so a page that calls `location.replace` for each filter does not use them up. If an older page comes back from memory, it keeps its text and its epoch, but it has to connect again. The page client does that. A page with only the 0.1.0 library does not, so it works as a web page then, and the app hears `didFallbackToWeb`.
 
 ## Links that the shell does not open
 
@@ -77,6 +77,14 @@ func didRefuseNavigation(_ refusal: NavigationRefusal) {
 - A page that is not on screen cannot ask for a window. The shell counts the attempt in `refusedNavigations` and does not call the app.
 
 Frames inside a page may also load `srcdoc`, `about:blank` and `blob:` documents of a trusted origin, so a page can show generated HTML in a sandboxed frame. Such a frame cannot use the bridge. `shouldAllowNavigation` can refuse it.
+
+## When a link cannot load
+
+The tab shows Retry. The page that the user left is still in the web view behind it, with everything that was typed. Until another page is there, or the system ends the process, the shell goes on to take its drafts. So text that was typed a moment before the link is saved too. Nothing else of that page has an effect: its actions are refused, and app methods answer `inactive`, except those in `backgroundMethods`. The same holds for a page whose own load breaks off in the middle, if the user typed in it.
+
+A deep link to the hidden page shows it again. Retry goes to the link that failed.
+
+WebKit can also take a request and begin nothing, without a report. The shell asks again after about a second, by address, and shows Retry if that begins nothing either. After Back and a link in the same moment, the link wins.
 
 ## A page that does not answer
 

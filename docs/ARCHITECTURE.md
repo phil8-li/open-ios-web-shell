@@ -76,6 +76,8 @@ stateDiagram-v2
     Released --> Loading : the tab appears, with its history
     OnScreen --> Retry : WebKit ended the process
     Hidden --> Retry : WebKit ended the process
+    OnScreen --> Retry : a link failed, the page stays behind Retry and can save
+    Retry --> OnScreen : deep link to that page
     Retry --> Loading : tap, or recoversAutomatically
 ```
 
@@ -87,16 +89,16 @@ With `sharedWebView` there is one page. A tab change sends `navigate` and waits 
 
 Each one has tests. Do not change one without a reason that you write down.
 
-1. An epoch names one document. A session accepts messages of its own document only. Only a document that the same web view suspended can resume its session.
+1. An epoch names one document. A session accepts messages of its own document only. Only a document that the same web view suspended can resume its session. One that the shell forgot gets a new session under its own epoch, and connects again.
 2. A page that may hold unsaved text is never released, reloaded or replaced by the shell. Only a link, Back or a deep link to another address does that.
-3. Every message that asks for an answer gets one answer. After `cancelled` or `closed`, a late result of the app is dropped. A draft request that arrived gets its true result.
+3. Every message that asks for an answer gets one answer. After `cancelled` or `closed`, a late result of the app is dropped. A draft request that arrived gets its true result, also from the page behind Retry.
 4. `disk` appears only after the storage confirmed that text. `memory` appears only while the app holds it.
 5. A refused or conflicting save changes nothing, and no limit removes another draft.
 6. A revision of a draft is never used twice while the shell lives.
 7. A file that the shell could not read stays: after a failed `load` the storage is not written, and a page cannot change a stored draft that is over the limits.
 8. The shell never sends a stored draft and never repeats a request.
 9. No error, notice, counter or log contains the text of a draft, parameters or values.
-10. Each table has a limit. `teardown()` leaves no web view, timer or observer.
+10. Each table has a limit. `teardown()` leaves no web view, timer or observer. No tab waits for ever for a load that WebKit did not begin.
 11. The trusted-origin rule runs before any code of the app, and frame data comes from WebKit, never from the message.
 12. A new option is off by default. Exported names, enum cases and messages of older versions stay.
 

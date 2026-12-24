@@ -73,7 +73,7 @@ The page calls `__webShellBridge.request(message)`. The promise always resolves 
 | Method | `params` | `value` |
 | --- | --- | --- |
 | `shell.hello` | | `{ version, lifecycle, visible, methods, limits: { messageBytes, draftBytes, concurrentRequests } }` |
-| `draft.load` | `{ key, tab? }` | `{ found, revision, text?, savedAt? }` |
+| `draft.load` | `{ key, tab? }` | `{ found, revision, text?, savedAt?, stored? }` |
 | `draft.save` | `{ key, tab?, text, base, clean? }` | `{ status: "saved", revision, stored, storageError? }`, `{ status: "conflict", revision, current }` or `{ status: "refused", revision, limit, size, max }` |
 | `draft.remove` | `{ key, tab?, clean? }` | `{ revision }` |
 
@@ -81,6 +81,7 @@ The page calls `__webShellBridge.request(message)`. The promise always resolves 
 - `tab` is for a shared web view. A page in its own web view can only use its own tab.
 - `clean: true` says that this draft is all the unsaved text of the page. The app may then release the page to free memory.
 - `savedAt` is an ISO 8601 time in UTC, in whole seconds.
+- `stored` is `"disk"` if the storage confirmed exactly this text, or else `"memory"`. `current` of a conflict has it too.
 - The size of a message is the UTF-8 length of all its texts and field names, plus 8 for each number and Boolean.
 
 [`fixtures/requests.json`](../fixtures/requests.json) has 22 messages with their answers. The Swift tests and the page client both run them.

@@ -32,6 +32,10 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - **The address of a page without a process** is `nil`. Retry then reloads the history item, not an address.
 - **WebKit never answers `callAsyncJavaScript` in a page that is just leaving,** and sometimes also not the next call. The shell does not use it. The tests ask only a page that has loaded, see `TestStage.ready`.
 - **WebKit lets the process of a page sleep when nobody sees its window.** On macOS an answer of the server then waited for more than 45 seconds, until a script ran in the page. `TestStage.until` runs one each second while a page loads.
+- **WebKit can take a request and begin nothing.** It reports nothing then, and `isLoading` and `web.url` can stay at a load that it dropped. Never wait for `isLoading` alone. `whenNothingBegins` in `WebViewHost` asks the web process first and then decides.
+- **Back begins some milliseconds after `goBack()`.** A `reload()` in between loads the wrong page, and a `stopLoading()` before WebKit asks for its policy does nothing. `WebViewHost.stay` and `load` hold what works.
+- **WebKit drops entries of its history without a word,** when a page calls `location.replace` or the user goes back and then somewhere else. `documentsInHistory` compares the entries themselves.
+- **WebKit 18 and macOS 15 are different.** A reply with a wrong encoding is not an error there, so the tests cut the connection. `URL(string: "about:srcdoc#part")` has `%23` in its text.
 - **A page can commit that nobody waits for.** If the shell is restoring a tab at that moment, the restore must still end, or the tab has a page without a bridge.
 - **`interactionState`** has no stable format. Keep it in memory, and fall back to the address when WebKit does not take it.
 - **WebKit ends a released process late,** up to over 40 seconds here. A memory test that looks too early sees no change.
