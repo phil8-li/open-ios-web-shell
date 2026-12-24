@@ -1,10 +1,10 @@
 # Page client (`@phil8-li/open-ios-web-shell/client`)
 
-The `./client` entry connects a web page to an iOS Web Shell host, sends typed requests with cancellation and timeouts, and saves drafts with conflict checks. It has no external dependencies, runs no side effects at import, and works in plain browsers and 0.1.0 host apps.
+The `./client` entry connects a web page to the app, sends requests with a cancel and a time limit, and saves drafts with conflict checks. It does nothing at import, has no dependencies, and also works in a browser and in an app of 0.1.0. All names are in the [API](API.md#typescript-client).
 
 ## Five-minute start
 
-Import `createShellClient` from the `./client` entry point. One call connects the page, validates native events, and manages draft saving.
+One call connects the page. In this sample, `editor` is your text field, `form` its form, and `send` and `showStatus` are your functions.
 
 ```js
 import { createShellClient, ShellRequestError } from "@phil8-li/open-ios-web-shell/client"
@@ -54,26 +54,25 @@ try {
   )
   showShared(result)
 } catch (error) {
-  if (error instanceof ShellRequestError && error.code === "cancelled") return
-  showError(error)
+  if (!(error instanceof ShellRequestError && error.code === "cancelled")) showError(error)
 }
 ```
 
 ### Measuring text limits
 
-Draft size limits count UTF-8 bytes, not JavaScript string length (`UTF-16` code units). Use `textMetrics(text)` to show accurate counts to the user:
+The draft limits count UTF-8 bytes, not `string.length`. `textMetrics` gives [all four sizes](DRAFTS.md#four-sizes-of-one-text):
 
 ```js
 import { textMetrics } from "@phil8-li/open-ios-web-shell/client"
 
-const { utf8Bytes, utf16Units, codePoints, graphemes } = textMetrics(editor.value)
+const { utf8Bytes, graphemes } = textMetrics(editor.value)
 ```
 
 `textMetrics` uses `TextEncoder` and lazily creates one `Intl.Segmenter` (`granularity: "grapheme"`). If the runtime lacks `Intl.Segmenter`, it throws an error rather than guessing.
 
 ## Draft statuses
 
-Pass `onStatus(status, detail)` to `client.draft(key, options)` to display honest save status to the user.
+Pass `onStatus(status, detail)` to `client.draft(key, options)` to show the user where the text is.
 
 | Status | Meaning | Suggested text for the user |
 | --- | --- | --- |
@@ -133,8 +132,8 @@ The same page code works everywhere:
 
 - **Plain browser (no `__webShellBridge`):** `client.mode` is `"web"` immediately, `client.info` is `null`, and `await client.ready` resolves to `"web"`. No event listeners are attached. `client.request()` rejects with `no-shell`, `draft.load()` rejects with `no-shell`, `draft.flush()` resolves to `"unsaved"`, and `draft.clear()` resolves cleanly.
 - **0.1.0 host app (bridge has `postMessage`, no `request`):** the client posts the v1/v2 `handshake` message, sets `client.mode` to `"native"` and `client.info` to `null`, handles navigation and structured events as before, rejects `client.request()` with `no-shell`, and reports draft status `"unsaved"`.
-- **Slow host startup:** if `shell.hello` does not answer within `timeoutMs` (default 1500 ms), `client.mode` becomes `"web"` and `client.ready` resolves to `"web"`. If `shell.hello` answers `ok` later, `client.mode` switches to `"native"`, `onMode("native")` fires, and editors save pending text. `client.ready` stays resolved to `"web"`.
-- **Back/forward cache:** the client listens to `pagehide` and `pageshow` (never `unload`). On `pagehide`, editors flush pending text without cancelling open requests. On `pageshow` with `event.persisted === true`, the client sends `shell.hello` again and editors save their newest text.
+- **Slow host startup:** if `shell.hello` does not answer within `timeoutMs` (default 1,500 ms), `client.mode` becomes `"web"` and `client.ready` resolves to `"web"`. If `shell.hello` answers `ok` later, `client.mode` switches to `"native"`, `onMode("native")` fires, and editors save pending text. `client.ready` stays resolved to `"web"`.
+- **Back:** the client listens to `pagehide` and `pageshow` (never `unload`). On `pagehide`, editors flush pending text without cancelling open requests. On `pageshow` with `event.persisted === true`, the client sends `shell.hello` again and editors save their newest text.
 
 Call `client.dispose()` when tearing down a single-page app shell. It removes all registered listeners, rejects open requests with `closed`, and cancels pending draft timers.
 
@@ -147,22 +146,6 @@ The root entry `@phil8-li/open-ios-web-shell` keeps `createHandshakeController`,
 3. Replace `controller.promise` with `client.ready` and `client.mode`.
 4. Use `client.request(method, params)` for host calls that return a reply, and `client.draft(key, options)` for autosaved text.
 
-## Error codes
+## Errors
 
-All errors from `client.request()` and `draft.load()` are instances of `ShellRequestError` with a `.code` of type `ShellErrorCode` and a `.message` naming the cause and repair.
-
-| Code | Source | Cause | Repair |
-| --- | --- | --- | --- |
-| `stale-document` | App | The message carried an epoch that does not match the current document. | Reload the page or wait for `pageshow` to reconnect. |
-| `not-connected` | App | A request arrived before `shell.hello` completed on this document. | Wait for `client.ready` or let the client finish connecting. |
-| `unsupported` | App / Client | The method is not registered on `RequestProvider`, or drafts are disabled (`draftBytes: 0`). | Check `client.info.methods` or enable `ShellOptions.drafts` in the host app. |
-| `invalid` | App / Client | Malformed payload, invalid parameters, invalid tab/key, or JSON nesting depth over 32. | Check the parameter types, tab ownership, and nesting depth before retrying. |
-| `too-large` | App / Client | The serialized request or reply exceeds `info.limits.messageBytes` (default 1,114,112 bytes). | Send less data or split the payload into smaller requests. |
-| `busy` | App | Too many requests are open at once for this document (default limit 16). | Wait for an open request to finish and retry. |
-| `inactive` | App | The tab is hidden or the app is not active, and the method is not in `backgroundMethods`. | Retry when the page is visible and active, or add the method to `backgroundMethods`. |
-| `cancelled` | Client | The caller aborted the `AbortSignal` before or during the request. | Start a new request if the action is still needed. |
-| `timeout` | App / Client | No reply arrived within `timeoutMs` (default 30,000 ms). | Retry the request or pass a larger `timeoutMs` in `RequestOptions`. |
-| `failed` | App / Client | The host provider threw an unexpected error or returned an invalid reply. | Retry the request and check host logs for the underlying error. |
-| `closed` | App / Client | `client.dispose()` was called or the native web view bridge closed. | Create a new client after the page reconnects. |
-| `no-shell` | Client | No iOS bridge is present, mode is `"web"`, or the app is 0.1.0 without `bridge.request`. | Handle the feature with plain web behavior when `client.mode === "web"`. |
-| `left-page` | Client | The app cancelled an in-flight request because the user navigated away from the page. | Repeat the action on the active page if still needed. |
+`client.request()` and `draft.load()` reject with a `ShellRequestError` that has a `code` and a `message`. [Every code, and what to do](LIMITS.md#error-codes). `ready`, `update`, `flush`, `overwrite` and `clear` do not reject.

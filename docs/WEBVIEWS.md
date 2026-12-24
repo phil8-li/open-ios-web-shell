@@ -21,11 +21,11 @@ A trial with five heavy pages (4,000 rows and a large script heap each), without
 
 | `maxActiveWebViews` | Web process memory | Return to a random other tab, median / p95 | Scroll position lost |
 | --- | ---: | ---: | ---: |
-| `nil` | 346 MB in 5 processes | 5 / 21 ms | 0 of 40 |
-| `2` | 142 MB in 2 processes | 564 / 988 ms | 0 of 40 |
-| `1` | 75 MB in 1 process | 557 / 994 ms | 0 of 40 |
+| `nil` | 346 MB in 5 processes | 4 / 19 ms | 0 of 40 |
+| `2` | 143 MB in 2 processes | 195 / 300 ms | 0 of 40 |
+| `1` | 75 MB in 1 process | 195 / 273 ms | 0 of 40 |
 
-This was macOS WebKit on a busy development machine (Apple M5 Pro), one run, not an iPhone. The memory is a good guide; the times were slowed by other work. With a limit of 2, three of four random returns are loads, so the median is a load too. A user who goes back and forth between two tabs never waits.
+This was macOS WebKit on a busy development machine, one run of commit `a8d1f22`, not an iPhone. The memory is a good guide; the times were slowed by other work. [Machine and method](PERFORMANCE.md#how-it-was-measured) With a limit of 2, three of four random returns are loads, so the median is a load too. A user who goes back and forth between two tabs never waits.
 
 WebKit ends the process of a released tab in its own time. That took from under a second to over 40 seconds here, so do not expect the memory at once.
 
@@ -99,7 +99,7 @@ A version 2 page gets a `rejected` message with the reason, for example when it 
 { "type": "rejected", "version": 2, "epoch": "…", "of": "action", "reason": "inactive", "ref": 7 }
 ```
 
-`ref` is the `seq` of the refused message. Reasons: `inactive`, `hidden`, `duplicate`, `stale-sequence`, `missing-capability`, `unknown-destination`, `unsupported-version`, `invalid`, `too-large` (over 1,114,112 bytes). A page for 0.1.0 reads nothing. An `action` without `seq` that repeats the `revision` and `id` of the last one is a `duplicate`, so number your messages.
+`ref` is the `seq` of the refused message. [The reasons, and what to do](LIMITS.md#notices-for-one-way-messages). A page for 0.1.0 reads nothing. An `action` without `seq` that repeats the `revision` and `id` of the last one is a `duplicate`, so number your messages.
 
 ## Website data, texts and icons
 
@@ -114,7 +114,3 @@ By default cookies and local storage stay in memory and end with the shell. If y
 ## Metrics
 
 `controller.metrics` counts since the start of the shell, without addresses or text: `resumedDocuments`, `releasedTabs`, `restoredTabs`, `refusedNavigations`, `rejectionNotices`, and the load counters of 0.1.0. If `restoredTabs` stays far behind `releasedTabs` while users return to their tabs, WebKit does not accept the saved histories.
-
-## What is tested
-
-`swift test` runs these rules on macOS with a real `WKWebView` and pages from a local server (`LiveShellTests`), and without WebKit on random sequences (`DocumentTests`). It does not prove touch, the software keyboard, VoiceOver, real suspension or real memory pressure on an iPhone.

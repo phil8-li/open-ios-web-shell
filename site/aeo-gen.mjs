@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import entity from './entity.json' with { type: 'json' }
 import pkg from '../package.json' with { type: 'json' }
+import { installPin } from './set-install-pin.mjs'
 
 export const site = import.meta.dirname
 const { name, author, owner, url, updated, summary, facts, comparison } = entity
@@ -18,7 +19,10 @@ const intro = `${name} by ${author} (${owner}) is an open-source ${pkg.license} 
 const counts = `${facts.tabs} native tabs · ${facts.versions.length} protocol versions (${facts.versions.map(n => `v${n}`).join(' and ')}) · ${facts.nodeTests} Node tests · ${facts.swiftTests} XCTest methods`
 const setup = '```sh\n' + commands.join('\n') + '\n```'
 const links = `- [Browser demo](${url})
-- [Code and API examples](${repo}#readme)
+- [Quick start](${repo}#readme)
+- [API in Swift and TypeScript](${repo}/blob/main/docs/API.md)
+- [Limits and error codes](${repo}/blob/main/docs/LIMITS.md)
+- [Upgrade, turn off, go back](${repo}/blob/main/docs/MIGRATION.md)
 - [Architecture](${repo}/blob/main/docs/ARCHITECTURE.md)
 - [Tests and device checks](${repo}/blob/main/docs/TESTING.md)
 - [Contributing](${repo}/blob/main/CONTRIBUTING.md)
@@ -80,8 +84,8 @@ ${guides}
 
 ${counts}
 
-- WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Authentication, message injection and persistent storage belong to the app.
-- ${pkg.name}: TypeScript helpers, Node.js 24+ for tests. The browser demo is not an iOS runtime.
+- WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Drafts can live in files. Sign-in, accounts and permissions belong to the app.
+- ${pkg.name}: page client at \`./client\`, message checks at the root entry, Node.js 24+ for tests. It is installed from GitHub, not from the npm registry. The browser demo is not an iOS runtime.
 
 ${setup}
 
@@ -97,13 +101,13 @@ Use public source and synthetic data. If the checkout already exists, start in i
 
 ## 1. Check prerequisites
 
-Run \`git --version\`, \`node --version\` and \`npm --version\`. Use Node.js 24 or later. The bridge tests work without Xcode. For native checks use macOS with Swift 6, Xcode 16+, an installed iOS Simulator runtime, XcodeGen and Python 3.
+Run \`git --version\`, \`node --version\` and \`npm --version\`. Use Node.js 24 or later. The bridge tests work without Xcode. For native checks use macOS with Swift 6, Xcode 16+, an installed iOS Simulator runtime and XcodeGen.
 
 ## 2. Clone and verify the TypeScript bridge
 
 ${setup}
 
-The type check should exit cleanly. The test script compiles the package to dist/ and runs ${facts.nodeTests} Node tests. Expect zero failures. To check duplicate handling, run from the same directory:
+The type check prints no error. The test script compiles the package to dist/ and runs ${facts.nodeTests} Node tests. Expect zero failures. To check duplicate handling, run from the same directory:
 
 \`\`\`sh
 node --input-type=module <<'JS'
@@ -133,11 +137,11 @@ mkdir "$work/consumer"
   cd "$work/consumer"
   npm init -y
   npm install --no-audit --no-fund "$work/$tarball"
-  node --input-type=module -e "import { readIOSBridge } from '${pkg.name}'; console.log(readIOSBridge(null))"
+  node --input-type=module -e "import { createShellClient } from '${pkg.name}/client'; console.log(await createShellClient().ready)"
 )
 \`\`\`
 
-The last line should print \`null\`: the consumer imported the package and rejected a missing bridge.
+The last line should print \`web\`: the consumer imported the page client, and it works without an app.
 
 ## 4. Run the native example on macOS
 
@@ -145,7 +149,7 @@ In the repository root:
 
 \`\`\`sh
 swift test
-python3 -m http.server 8080 --bind 127.0.0.1 --directory Example/web
+node Example/serve.mjs --port 8080
 \`\`\`
 
 Leave that terminal running. From another terminal at the repository root:
@@ -154,15 +158,33 @@ Leave that terminal running. From another terminal at the repository root:
 cd Example && xcodegen generate && open Demo.xcodeproj
 \`\`\`
 
-Run Demo in Debug on an iPhone simulator. Type a note in Home, visit Guide and return. The note should remain. The external link in Guide should be blocked. Stop the server, reload a page, restart the server and tap Retry. The example uses loopback HTTP in Debug only and does not inject a bridge by default.
+Run Demo in Debug on an iPhone simulator. Type a note in Notes until it says that it is saved, stop the app and start it again. The note should be back. The external link in Home should ask before it opens Safari. Stop the server, open another tab, restart the server and tap Retry. The example uses loopback HTTP and its bridge in Debug only.
 
-For an existing iOS app, add this checkout as a local Swift package in Xcode. Link WebShell, import it and use [the Swift example](${repo}#swift-integration) with your own canonical HTTPS origin. Check keyboard input, focus and web process recovery on a real phone.
+## 5. Add it to your own project
+
+In the web project:
+
+\`\`\`sh
+npm install https://codeload.github.com/${owner}/${repo.split('/').at(-1)}/tar.gz/${installPin()}
+\`\`\`
+
+In the Swift package list of the app, or as a package with this revision in Xcode:
+
+\`\`\`swift
+.package(url: "${repo}.git", revision: "${installPin()}")
+\`\`\`
+
+Then follow the [quick start](${repo}#quick-start) with your own HTTPS origin. Check keyboard input, focus and web process recovery on a real phone.
+
+Do not edit the draft folder of the app, and do not delete it in an upgrade or a rollback.
 
 ## Troubleshooting
 
 - Dependency failure: verify Node.js 24+, network access and the checked-in lockfile. Run npm ci from the root, not Example/.
 - Missing package export: run npm run build in the checkout, then repeat the smoke test.
 - Blank example: check that the server shows the Home page at http://127.0.0.1:8080/ and that Demo uses Debug. Do not weaken release network policy.
+- Notes are not saved: start the server with \`node Example/serve.mjs\`, not with another one, and switch the bridge on.
+- More: [Troubleshooting](${repo}/blob/main/docs/TROUBLESHOOTING.md)
 - No Apple tools: record native checks as unverified. The browser demo and Node tests cannot validate WebKit behavior.
 
 ${links}

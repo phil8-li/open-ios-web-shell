@@ -77,7 +77,7 @@ for (const file of ['../README.md', '../CONTRIBUTING.md', 'setup.md', 'index.md'
 const swiftDir = '../Tests/WebShellTests'
 const swift = readdirSync(join(site, swiftDir)).filter(f => f.endsWith('.swift')).map(f => read(`${swiftDir}/${f}`)).join('\n')
 assert.equal(swift.match(/^\s*func test\w*\(/gm)?.length, facts.swiftTests, 'Recheck XCTest count')
-const nodeTests = ['../test.mjs', '../client.test.mjs'].flatMap(file => read(file).match(/^test\(/gm) ?? []).length
+const nodeTests = ['../test.mjs', '../client.test.mjs', '../test-docs.mjs'].flatMap(file => read(file).match(/^test\(/gm) ?? []).length
 assert.equal(nodeTests, facts.nodeTests, 'Recheck Node test count')
 contains(read('../src/index.ts'), `SUPPORTED_PROTOCOL_VERSIONS = [${facts.versions.join(', ')}]`, 'Bridge source')
 contains(read('../Sources/WebShell/ShellConfig.swift'), `(${facts.tabs.replace('–', '...')}).contains(destinations.count)`, 'Native tab policy')

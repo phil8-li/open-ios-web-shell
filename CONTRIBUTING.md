@@ -1,45 +1,51 @@
 # Contributing to Open iOS Web Shell
 
-Read the [handoff](docs/HANDOFF.md) and [test plan](docs/TESTING.md). For a bug, [open an issue](https://github.com/phil8-li/open-ios-web-shell/issues) with a minimal public example, tool versions, steps, expected behavior and actual behavior. Discuss changes to the bridge or navigation contract before implementing them.
+## Report a bug
 
-## Build and verify
+[Open an issue](https://github.com/phil8-li/open-ios-web-shell/issues) with the shortest page and app code that shows it, your versions of iOS and Xcode, whether the web view is shared, the steps, and what you expected. Leave out private text, addresses and keys. Discuss a change of the bridge or of a draft file before you write it.
 
-Use Git, Node.js 24+ and npm. To submit changes, fork the repository and clone your fork instead of the upstream URL below. Create a topic branch.
+## Build and test
+
+You need Git, Node.js 24 or newer and npm. Use your own fork in the first line if you want to send a change.
 
 ```sh
 git clone https://github.com/phil8-li/open-ios-web-shell.git
 cd open-ios-web-shell
 npm ci
 npm run typecheck && npm test
+```
+
+Then, also from the root:
+
+```sh
+npm run test:compatibility
 npm pack --dry-run
 ```
 
-`npm test` runs `npm run build` before the Node suite. Edit `src/index.ts`, not the generated `dist/` files. Include the rebuilt JavaScript and declarations in your change. For package changes, [install a local tarball in a separate consumer](site/setup.md) and verify the public import.
+On a Mac with Swift 6, run `swift test`. With Xcode 16 and XcodeGen, also [build the example](docs/TESTING.md#what-a-test-here-cannot-prove) and [try it](docs/EXAMPLES.md#the-example-app). If you cannot run these, say so in the pull request.
 
-For native changes use macOS with Swift 6, Xcode 16+, an iOS Simulator runtime and XcodeGen. From the repository root:
+## Change the code
 
-```sh
-swift test
-cd Example
-xcodegen generate
-xcodebuild -project Demo.xcodeproj -scheme Demo -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
-```
+Follow [Add a feature](AGENTS.md#add-a-feature), and keep what [must not change](AGENTS.md#must-not-change). Edit `src/`, never `dist/`, and commit both.
 
-Run the [two-tab example](README.md#run-the-two-tab-example) for WebKit changes. Check keyboard composition, focus and process recovery on an iPhone separately. A browser preview or passing Node suite cannot verify them.
+## Change the documentation
 
-## Website changes
+Each subject has one page; the [README](README.md#documentation) names them. `npm test` runs the JavaScript samples and checks links, commands and public names. Give a source for each number, and say on which machine it was measured.
 
-Edit the homepage and [entity facts](site/entity.json) together. Update `updated` for substantive changes. Run from the repository root with Node.js 24+:
+## Change the project page
+
+Facts and the comparison are in [entity.json](site/entity.json), the templates in [aeo-gen.mjs](site/aeo-gen.mjs). Only the home page is written by hand, outside of its marked JSON-LD part. The design rules are in [DESIGN.md](DESIGN.md). Set `updated` to the day of the change. Then run, with Node.js 24:
 
 ```sh
+npm run build
 node site/aeo-gen.mjs
 node site/aeo-gen.mjs --check
 node site/aeo-audit.mjs
-node site/check.mjs --only static
+node site/check.mjs
 ```
 
-Commit the generated guides, comparison, crawl files and homepage metadata. Check keyboard navigation, narrow screens, reduced motion and the page without JavaScript. To verify a deployment, run `node site/aeo-audit.mjs --live` or set `--base-url` to the full preview URL including its project subpath.
+To look at it, run `node site/serve.mjs`. While it runs, `node site/aeo-audit.mjs --base-url http://127.0.0.1:8080/open-ios-web-shell/` in another terminal compares what the server sends. Check a narrow screen, the keyboard, reduced motion, and the page without JavaScript. After a deployment, run `node site/aeo-audit.mjs --live`.
 
-## Open a pull request
+## Send a pull request
 
-Use synthetic data, preserve license notices and add a regression test for changed behavior. Keep public APIs compatible and enforce trust in the native host. Update the relevant documentation and [handoff](docs/HANDOFF.md). In the pull request, link the issue, explain the behavior change, list commands and platforms tested, and identify unverified cases. Include before and after screenshots for visual changes.
+Make a branch with one subject and open a pull request against `main`. Say what a person notices, and list the commands that you ran with their results. Say what you did not test. For a change of speed, give the numbers before and after, the input and the machine. Add pictures for a change that people see.

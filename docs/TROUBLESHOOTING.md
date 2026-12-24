@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Each entry lists the symptom you see, its root cause, and the concrete repair.
+Each entry has a symptom, the cause and the repair. For an error code or a callback, use [Limits and errors](LIMITS.md).
 
 ## Mode stays `web` (bridge never connects)
 
@@ -21,7 +21,7 @@ Each entry lists the symptom you see, its root cause, and the concrete repair.
 
 **Symptom:** `editor.flush()` returns `"conflict"` and `onStatus` receives `("conflict", { revision, current })`. Further `update()` calls pause saving.
 
-**Cause:** The stored draft revision on the host is newer than the editor's `base` revision, and the stored text differs from what the editor sent. Common reasons:
+**Cause:** The revision of the stored draft in the app is newer than the editor's `base` revision, and the stored text differs from what the editor sent. Common reasons:
 1. The page called `editor.update()` without calling `await editor.load()` first while an older saved draft already existed on disk.
 2. Another view, tab, or host call (`WebShellController.saveDraft`) updated or removed the same `(tab, key)` draft.
 3. A draft was cleared (`draft.remove`), advancing its revision, and a late save arrived with the old `base`.
@@ -34,15 +34,12 @@ Each entry lists the symptom you see, its root cause, and the concrete repair.
 
 **Symptom:** `editor.flush()` returns `"refused"`, `onStatus` receives `("refused", { limit, size, max })`, and the previous stored draft stays unchanged.
 
-**Cause:** The draft exceeds one of `DraftLimits`:
-- `limit: "entry-bytes"` — the UTF-8 byte length of the text exceeds `entryBytes` (default 65,536 bytes; CJK characters take 3 UTF-8 bytes and emoji take 4).
-- `limit: "total-bytes"` — all stored drafts combined would exceed `totalBytes` (default 1 MiB).
-- `limit: "entries"` — creating a new key would exceed `entries` (default 100).
+**Cause:** The draft is over one of the [draft limits](LIMITS.md#drafts), and `limit` names it. The limits count UTF-8 bytes: most Chinese, Japanese and Korean characters take 3, and an emoji takes 4 or more.
 
 **Repair:**
 1. Show the exact gap to the user (for example, `"Not saved: ${detail.size - detail.max} bytes too long"`) and keep the editor text intact without truncating it.
 2. Use `textMetrics(text).utf8Bytes` to show a live byte counter if your editor allows large notes.
-3. If your app legitimately needs larger drafts, raise `ShellDraftOptions(limits: DraftLimits(entryBytes: ..., totalBytes: ..., entries: ...))` (up to 1 MiB per entry, 16 MiB total, 1,000 entries).
+3. If your app legitimately needs larger drafts, raise `ShellDraftOptions(limits: DraftLimits(entryBytes: ..., totalBytes: ..., entries: ...))`.
 4. For `"entries"` or `"total-bytes"`, call `await editor.clear()` on sent or obsolete drafts, or `clearDraft(for:key:)` from the host.
 
 ## Tapping a link does nothing
@@ -96,13 +93,20 @@ Each entry lists the symptom you see, its root cause, and the concrete repair.
 3. If the page runs heavy synchronous JavaScript on tab change, move that work off the main turn or mark the editor's draft with `coversPage: true` so the shell knows the text is safely backed up.
 4. If the page does not support in-document tab switching, use the default per-tab mode (`sharedWebView = false`).
 
-## Requests fail with `inactive`, `busy`, `too-large`, or `stale-document`
+## A request fails
 
 **Symptom:** `client.request(method, params)` rejects with a `ShellRequestError`.
 
-**Cause and repair:**
-- `inactive`: the app is not active or the tab is hidden, and `method` is not listed in `RequestProvider.backgroundMethods`. Retry when the tab is active, or add safe non-UI methods to `backgroundMethods`.
-- `busy`: 16 requests are already open for this document. Wait for an existing request to finish or abort stale ones with `AbortSignal`.
-- `too-large`: the serialized JSON request exceeds 1,114,112 UTF-8 bytes. Reduce payload size or pass a reference instead of large binary data.
-- `stale-document`: the document epoch is no longer active (after navigation or termination). Do not replay the request from a retired document; let the active document connect via `shell.hello`.
-- `left-page`: the user navigated away before the app finished responding. Do not retry automatically.
+**Repair:** look up `error.code` in [Error codes](LIMITS.md#error-codes). It says for each code whether your method may have run, and what the app and the page should do.
+
+## A page does nothing in the app after Back
+
+This was a defect of 0.1.0: the app refused each message of the page. [Update the app](MIGRATION.md#upgrade); the page needs no change.
+
+## `npm install` puts the package in another folder
+
+npm looks for the nearest parent folder with a `package.json`. Run `npm init -y` in your folder first.
+
+## `swift test` stops with "Killed: 9"
+
+The Mac does not allow programs that were built on it, for example because of a company policy. This is not a failure of the package. Run the tests on another Mac, or let the `Test` workflow of your fork run them.

@@ -1,16 +1,24 @@
-# Product requirements
+# Requirements
 
-## User outcome
+What the product must do for a person, and the proof for each point.
 
-A student writes a draft, switches to a guide, returns, and retries after the web process ends. No stale message may change the selected page.
+## The story
 
-## Acceptance criteria
+Somebody writes a long message, looks something up in another tab, answers a call, and comes back. The text is there. It was not sent, not doubled and not replaced by an older one. If something could not be kept, the page or the app says so.
 
-- **Compatibility** — Reject invalid origins, unknown destinations, old document epochs, non-finite insets and missing capabilities. Test both redirects and final main-frame responses.
-- **Interaction and failure** — Add an opt-in shared WebView mode. Require navigation acknowledgement and Web fallback on handshake timeout. Test IME composition, keyboard insets and restored focus on a real phone.
-- **Independent use** — The app owns its trusted origin, message injection, account storage and routing. JavaScript checks cannot establish native trust.
-- **Distribution** — Verify a minimal example from the shipped artifact in a clean directory. Document inputs, outputs, errors and how callers recover.
+## Must be true
 
-## Quality target
+| Requirement | Proof |
+| --- | --- |
+| A page of a foreign site never gets the bridge, also after a redirect or in a frame | `PolicyTests`, `WebOriginTests`, `LiveShellTests` |
+| No message of an old page changes the page on screen | `DocumentTests`, `LiveShellTests` |
+| The shell does not remove a page that may hold unsaved text | `DocumentTests` on random events |
+| Text that the page saved comes back after Back, a release, a killed page and an app restart | `PageClientTests`, `DraftStorageTests` |
+| Each request gets one answer | `RequestCenterTests` |
+| An old page works in a new app, a new page in an old app, and both in a browser | `compatibility.mjs` |
+| The packed archive works in an empty project | The job `typescript` of the workflow |
+| Someone can turn each part off without a change of the page | [Migration](MIGRATION.md#turn-a-part-off) |
 
-Add opt-in native theme and navigation providers. Verify four combinations of old/new web and native clients.
+## Must be checked on a phone
+
+Input methods, the software keyboard, VoiceOver, swipe back, real suspension and real memory pressure. No result exists yet. [The list](TESTING.md#physical-iphone-verification-protocol-hardware-only)

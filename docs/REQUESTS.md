@@ -38,8 +38,8 @@ A return value is written with `JSONEncoder`. A date becomes a number, as `JSONE
 The task of `respond` is cancelled when the page cancels, when the user leaves the page, and when the shell ends. The page gets its answer at once and does not wait for your code. If your code goes on, its result is dropped.
 
 - Use `withTaskCancellationHandler` to close a sheet or to stop a download.
-- After 64 calls that ignore the cancellation and still run, new requests get `busy`.
-- Cancelling does not undo what your method did.
+- A cancel does not undo what your method did.
+- Many calls that ignore it [block new requests](LIMITS.md#limits).
 
 The shell sends no request twice and does not repeat one after an error. But a page can ask again because it did not hear the answer, for example after `timeout`. So make each method that changes something safe to repeat: let the page send an id of its own, and answer the second call with the result of the first.
 
@@ -49,23 +49,9 @@ A draft request is not cancelled. A save that arrived gets its true answer, also
 
 A method runs only when its page is on screen and the app is active. Other calls get `inactive`. List a method in `backgroundMethods` if it may also run for a hidden tab or an inactive app. Drafts can always be saved.
 
-## Error codes
+## Errors
 
-| Code | Cause | Repair |
-| --- | --- | --- |
-| `stale-document` | The message is from a page that is not on screen any more | Nothing. The new page asks for itself. |
-| `not-connected` | The page did not finish the handshake | Send `shell.hello` first. The client does this. |
-| `unsupported` | The app has no such method, or no drafts | Read `info.methods` before you offer the action |
-| `invalid` | A field is missing or has the wrong type, the id is in use, or the data has more than 32 levels | Read the message; correct the call |
-| `too-large` | The message or the answer is over 1,114,112 bytes | Send a reference, or parts |
-| `busy` | 16 requests of this page are open | Wait for an answer |
-| `inactive` | The page or the app is not in front | Ask again when the user is back |
-| `cancelled` | The page cancelled, or the user left the page | Ask again if it is still needed |
-| `timeout` | The app's storage did not answer in time | Try again later |
-| `failed` | Your method threw an error, its value is no JSON, or the storage failed | Look at the app's log |
-| `closed` | The shell ended | Work as a web page |
-
-To choose the code and the text yourself, throw `ShellRequestError(.busy, "The sheet is open. Close it first.")`. The message goes to the page, so leave private data out. The page gets only a fixed text for every other error.
+To choose the code and the text yourself, throw `ShellRequestError(.busy, "The sheet is open. Close it first.")`. The message goes to the page, so leave private data out. The page gets `failed` with a fixed text for every other error. [Every code, and what to do](LIMITS.md#error-codes)
 
 The checks run in this order: shape and id, size, document, handshake, name, parameters, open requests, visibility.
 

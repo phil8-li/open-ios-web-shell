@@ -12,6 +12,7 @@ Build your own WKWebView container if your app needs a custom navigation stack o
 | Navigation policy | One trusted origin, optional route restrictions | You implement delegate checks | The browser handles links |
 | Native messages | Optional versioned bridge with validation helpers | You define and validate the protocol | No app-owned WebKit handler |
 | Failed loads | Retry in the shell | You build the error screen | Browser reload controls |
+| Unfinished text | Drafts in memory or files, if the page saves them | You build the storage | The page uses browser storage |
 | What you ship | A Swift app and your web pages | A Swift or Objective-C app and your web pages | A web address |
 
 ## Frequently asked questions
@@ -30,7 +31,7 @@ No. Swift enforces navigation policy. The host must verify the frame and origin 
 
 ### What happens to an unfinished note?
 
-A tab can keep an open page in memory. A process restart can lose it. Save approved drafts separately, scope them to the account and origin, and clear them on sign-out.
+A tab keeps an open page in memory. If iOS ends its process, text that the page did not save is lost. With the page client, the app keeps the draft in memory or in files, and the page gets it back. Use one folder for each account, and remove the drafts on sign-out.
 
 ### Does the browser demo run iOS?
 

@@ -23,7 +23,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs client.test.mjs",
+    "test": "npm run build && node --test test.mjs client.test.mjs test-docs.mjs",
     "test:smoke": "npm run build && node --test client.test.mjs",
     "test:regression": "npm test",
     "test:integration": "swift test",
@@ -39,7 +39,7 @@
   "devDependencies": {
     "typescript": "5.9.3"
   },
-  "description": "Web bridge validation for iOS navigation and lifecycle events.",
+  "description": "Page client and bridge helpers for web apps in native iPhone tabs, with saved drafts and requests.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/phil8-li/open-ios-web-shell.git"

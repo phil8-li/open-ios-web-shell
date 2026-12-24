@@ -16,19 +16,9 @@ options.drafts = ShellDraftOptions(
   storageFailed: { failure in log(failure.operation.rawValue, failure.message) })
 ```
 
-In the page:
+In the page, use [the editor of the page client](CLIENT.md#five-minute-start).
 
-```js
-import { createShellClient } from "@phil8-li/open-ios-web-shell/client"
-
-const draft = createShellClient().draft("chat-42", { coversPage: true, onStatus: showStatus })
-const stored = await draft.load()
-if (stored) editor.value = stored.text
-editor.oninput = () => draft.update(editor.value)
-form.onsubmit = async () => { await send(editor.value); await draft.clear() }
-```
-
-Always call `load` before the first `update`. Otherwise the first save can be a conflict with a draft that the user has not seen.
+Call `load` when the editor opens. If the user typed before its answer came and the stored draft is different, the status is `conflict` and nothing is overwritten.
 
 Without `storage`, drafts are in memory only. Without `options.drafts`, a page cannot save drafts, and `hello` reports `draftBytes: 0`.
 
@@ -70,13 +60,7 @@ The app remembers the numbers of 1,000 removed drafts. With more, and after `rem
 
 ## Limits
 
-`DraftLimits` counts UTF-8 bytes of the text.
-
-| Limit | Default | Range | Answer |
-| --- | --- | --- | --- |
-| `entryBytes`, one draft | 65,536 | 1 to 1,048,576 | `refused`, `entry-bytes` |
-| `totalBytes`, all drafts | 1,048,576 | `entryBytes` to 16,777,216 | `refused`, `total-bytes` |
-| `entries`, number of drafts | 100 | 5 to 1,000 | `refused`, `entries` |
+`DraftLimits` sets the size of one draft, the size of all, and the number of drafts. [Values and ranges](LIMITS.md#drafts)
 
 No limit removes or cuts a draft. When the storage is full, the user or the app must decide what goes:
 
@@ -124,13 +108,13 @@ If it throws, the memory is empty but files can be left. Try again, or delete th
 | A power cut | The newest save can be missing. The one before it is intact. | No |
 | `removeAllDrafts()` | No | The page still shows it |
 | The app is removed | No | No |
-| The app goes back to version 0.1.0 | The files stay, but 0.1.0 does not read them. They are back after the next update. A draft that you clear in 0.1.0 comes back too. | No |
+| The app goes back to version 0.1.0 | The files stay for [the next update](MIGRATION.md#go-back-to-010) | No |
 
 The files are not in a backup, and they are encrypted until the first unlock after a restart. Both are options of `FileDraftStorage`. For more protection, pass `.complete`; then a save while the device is locked fails and the page hears `memory` with `failed`.
 
 ## When the storage fails
 
-`storageFailed` gets the operation, the tab, the key and a message. It never gets the text.
+`storageFailed` gets the operation, the tab, the key and a message. It never gets the text. [What the app should do](LIMITS.md#failures-that-the-app-hears)
 
 - **`load`, the storage threw or took more than 2 seconds.** The storage stays off until the shell is created again, so files that nobody read are not overwritten. Drafts work in memory. A `load` of the page for any other draft fails with `failed` or `timeout`, because "nothing is stored" would be a guess.
 - **`load`, with a count.** Damaged files were renamed, files of a newer version were left alone, or drafts did not fit the limits. The other drafts work. A draft that did not fit stays in its file until the page saves the same draft again.

@@ -3,17 +3,19 @@
   "author": "Haoyang (Phil) Li",
   "owner": "phil8-li",
   "url": "https://phil8-li.github.io/open-ios-web-shell/",
-  "updated": "2026-12-23",
+  "updated": "2026-12-24",
   "title": "Open iOS Web Shell — Native tabs for your web app",
   "description": "Wrap a web app in native iPhone tabs with Swift and WKWebView. Try origin checks, tab recovery and the TypeScript bridge in this MIT-licensed simulator.",
-  "summary": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript helpers validate messages between your web pages and the app.",
-  "facts": { "nodeTests": 82, "swiftTests": 203, "versions": [1, 2], "tabs": "1–5" },
+  "summary": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.",
+  "facts": { "nodeTests": 87, "swiftTests": 203, "versions": [1, 2], "tabs": "1–5" },
   "verify": ["npm ci", "npm run typecheck && npm test"],
   "features": [
     ["Keep separate histories", "Each tab has its own WKWebView by default. A note can stay open in one tab while you read a guide in another. All tabs share a nonpersistent website data store."],
     ["Check navigation", "Swift checks the scheme, host and effective port against one trusted origin. A route provider can narrow the policy. It cannot authorize a different origin."],
     ["Handle late messages", "Give each document a fresh identifier (epoch). Check the tab, capabilities and sequence number before changing views. Ignore a reply from a previous document."],
-    ["Recover after a failed load", "The native shell offers Retry. In shared-view mode a missing navigation acknowledgement falls back to loading the selected URL. The app decides which drafts to save and restore."]
+    ["Recover after a failed load", "The native shell offers Retry and keeps the history of the tab. In a shared view, if the page does not answer a tab change, the shell loads the address of the tab, unless the page holds unsaved text."],
+    ["Keep drafts", "A page can save text in the app, in memory or in files. Each draft has a revision, so a late save cannot replace newer text. A stored draft is never sent by itself."],
+    ["Ask the app", "A page can call the methods that your app lists, and gets one value or one error code for each request."]
   ],
   "comparison": {
     "title": "Compare Open iOS Web Shell with other iPhone web views",
@@ -26,13 +28,14 @@
       ["Navigation policy", "One trusted origin, optional route restrictions", "You implement delegate checks", "The browser handles links"],
       ["Native messages", "Optional versioned bridge with validation helpers", "You define and validate the protocol", "No app-owned WebKit handler"],
       ["Failed loads", "Retry in the shell", "You build the error screen", "Browser reload controls"],
+      ["Unfinished text", "Drafts in memory or files, if the page saves them", "You build the storage", "The page uses browser storage"],
       ["What you ship", "A Swift app and your web pages", "A Swift or Objective-C app and your web pages", "A web address"]
     ],
     "faq": [
       ["Do I need a JavaScript bridge?", "No. The five-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page."],
       ["Should I share one web view?", "Start with separate views for independent back stacks. Share one if your web router can handle tab changes and restore state. Test focus, drafts and memory use on an iPhone before deciding."],
       ["Can a TypeScript check make a page trusted?", "No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities."],
-      ["What happens to an unfinished note?", "A tab can keep an open page in memory. A process restart can lose it. Save approved drafts separately, scope them to the account and origin, and clear them on sign-out."],
+      ["What happens to an unfinished note?", "A tab keeps an open page in memory. If iOS ends its process, text that the page did not save is lost. With the page client, the app keeps the draft in memory or in files, and the page gets it back. Use one folder for each account, and remove the drafts on sign-out."],
       ["Does the browser demo run iOS?", "No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone."]
     ]
   }

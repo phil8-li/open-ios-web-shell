@@ -1,8 +1,8 @@
 # Open iOS Web Shell
 
-> Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript helpers validate messages between your web pages and the app.
+> Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
 
-1–5 native tabs · 2 protocol versions (v1 and v2) · 82 Node tests · 203 XCTest methods
+1–5 native tabs · 2 protocol versions (v1 and v2) · 87 Node tests · 203 XCTest methods
 
 ## Who is it for?
 
@@ -35,7 +35,15 @@ Give each document a fresh identifier (epoch). Check the tab, capabilities and s
 
 ### Recover after a failed load
 
-The native shell offers Retry. In shared-view mode a missing navigation acknowledgement falls back to loading the selected URL. The app decides which drafts to save and restore.
+The native shell offers Retry and keeps the history of the tab. In a shared view, if the page does not answer a tab change, the shell loads the address of the tab, unless the page holds unsaved text.
+
+### Keep drafts
+
+A page can save text in the app, in memory or in files. Each draft has a revision, so a late save cannot replace newer text. A stored draft is never sent by itself.
+
+### Ask the app
+
+A page can call the methods that your app lists, and gets one value or one error code for each request.
 
 ## Get started
 
@@ -59,7 +67,10 @@ The Swift package is named WebShell. Use Swift 6 and Xcode 16+ on macOS for the 
 [Report a bug or suggest a change](https://github.com/phil8-li/open-ios-web-shell/issues) with a short example and steps to reproduce. For a patch, include tests and note what you checked on a device.
 
 - [Browser demo](https://phil8-li.github.io/open-ios-web-shell/)
-- [Code and API examples](https://github.com/phil8-li/open-ios-web-shell#readme)
+- [Quick start](https://github.com/phil8-li/open-ios-web-shell#readme)
+- [API in Swift and TypeScript](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/API.md)
+- [Limits and error codes](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/LIMITS.md)
+- [Upgrade, turn off, go back](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/MIGRATION.md)
 - [Architecture](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/ARCHITECTURE.md)
 - [Tests and device checks](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TESTING.md)
 - [Contributing](https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md)
