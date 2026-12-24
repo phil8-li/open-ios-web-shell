@@ -58,10 +58,23 @@
     private(set) var committedURL: URL?
     /// The load that WebKit is about to start sends a form with POST.
     private var isSendingForm = false
+    /// The load that asks WebKit for the page on screen again, and not for an address.
+    private var reloadedID: UInt64?
+    /// The user took Back away again before WebKit asked for it.
+    private var ignoresBackUntil: DispatchTime?
+    /// Ends when WebKit begins a load that the page or the user asked for.
+    private var actionTask: Task<Void, Never>?
     /// The web process has a page, so WebKit can reload it, also behind Retry.
     private var hasPage = false
     /// The web process ended and nothing has loaded since. Reload then starts a new one.
     private var isProcessGone = false
+
+    /// The page is still in the web view, but the tab shows Retry in front of it.
+    var isBehindRetry = false
+    /// The epoch of the document that each entry of WebKit's history belongs to.
+    private let entries = NSMapTable<WKBackForwardListItem, NSString>.weakToStrongObjects()
+    /// Ends when WebKit begins the load that the shell asked for.
+    private var startTask: Task<Void, Never>?
 
     private var stagedHandshake: BridgeHandshake?
     private var committedHandshake: BridgeHandshake?
@@ -185,6 +198,8 @@
 
     /// The document is gone or unusable. The web view itself can still load another.
     func loseDocument() {
+      startTask?.cancel()
+      actionTask?.cancel()
       cancelTimers()
       cancelRestore()
       cancelDialog()
@@ -207,8 +222,11 @@
     /// The address of the page on screen. `web.url` names the next page as soon as a load is asked
     /// for. The history entry does so only when Back or Forward has left the page.
     var documentURL: URL? {
-      tracker.isLeavingPage ? committedURL : web.backForwardList.currentItem?.url ?? web.url
+      isLeavingPage ? committedURL : web.backForwardList.currentItem?.url ?? web.url
     }
+
+    /// Back or another load may take the page on screen away at any moment.
+    var isLeavingPage: Bool { backNavigation != nil || tracker.isLeavingPage }
 
     /// Returns `false` if WebKit did not accept the request.
     func load(_ transition: ShellTransition) -> Bool {
@@ -217,11 +235,85 @@
       // Loading the current URL again could be treated as a jump within the page, and would add a
       // second history entry. Reload always means the page on screen, also while another one loads.
       if let current = web.backForwardList.currentItem, documentURL == transition.url {
+        // Back would win against a reload. WebKit also puts its history right after a stop only.
+        if web.isLoading { web.stopLoading() }
         // A new process has nothing to reload until a page is on screen, but it knows the history.
         navigation = hasPage || isProcessGone ? web.reload() : web.go(to: current)
       }
       isProcessGone = false
+      reloadedID = navigation == nil ? nil : transition.id
       return begin(navigation ?? web.load(URLRequest(url: transition.url)), for: transition)
+    }
+
+    /// WebKit can take a request and begin nothing: a reload without a page, an entry of the history
+    /// in a new process of WebKit 18, or an address that is only a jump within the page. It reports
+    /// nothing then, and the tab would wait for ever.
+    private func startAgain(_ transition: ShellTransition, isLastTry: Bool) {
+      guard let runtime, runtime.isCurrent(transition) else { return }
+      guard !isLastTry else { return runtime.fail(transition, on: self) }
+      let isReload = reloadedID != transition.id && hasPage && documentURL == transition.url
+      reloadedID = isReload ? transition.id : nil
+      let navigation = isReload ? web.reload() : web.load(URLRequest(url: transition.url))
+      if !begin(navigation, for: transition, isLastTry: true) { runtime.cancel(transition, on: self) }
+    }
+
+    /// Calls `body` once if `isWaiting` is still `true` after a second in which WebKit had time to
+    /// begin something. A page that hangs begins its load later, so this asks it first.
+    private func whenNothingBegins(
+      while isWaiting: @escaping @MainActor (WebViewHost) -> Bool,
+      then body: @escaping @MainActor (WebViewHost) -> Void
+    ) -> Task<Void, Never> {
+      Task { @MainActor [weak self] in
+        for _ in 1...60 {
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+          guard !Task.isCancelled, let self, isWaiting(self) else { return }
+          self.whenResponsive { [weak self] in
+            if let self, isWaiting(self) { body(self) }
+          }
+        }
+      }
+    }
+
+    /// The user stays at the page that Back or a link is about to leave.
+    func stay() {
+      // WebKit asks before it goes back. A stop before that question would come too early.
+      if backNavigation != nil, tracker.nextActionURL == nil {
+        ignoresBackUntil = .now() + .seconds(1)
+      }
+      stopLoading()
+      clearDroppedLoad()
+    }
+
+    /// After WebKit dropped a load that it had asked for, `web.url` stays at that address and
+    /// `isLoading` stays `true`. A change of the history that changes nothing ends that.
+    private func clearDroppedLoad() {
+      guard hasPage else { return }
+      web.evaluateJavaScript(
+        "history.replaceState(history.state, '')", in: nil, in: .defaultClient,
+        completionHandler: { _ in })
+    }
+
+    // MARK: History
+
+    /// Notes which document each entry belongs to, when a new one is on screen. `previous` made the
+    /// entries that nobody noted, for example with `pushState`. After Back the entry can belong to a
+    /// document from memory, which says so itself.
+    func noteEntries(of epoch: String, after previous: String, isBack: Bool) {
+      let list = web.backForwardList
+      for item in list.backList + list.forwardList where entries.object(forKey: item) == nil {
+        entries.setObject(previous as NSString, forKey: item)
+      }
+      if let current = list.currentItem, !isBack || entries.object(forKey: current) == nil {
+        entries.setObject(epoch as NSString, forKey: current)
+      }
+    }
+
+    /// The documents that Back or Forward can reach. WebKit drops an entry without a word when the page
+    /// replaces it, and when the user goes back and then somewhere else.
+    var documentsInHistory: Set<String> {
+      let list = web.backForwardList
+      let items = list.backList + list.forwardList + [list.currentItem].compactMap { $0 }
+      return Set(items.compactMap { entries.object(forKey: $0) as String? })
     }
 
     /// The entry of a form's answer would send the form again when the user goes back to it. So go
@@ -233,13 +325,9 @@
       cancelRestore()
       steppingTo = previous.url
       if let step = web.go(to: previous) { retiredNavigations.add(step) }
-      stepTask = Task { @MainActor [weak self] in
-        repeat {
-          try? await Task.sleep(nanoseconds: 1_000_000_000)
-          guard !Task.isCancelled else { return }
-        } while self?.web.isLoading == true
+      stepTask = whenNothingBegins(while: { $0.steppingTo == previous.url }) {
         // WebKit did not ask, so the page returns with one entry too many.
-        self?.loadAddress(transition)
+        $0.loadAddress(transition)
       }
     }
 
@@ -251,13 +339,19 @@
       }
     }
 
-    private func begin(_ navigation: WKNavigation?, for transition: ShellTransition) -> Bool {
+    private func begin(
+      _ navigation: WKNavigation?, for transition: ShellTransition, isLastTry: Bool = false
+    ) -> Bool {
       guard let navigation, let token = navigationToken(navigation) else { return false }
       if let prev = requestedNavigation, prev !== navigation {
         retiredNavigations.add(prev)
       }
       requestedNavigation = navigation
       tracker.recordRequested(token: token, transition: transition)
+      startTask?.cancel()
+      startTask = whenNothingBegins(while: { $0.tracker.requested?.token == token }) {
+        $0.startAgain(transition, isLastTry: isLastTry)
+      }
       return true
     }
 
@@ -268,21 +362,17 @@
       tracker.recordRestoring(transition)
       restoredTransitionID = transition.id
       web.interactionState = state
-      restoreTask = Task { @MainActor [weak self] in
-        repeat {
-          try? await Task.sleep(nanoseconds: 1_000_000_000)
-          guard !Task.isCancelled, let self, self.tracker.restoring == transition else { return }
-        } while self?.web.isLoading == true
+      restoreTask = whenNothingBegins(while: { $0.tracker.restoring == transition }) {
         // WebKit did not accept the state, so only the address comes back.
-        self?.restoreDidNotStart()
+        $0.restoreDidNotStart()
       }
     }
 
     private func restoreDidNotStart() {
       restoredTransitionID = nil
       restoreTask = nil
-      guard let transition = tracker.takeRestoring(), let runtime else { return }
-      if !load(transition) { runtime.cancel(transition, on: self) }
+      guard let transition = tracker.takeRestoring() else { return }
+      loadAddress(transition)
     }
 
     private func cancelRestore() {
@@ -295,7 +385,13 @@
     }
 
     func stopLoading() {
+      startTask?.cancel()
+      actionTask?.cancel()
       cancelRestore()
+      if let back = backNavigation {
+        retiredNavigations.add(back)
+        settleBack()
+      }
       if let prev = requestedNavigation {
         retiredNavigations.add(prev)
         requestedNavigation = nil
@@ -390,6 +486,7 @@
     /// back within a document begins none and has no callback, so allow one after half a second.
     func goBack(gestureID: UInt64) {
       settleBack()
+      ignoresBackUntil = nil
       committedURL = documentURL
       backGestureID = gestureID
       backNavigation = web.goBack()
@@ -462,14 +559,26 @@
           action.request, isUserTap: action.navigationType == .linkActivated, from: self)
         return .cancel
       }
-      if targetFrame.isMainFrame, action.navigationType == .backForward, let steppingTo,
-        action.request.url == steppingTo
-      {
+      // WebKit 18 can give another type than `backForward` after the process ended.
+      if targetFrame.isMainFrame, let steppingTo, action.request.url == steppingTo {
         guard let transition = runtime.coordinator.provisionalTransition(for: destinationID)
         else { return .cancel }
         // The history stands at that page now.
         cancelRestore()
         Task { @MainActor [weak self] in self?.loadAddress(transition) }
+        return .cancel
+      }
+      if targetFrame.isMainFrame, action.navigationType == .backForward,
+        let limit = ignoresBackUntil
+      {
+        ignoresBackUntil = nil
+        if .now() < limit { return .cancel }
+      }
+      if targetFrame.isMainFrame, action.navigationType == .reload,
+        let load = tracker.requested?.transition, load.id == reloadedID, action.request.url != load.url
+      {
+        // Back was faster than the reload, and WebKit would load the wrong page again.
+        Task { @MainActor [weak self] in self?.loadAddress(load) }
         return .cancel
       }
       let refusal = runtime.refusal(of: action, isMainFrame: targetFrame.isMainFrame, on: self)
@@ -535,6 +644,13 @@
           url: action.request.url, kind: kind, isSameDocument: isSameDocument)
         isSendingForm = kind == .link
           && (action.request.httpMethod ?? "GET").uppercased() == "POST"
+        actionTask?.cancel()
+        if !isSameDocument, let url = action.request.url {
+          actionTask = whenNothingBegins(while: { $0.tracker.nextActionURL == url }) {
+            $0.tracker.forgetAction()
+            $0.clearDroppedLoad()
+          }
+        }
       }
       return .allow
     }

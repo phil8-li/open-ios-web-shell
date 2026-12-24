@@ -167,6 +167,87 @@
       }
     }
 
+    /// The shell remembers 16 pages. Pages that WebKit dropped from its history must not use them up.
+    @MainActor
+    func testPagesThatAreGoneDoNotPushOutTheOnesBehindBack() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        let epoch = stage.coordinator.session(for: "home")?.epoch
+        try await stage.type("on the first page")
+        try await stage.follow("/p/list")
+        for number in 1...17 {
+          try await stage.js("setTimeout(() => location.replace('/p/list-\(number)')); return 0")
+          try await stage.ready("/p/list-\(number)")
+        }
+        try await stage.back(to: "/p/home")
+        try await stage.until("resumed") {
+          stage.coordinator.session(for: "home")?.epoch == epoch
+        }
+        let hello = try await stage.js("return JSON.stringify(await p.ask('shell.hello'))")
+        XCTAssertTrue(hello.contains("\"ok\":true"), hello)
+        XCTAssertEqual(stage.coordinator.textState(for: "home"), .edited)
+        XCTAssertEqual(stage.coordinator.metrics.resumedDocuments, 1)
+        XCTAssertTrue(stage.coordinator.session(for: "home")?.didCompleteHandshake == true)
+        stage.runtime.teardown()
+      }
+    }
+
+    /// WebKit goes back some milliseconds after it was asked. A link that comes in between wins.
+    @MainActor
+    func testADeepLinkJustAfterBackOpensItsPage() {
+      live { base in
+        for gap in 0..<40 {
+          let stage = try TestStage(base: base, tabs: ["home"])
+          try await stage.ready("/p/home")
+          try await stage.follow("/p/home/a")
+          try await stage.follow("/p/home/b")
+          let hasText = gap % 4 == 0
+          if hasText {
+            try await stage.type("unsaved")
+            try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+          }
+          stage.runtime.goBack(from: "home")
+          // With text the page stays, and WebKit must not have left it yet.
+          try await Task.sleep(nanoseconds: hasText ? 0 : UInt64(gap) * 500_000)
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/b")))
+          try await stage.ready("/p/home/b")
+          try await Task.sleep(nanoseconds: 50_000_000)
+          try await stage.ready("/p/home/b")
+          let hello = try await stage.js("return JSON.stringify(await p.ask('shell.hello'))")
+          XCTAssertTrue(hello.contains("\"ok\":true"), hello)
+          if hasText {
+            let text = await stage.typed
+            XCTAssertEqual(text, "unsaved")
+          }
+          try await stage.back(to: "/p/home/a")
+          stage.runtime.teardown()
+        }
+      }
+    }
+
+    /// WebKit begins nothing here, because the address is only a jump within the page. It reports
+    /// nothing either, and the tab would wait for ever.
+    @MainActor
+    func testALoadThatWebKitNeverBeginsIsAskedForAgain() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        let host = try XCTUnwrap(stage.web.navigationDelegate as? WebViewHost)
+        let transition = try XCTUnwrap(
+          stage.runtime.coordinator.begin(
+            destinationID: "home", url: stage.url("/p/home#part"), kind: .link, epoch: "again"))
+        host.stage(stage.coordinator.handshake(for: transition))
+        XCTAssertTrue(host.load(transition))
+        try await stage.until("the page", seconds: 20) {
+          stage.coordinator.session(for: "home")?.epoch == "again"
+        }
+        try await stage.ready("/p/home")
+        XCTAssertEqual(stage.retryTabs, [])
+        stage.runtime.teardown()
+      }
+    }
+
     @MainActor
     func test03RecoveryKeepsPlaceScrollPositionAndHistory() {
       live { base in
@@ -227,7 +308,14 @@
         XCTAssertEqual(server.methods(of: "/p/posted"), ["POST", "GET"])
         // The entry that would send the form again is gone.
         XCTAssertEqual(stage.web.backForwardList.backList.map(\.url.path), ["/p/home"])
-        XCTAssertEqual(server.methods(of: "/p/home"), ["GET"], "The shell only passed that page")
+        // The shell only passed that page. WebKit 18 asks for it once more all the same and drops the
+        // answer, so there the count of commits below is the proof.
+        let passed = server.methods(of: "/p/home")
+        if #available(macOS 26, *) {
+          XCTAssertEqual(passed, ["GET"])
+        } else {
+          XCTAssertTrue(passed == ["GET"] || passed == ["GET", "GET"], "\(passed)")
+        }
         XCTAssertEqual(stage.host.count("commit"), 3)
         try await stage.back(to: "/p/home")
         try await stage.js("history.forward(); return 0")
@@ -378,6 +466,49 @@
         try await stage.js("p.send('haptic', { style: 'light' }); return 0")
         try await stage.until("haptic") { stage.host.count("haptic") == 1 }
         stage.runtime.teardown()
+      }
+    }
+
+    /// The page is behind Retry then. It can save its text and ask for nothing that the user sees.
+    @MainActor
+    func testAPageBehindRetryConnectsAndSaves() {
+      live { base in
+        for page in ["/p/home", "/p/home?late=900", "/p/half"] {
+          TestSite.isBroken.set(true)
+          let stage = try TestStage(base: base) {
+            self.drafts(&$0)
+            $0.requestProvider = SlowProvider()
+          }
+          if page == "/p/half" {
+            // This page fails itself, a second after it came on screen.
+            try await stage.ready("/p/home")
+            try await stage.js("location.href = '/p/half'; return 0")
+            try await stage.until("half a page") { stage.host.count("commit /p/half") == 1 }
+          } else {
+            _ = stage.runtime.openDeepLink(stage.url(page))
+          }
+          try await stage.until("the page") { await stage.peek("Boolean(window.p)") == "true" }
+          try await stage.type("typed")
+          try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+          if page != "/p/half" { try await stage.js("location.href = '/p/broken'; return 0") }
+          try await stage.until("Retry") { stage.retryTabs.contains("home") }
+          try await stage.until("connected") { await stage.peek("p.ready") == "true" }
+          let answer = try await stage.js("t.value = 'typed'; return p.save(true)")
+          XCTAssertTrue(answer.contains("\"saved\""), "\(page): \(answer)")
+          XCTAssertEqual(stage.runtime.draft(for: "home", key: "note")?.text, "typed", page)
+          let slow = try await stage.js("return JSON.stringify(await p.ask('slow', {}))")
+          XCTAssertTrue(slow.contains("inactive"), slow)
+          try await stage.js("p.send('haptic', { style: 'light' }); return 0")
+          try await Task.sleep(nanoseconds: 100_000_000)
+          XCTAssertEqual(stage.host.count("haptic"), 0, page)
+          XCTAssertTrue(stage.retryTabs.contains("home"))
+          // The draft has all the text, so the tab may go.
+          stage.selectTab("guide")
+          try await stage.ready("/p/guide")
+          stage.runtime.evictCleanInactive(keeping: 1)
+          XCTAssertEqual(stage.runtime.activeViewCount, 1, page)
+          stage.runtime.teardown()
+        }
       }
     }
 

@@ -63,6 +63,64 @@
       }
     }
 
+    /// The client saves 250 ms after the last change. Within that time the user follows a link, and
+    /// there is no network.
+    @MainActor
+    func testTextTypedRightBeforeALinkThatFailsIsSaved() {
+      live(site: ClientSite.start) { base in
+        let stage = try TestStage(base: base, tabs: ["home"]) { $0.drafts = ShellDraftOptions() }
+        try await stage.ready("/p/home")
+        TestSite.isBroken.set(true)
+        // The window of the test is never on screen, and a hidden page saves at once.
+        try await stage.js(
+          "Object.defineProperty(document, 'visibilityState', { get: () => 'visible' }); return 0")
+        try await stage.js(
+          "p.type('typed a moment ago'); setTimeout(() => location.href = '/p/broken'); return 0")
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        try await stage.until("saved") { await stage.peek("p.draft.status") == "memory" }
+        XCTAssertEqual(stage.runtime.draft(for: "home", key: "note")?.text, "typed a moment ago")
+        XCTAssertTrue(stage.retryTabs.contains("home"))
+        TestSite.isBroken.set(false)
+        stage.runtime.recover("home")
+        try await stage.ready("/p/broken")
+        try await stage.follow("/p/home")
+        let typed = await stage.typed
+        XCTAssertEqual(typed, "typed a moment ago")
+        stage.runtime.teardown()
+      }
+    }
+
+    /// WebKit can keep more pages than the shell remembers.
+    @MainActor
+    func testAPageThatTheShellForgotConnectsAgainAfterBack() {
+      live(site: ClientSite.start) { base in
+        let stage = try TestStage(base: base, tabs: ["home"]) {
+          $0.drafts = ShellDraftOptions()
+          $0.requestProvider = Echo()
+        }
+        try await stage.ready("/p/home")
+        let epoch = await stage.peek("__webShellBridge.epoch")
+        for state in [ShellLifecycleState.inactive, .active, .inactive, .active] {
+          stage.runtime.lifecycleChanged(to: state)
+        }
+        try await stage.follow("/p/home/next")
+        stage.runtime.coordinator.noteHistory([], for: "home")
+        XCTAssertFalse(stage.coordinator.isEpochInUse(epoch, for: "home"))
+        try await stage.back(to: "/p/home")
+        try await stage.until("connected") {
+          stage.coordinator.session(for: "home")?.didCompleteHandshake == true
+        }
+        XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, epoch)
+        try await stage.type("after Back")
+        try await stage.until("saved") { await stage.peek("p.draft.status") == "memory" }
+        // The page still hears the app.
+        try await stage.js("p.states = []; return 0")
+        stage.runtime.lifecycleChanged(to: .inactive)
+        try await stage.until("lifecycle") { await stage.peek("p.states") == "inactive" }
+        stage.runtime.teardown()
+      }
+    }
+
     @MainActor
     func testEachTabOfASharedPageKeepsItsOwnText() {
       live(site: ClientSite.start) { base in
@@ -153,6 +211,7 @@
       const t = document.querySelector("#t")
       p.client = createShellClient({
         tabs: ["home", "guide"], timeoutMs: 20000, onNavigate: tab => { document.title = tab },
+        onEvent: event => { if (event.type === "lifecycle") (p.states ??= []).push(event.state) },
       })
       p.draft = p.client.draft("note", { coversPage: true })
       p.of = tab => p.client.draft("own", { tab })
@@ -177,6 +236,7 @@
       }
       return try LoopbackServer { [scripts] path in
         if let script = scripts[path] { return .init(type: "text/javascript", body: script) }
+        if path == "/p/broken", TestSite.isBroken.value { return .init(isCut: true) }
         return path.hasPrefix("/p/") ? .init(body: page) : .init(status: 404, body: "missing")
       }
     }

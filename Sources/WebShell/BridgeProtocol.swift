@@ -370,6 +370,13 @@ public struct BridgeSession: Equatable, Sendable {
     chromeTakeoverConfirmed = false
   }
 
+  /// A document that is still alive, but whose session is gone, connects again. The page has seen
+  /// messages up to `sequence` at most, so the next one has a higher number.
+  mutating func beginAgain(epoch: String, after sequence: Int) {
+    beginDocumentLoad(epoch: epoch)
+    outboundSequence = sequence
+  }
+
   /// Invalidates the active document session immediately (e.g. on navigation failure or WebContent
   /// process termination) so no late message or stale acknowledgement can be accepted.
   public mutating func invalidate() {

@@ -333,8 +333,8 @@ enum TextState: Equatable, Sendable {
 /// What the shell's own script says about a document. Page code cannot send these.
 enum DocumentReport: Equatable, Sendable {
   case new(epoch: String)
-  /// Back or Forward showed a document that was still in memory.
-  case back(epoch: String)
+  /// Back or Forward showed a document that was still in memory. `hasText`: the user typed in it.
+  case back(epoch: String, hasText: Bool = false)
   case edited(epoch: String)
 }
 
@@ -350,10 +350,15 @@ public struct ShellCoordinator: Equatable, Sendable {
     var activates: Bool
     let beganAt: UInt64
     var readyAt: UInt64?
-    /// Epoch of the document that returned from memory, if its report arrives before the commit.
-    var returningEpoch: String?
+    /// The document that returned from memory, if its report arrives before the commit.
+    var returning: ReturningDocument?
     /// The page left by sending a form, so the server has the text that was in it.
     var sendsForm = false
+  }
+
+  private struct ReturningDocument: Equatable, Sendable {
+    let epoch: String
+    let hasText: Bool
   }
 
   /// An address that a returning page took from a tab, until the page says which tab it shows.
@@ -365,7 +370,7 @@ public struct ShellCoordinator: Equatable, Sendable {
   /// A document the user left, which WebKit may still have in memory. Only Back or Forward in the
   /// same web view brings it back.
   private struct SuspendedDocument: Equatable, Sendable {
-    let session: BridgeSession
+    var session: BridgeSession
     var text: [String: TextState]
     let destinationID: String
 
@@ -404,6 +409,8 @@ public struct ShellCoordinator: Equatable, Sendable {
     var suspended: [SuspendedDocument] = []
     /// The suspended document that is still in the web view, behind Retry.
     var hiddenEpoch: String?
+    /// The highest number that a message to a forgotten document can have.
+    var forgottenSequence = 0
     /// Set by a Back commit in a shared web view.
     var displacedURL: DisplacedURL?
 
@@ -431,9 +438,23 @@ public struct ShellCoordinator: Equatable, Sendable {
       hasDocument && (!isIdentified || text.values.contains { $0 != .covered })
     }
 
-    var hiddenDocument: SuspendedDocument? {
-      guard let hiddenEpoch else { return nil }
-      return suspended.last { $0.epoch == hiddenEpoch }
+    private var hiddenIndex: Int? {
+      hiddenEpoch.flatMap { epoch in suspended.lastIndex { $0.epoch == epoch } }
+    }
+
+    var hiddenDocument: SuspendedDocument? { hiddenIndex.map { suspended[$0] } }
+
+    /// Changes the document in the web view if it is this one, also behind Retry.
+    mutating func update(
+      _ epoch: String, _ change: (inout BridgeSession, inout [String: TextState]) -> Void
+    ) {
+      if hasDocument, session.epoch == epoch {
+        change(&session, &text)
+      } else if let index = hiddenIndex, suspended[index].epoch == epoch {
+        var document = suspended[index]
+        change(&document.session, &document.text)
+        suspended[index] = document
+      }
     }
 
     /// Whether a page behind this one, or behind Retry, holds text that no draft has. Only the web
@@ -448,7 +469,18 @@ public struct ShellCoordinator: Equatable, Sendable {
         SuspendedDocument(
           session: session, text: sentForm ? [:] : text,
           destinationID: shownDestinationID ?? destinationID))
-      if suspended.count > ShellCoordinator.maximumSuspendedDocuments { suspended.removeFirst() }
+      if suspended.count > ShellCoordinator.maximumSuspendedDocuments {
+        forgottenSequence = max(forgottenSequence, suspended.removeFirst().session.outboundSequence)
+      }
+    }
+
+    /// WebKit dropped the other documents from its history, so nothing can bring them back.
+    mutating func forget(except epochs: Set<String>) {
+      suspended.removeAll {
+        guard !epochs.contains($0.epoch), $0.epoch != hiddenEpoch else { return false }
+        forgottenSequence = max(forgottenSequence, $0.session.outboundSequence)
+        return true
+      }
     }
 
     /// The page answers for this tab again, so an older loss no longer describes it.
@@ -657,6 +689,21 @@ public struct ShellCoordinator: Equatable, Sendable {
     slots[slotKey(for: destinationID)]?.shownDestinationID ?? destinationID
   }
 
+  /// The document in this web view: the one on screen, or the one that is still there behind Retry.
+  /// `nil` if there is none that the shell knows.
+  func presentDocument(for destinationID: String) -> (session: BridgeSession, destinationID: String)? {
+    guard let slot = slots[slotKey(for: destinationID)] else { return nil }
+    if !slot.session.epoch.isEmpty {
+      return (slot.session, slot.shownDestinationID ?? destinationID)
+    }
+    return slot.hiddenDocument.map { ($0.session, $0.destinationID) }
+  }
+
+  /// WebKit's history holds only these documents, and the one on screen.
+  mutating func noteHistory(_ epochs: Set<String>, for destinationID: String) {
+    slots[slotKey(for: destinationID)]?.forget(except: epochs)
+  }
+
   // MARK: Clock and resources
 
   /// Moves the clock used for metrics. It never goes backwards.
@@ -813,25 +860,26 @@ public struct ShellCoordinator: Equatable, Sendable {
       draftCapacityIssues[shown] = nil
       if drafts.draft(for: shown) != nil { metrics.restoredDrafts += 1 }
     }
-    if let epoch = provisional.returningEpoch { _ = resume(epoch, in: key) }
+    if let returning = provisional.returning { _ = showAgain(returning, in: key) }
     return .applied
   }
 
-  /// What the shell's own script reported. Returns `true` when Back or Forward brought a suspended
-  /// document back. Its session, text and tab then replace those of the commit that showed it.
+  /// What the shell's own script reported. Returns `true` when Back or Forward brought a document
+  /// back. Its session, text and tab then replace those of the commit that showed it.
   mutating func documentReported(_ report: DocumentReport, for destinationID: String) -> Bool {
     let key = slotKey(for: destinationID)
     guard !isTornDown, let slot = slots[key] else { return false }
     switch report {
     case .new(let epoch):
       if slot.hasDocument, slot.session.epoch == epoch { identify(key) }
-    case .back(let epoch):
+    case .back(let epoch, let hasText):
+      let returning = ReturningDocument(epoch: epoch, hasText: hasText)
       if slot.hasDocument, slot.session.epoch == epoch {
         identify(key)
       } else if slot.mayBeSuspended {
-        return resume(epoch, in: key)
+        return showAgain(returning, in: key)
       } else if slot.provisional?.transition.kind == .back {
-        slots[key]?.provisional?.returningEpoch = epoch
+        slots[key]?.provisional?.returning = returning
       }
     case .edited(let epoch):
       if slot.hasDocument, slot.session.epoch == epoch {
@@ -853,6 +901,21 @@ public struct ShellCoordinator: Equatable, Sendable {
     slots[key]?.isIdentified = true
     slots[key]?.mayBeSuspended = false
     slots[key]?.displacedURL = nil
+  }
+
+  /// A document returned from WebKit's memory. If the shell forgot it, because it remembers a limited
+  /// number, it gets a new session under its own epoch and has to connect again. What was in it is not
+  /// known, so typed text counts as unsaved.
+  private mutating func showAgain(_ document: ReturningDocument, in key: String) -> Bool {
+    if resume(document.epoch, in: key) { return true }
+    guard !document.epoch.isEmpty, let slot = slots[key], slot.mayBeSuspended else { return false }
+    let id = slot.shownDestinationID ?? activeDestinationID
+    slots[key]?.resetDocumentState()
+    slots[key]?.session.beginAgain(epoch: document.epoch, after: slot.forgottenSequence)
+    slots[key]?.isIdentified = true
+    if document.hasText { slots[key]?.text[id] = .edited }
+    metrics.resumedDocuments += 1
+    return true
   }
 
   /// `false`, changing nothing, unless this web view suspended the document.
@@ -927,6 +990,24 @@ public struct ShellCoordinator: Equatable, Sendable {
     let hidden = isKept ? epoch : slots[key]?.hiddenEpoch
     loseDocument(key, reason: .loadFailed)
     slots[key]?.hiddenEpoch = hidden
+  }
+
+  /// The document on screen stopped in the middle of its load. Text that the user typed until then is
+  /// still in it, behind Retry.
+  mutating func documentBroke(for destinationID: String) {
+    let key = slotKey(for: destinationID)
+    if slots[key]?.text.isEmpty == false {
+      hideDocument(key)
+    } else {
+      loseDocument(key, reason: .loadFailed)
+    }
+  }
+
+  /// A document that the shell did not expect took the place of this one. Back can still show it.
+  mutating func documentReplaced(for destinationID: String) {
+    let key = slotKey(for: destinationID)
+    slots[key]?.suspend(fallback: destinationID)
+    loseDocument(key, reason: .loadFailed)
   }
 
   /// The committed document broke after it committed, or an untracked one replaced it.
@@ -1291,7 +1372,7 @@ public struct ShellCoordinator: Equatable, Sendable {
 
   /// The user typed in a frame of the page on screen. A frame does not know the epoch of its page.
   mutating func frameEdited(for destinationID: String) {
-    guard let epoch = session(for: destinationID)?.epoch else { return }
+    guard let epoch = presentDocument(for: destinationID)?.session.epoch else { return }
     _ = documentReported(.edited(epoch: epoch), for: destinationID)
   }
 
@@ -1488,25 +1569,40 @@ public struct ShellCoordinator: Equatable, Sendable {
     if slots[key]?.text[destinationID] != nil { slots[key]?.text[destinationID] = .edited }
   }
 
+  /// Finishes the handshake of the page behind Retry, so that it can still save its text. `false` if
+  /// this is another page or it has no version in common with the app.
+  mutating func connectHidden(
+    _ body: [String: Any], epoch: String, frame: BridgeFrameInfo, for destinationID: String
+  ) -> BridgeDelivery? {
+    let key = slotKey(for: destinationID)
+    guard !isTornDown, slots[key]?.hiddenEpoch == epoch else { return nil }
+    var delivery: BridgeDelivery?
+    let config = self.config
+    slots[key]?.update(epoch) { session, _ in
+      delivery = session.receiveDelivery(body, frame: frame, config: config)
+    }
+    return delivery
+  }
+
   /// The page changed one of its drafts. With `coversPage` it said that it holds no other unsaved
-  /// text. That is only true for the document that said it, so another `epoch` changes nothing.
+  /// text. That is only true for the document that said it, so another `epoch` changes nothing. The
+  /// document can also be the one behind Retry.
   mutating func pageDraftChanged(
     isRemoved: Bool, for destinationID: String, coversPage: Bool, epoch: String
   ) {
-    let key = slotKey(for: destinationID)
-    guard !isTornDown, var slot = slots[key], slot.hasDocument, slot.session.epoch == epoch
-    else { return }
-    if coversPage {
-      // After a remove no unsaved text is left, so an edit without a draft is no text at all. Text
-      // that a draft of another tab has is still on the page.
-      for (id, state) in slot.text { slot.text[id] = isRemoved && state == .edited ? nil : .covered }
-      slot.text[destinationID] = isRemoved ? nil : .covered
-    } else if !isRemoved {
-      slot.text[destinationID] = .saved
-    } else if slot.text[destinationID] != nil {
-      slot.text[destinationID] = .edited
+    guard !isTornDown else { return }
+    slots[slotKey(for: destinationID)]?.update(epoch) { _, text in
+      if coversPage {
+        // After a remove no unsaved text is left, so an edit without a draft is no text at all. Text
+        // that a draft of another tab has is still on the page.
+        for (id, state) in text { text[id] = isRemoved && state == .edited ? nil : .covered }
+        text[destinationID] = isRemoved ? nil : .covered
+      } else if !isRemoved {
+        text[destinationID] = .saved
+      } else if text[destinationID] != nil {
+        text[destinationID] = .edited
+      }
     }
-    slots[key] = slot
   }
 
   /// Copies a draft that a page saved or the storage loaded, so `drafts` and `recoveryState` know
@@ -1676,6 +1772,12 @@ struct ProvisionalNavigationTracker: Equatable, Sendable {
     guard !isSameDocument else { return }
     nextKind = kind
     nextActionURL = url
+  }
+
+  /// WebKit dropped the load that it asked for, for example because the page called `window.stop()`.
+  mutating func forgetAction() {
+    nextKind = .link
+    nextActionURL = nil
   }
 
   mutating func cancelMainFrameAction(url: URL?) -> ShellTransition? {

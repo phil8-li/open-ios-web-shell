@@ -149,10 +149,113 @@ final class DocumentTests: XCTestCase {
       shell.begin(destinationID: "home", url: url("/x"), kind: .link, epoch: "d3"),
       "An epoch names one document")
     XCTAssertNotNil(shell.begin(destinationID: "home", url: url("/x"), kind: .link, epoch: "d0"))
-    // The oldest page still opens with Back. It then works as a web page.
+    // The oldest page still opens with Back. It keeps its epoch and connects again.
     try load("fresh", "/home", .back, in: &shell, connects: false)
-    XCTAssertFalse(shell.documentReported(.back(epoch: "d0"), for: "home"))
-    XCTAssertEqual(shell.session(for: "home")?.epoch, "fresh")
+    XCTAssertTrue(shell.documentReported(.back(epoch: "d0"), for: "home"))
+    XCTAssertEqual(shell.session(for: "home")?.epoch, "d0")
+    XCTAssertTrue(send("handshake", "d0", in: &shell))
+    XCTAssertTrue(send("menu", "d0", in: &shell, fields: ["seq": 40]))
+    XCTAssertFalse(send("menu", "fresh", in: &shell, fields: ["seq": 41]))
+  }
+
+  /// The page drops a message whose number is not higher than the last one that it saw.
+  func testAForgottenDocumentGetsHigherNumbersAndItsTextCounts() throws {
+    for hasText in [false, true] {
+      for isEarly in [false, true] {
+        var shell = try shell()
+        try load("a", "/home", .initial, in: &shell)
+        for _ in 1...7 { XCTAssertNotNil(shell.lifecyclePayload(for: "home")) }
+        let seen = try XCTUnwrap(shell.session(for: "home")?.outboundSequence)
+        try load("b", in: &shell)
+        shell.noteHistory([], for: "home")
+        XCTAssertFalse(shell.isEpochInUse("a", for: "home"))
+        let report = DocumentReport.back(epoch: "a", hasText: hasText)
+        let back = try XCTUnwrap(
+          shell.begin(destinationID: "home", url: url("/home"), kind: .back, epoch: "fresh"))
+        if isEarly { XCTAssertFalse(shell.documentReported(report, for: "home")) }
+        _ = shell.markReady(transitionID: back.id, epoch: "fresh")
+        XCTAssertEqual(shell.commit(transitionID: back.id, epoch: "fresh"), .applied)
+        if !isEarly { XCTAssertTrue(shell.documentReported(report, for: "home")) }
+        XCTAssertEqual(shell.session(for: "home")?.epoch, "a")
+        XCTAssertTrue(send("handshake", "a", in: &shell))
+        let next = try XCTUnwrap(shell.lifecyclePayload(for: "home")?["seq"] as? Int)
+        XCTAssertGreaterThan(next, seen)
+        XCTAssertEqual(shell.textState(for: "home"), hasText ? .edited : nil)
+        try load("g", "/guide", .tabSwitch, in: &shell, id: "guide")
+        XCTAssertEqual(shell.evictCleanInactive(keeping: 1), hasText ? [] : ["home"])
+      }
+    }
+  }
+
+  func testOnlyTheDocumentsInTheHistoryAreRemembered() throws {
+    var shell = try shell()
+    try load("a", "/home", .initial, in: &shell)
+    _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+    for index in 1...40 {
+      // Each one replaces the last one, so only the first page can come back.
+      try load("r\(index)", in: &shell)
+      shell.noteHistory(["a", "r\(index)"], for: "home")
+    }
+    XCTAssertTrue(shell.isEpochInUse("a", for: "home"))
+    XCTAssertFalse(shell.isEpochInUse("r39", for: "home"))
+    // The page behind Retry stays, whatever the history says.
+    let dead = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: url("/dead"), kind: .link, epoch: "dead"))
+    XCTAssertEqual(shell.fail(transitionID: dead.id, epoch: "dead"), .applied)
+    shell.noteHistory([], for: "home")
+    XCTAssertFalse(shell.isEpochInUse("a", for: "home"))
+    XCTAssertEqual(shell.presentDocument(for: "home")?.session.epoch, "r40")
+  }
+
+  /// The user typed, and then a link failed. The page still has the text, so its drafts count.
+  func testThePageBehindRetryCanStillSaveAndNothingElse() throws {
+    var shell = try shell()
+    try load("a", "/home", .initial, in: &shell)
+    _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+    let dead = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: url("/dead"), kind: .link, epoch: "dead"))
+    XCTAssertEqual(shell.fail(transitionID: dead.id, epoch: "dead"), .applied)
+    XCTAssertEqual(shell.presentDocument(for: "home")?.session.epoch, "a")
+    XCTAssertFalse(send("menu", "a", in: &shell, fields: ["seq": 1]))
+    XCTAssertFalse(shell.canCauseVisibleEffects("home"))
+    try load("g", "/guide", .tabSwitch, in: &shell, id: "guide")
+    XCTAssertEqual(shell.evictCleanInactive(keeping: 1), [])
+    shell.pageDraftChanged(isRemoved: false, for: "home", coversPage: true, epoch: "other")
+    XCTAssertEqual(shell.evictCleanInactive(keeping: 1), [])
+    shell.pageDraftChanged(isRemoved: false, for: "home", coversPage: true, epoch: "a")
+    XCTAssertEqual(shell.evictCleanInactive(keeping: 1), ["home"], "The draft has all its text")
+
+    // After a commit or a kill nobody speaks for that page any more.
+    for end in ["commit", "kill"] {
+      var shell = try self.shell()
+      try load("a", "/home", .initial, in: &shell)
+      _ = shell.documentReported(.edited(epoch: "a"), for: "home")
+      let dead = try XCTUnwrap(
+        shell.begin(destinationID: "home", url: url("/dead"), kind: .link, epoch: "dead"))
+      _ = shell.fail(transitionID: dead.id, epoch: "dead")
+      if end == "commit" {
+        try load("next", "/dead", .recovery, in: &shell)
+        XCTAssertEqual(shell.presentDocument(for: "home")?.session.epoch, "next")
+      } else {
+        shell.handleWebContentProcessTerminated(for: "home")
+        XCTAssertNil(shell.presentDocument(for: "home"))
+        XCTAssertEqual(shell.recoveryState(for: "home").reason, .unsavedWebContentLost)
+      }
+      let before = shell
+      shell.pageDraftChanged(isRemoved: false, for: "home", coversPage: true, epoch: "a")
+      XCTAssertEqual(shell, before, end)
+    }
+  }
+
+  func testAPageThatBreaksInTheMiddleKeepsItsTextBehindRetry() throws {
+    for hasText in [false, true] {
+      var shell = try shell()
+      try load("a", "/home", .initial, in: &shell)
+      if hasText { _ = shell.documentReported(.edited(epoch: "a"), for: "home") }
+      shell.documentBroke(for: "home")
+      XCTAssertTrue(shell.needsRecovery("home"))
+      XCTAssertEqual(shell.presentDocument(for: "home")?.session.epoch, hasText ? "a" : nil)
+    }
   }
 
   func testASharedPageReturnsToTheTabItShowed() throws {

@@ -10,8 +10,10 @@ enum DocumentScripts {
     return """
       (function() {
         var epoch = (\(epochJSON))[0];
+        var hasText = false;
         function post(kind) {
-          window.webkit.messageHandlers.\(handlerName).postMessage({ kind: kind, epoch: epoch });
+          window.webkit.messageHandlers.\(handlerName).postMessage(
+            { kind: kind, epoch: epoch, hasText: hasText });
         }
         // The epoch belongs to the main frame. A frame can load while the next page is on its way,
         // and then the epoch in this script is not the one of its page.
@@ -28,6 +30,7 @@ enum DocumentScripts {
         // end, because the page may save a draft between them.
         var isWaiting = false, hasMore = false;
         function edited() {
+          hasText = true;
           if (isWaiting) { hasMore = true; return; }
           isWaiting = true;
           post(typed);
@@ -49,7 +52,7 @@ enum DocumentScripts {
     else { return nil }
     switch body["kind"] as? String {
     case "new": return .new(epoch: epoch)
-    case "back": return .back(epoch: epoch)
+    case "back": return .back(epoch: epoch, hasText: body["hasText"] as? Bool == true)
     case "edited": return .edited(epoch: epoch)
     default: return nil
     }

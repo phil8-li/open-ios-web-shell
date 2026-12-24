@@ -160,9 +160,10 @@
       return TabSnapshot(state: state, url: url)
     }
 
-    /// Tells the request center when a document leaves the screen, so its open requests end.
+    /// Tells the request center when a document leaves the web view, so its open requests end. The page
+    /// behind Retry is still there.
     private func documentChanged(on host: WebViewHost) {
-      let epoch = coordinator.session(for: host.destinationID)?.epoch ?? ""
+      let epoch = coordinator.presentDocument(for: host.destinationID)?.session.epoch ?? ""
       if let previous = host.documentDidChange(to: epoch) { center.endDocument(epoch: previous) }
     }
 
@@ -207,13 +208,22 @@
     /// The page was behind a Retry button and has its session again.
     private func resumeIfNeeded(on host: WebViewHost) {
       guard let epoch = coordinator.session(for: host.destinationID)?.epoch, !epoch.isEmpty,
-        epoch != host.documentEpoch
+        host.isBehindRetry
       else { return }
       documentResumed(on: host)
     }
 
     private func showActiveTab() {
       stage?.selectTab(coordinator.activeDestinationID)
+    }
+
+    /// The page may still be in the web view with text that it is about to save. So the shell goes on
+    /// to take its drafts, and nothing else, until another page is there.
+    private func hideBehindRetry(_ host: WebViewHost) {
+      documentChanged(on: host)
+      host.loseDocument()
+      host.isBehindRetry = true
+      showRetry(on: host)
     }
 
     private func showWeb(on host: WebViewHost) {
@@ -258,6 +268,7 @@
       if let transition = link.transition {
         start(transition, on: host)
       } else {
+        if link.keepsPage, host.isLeavingPage { host.stay() }
         showWeb(on: host)
         resumeIfNeeded(on: host)
         // The page did not answer the last tab change and may still make it.
@@ -440,6 +451,7 @@
 
     func didCommit(_ transition: ShellTransition?, on host: WebViewHost) {
       tick()
+      let previous = coordinator.presentDocument(for: host.destinationID)?.session.epoch ?? ""
       var outcome = ShellCallbackOutcome.stale
       if let transition {
         // Pages restored from memory commit without a response, so they are not ready yet.
@@ -452,12 +464,17 @@
         }
       }
       host.cancelTimers()
+      host.isBehindRetry = false
       guard outcome == .applied else {
         replacedByUnknownDocument(on: host, isTrusted: outcome != .untrusted)
         return
       }
 
       let id = host.destinationID
+      if let transition {
+        host.noteEntries(of: transition.epoch, after: previous, isBack: transition.kind == .back)
+        coordinator.noteHistory(host.documentsInHistory, for: id)
+      }
       if let transition, transition.id == host.restoredTransitionID {
         coordinator.noteRestoredTab()
       }
@@ -490,8 +507,13 @@
 
     func didFinish(on host: WebViewHost) {
       updateBackButton(of: host)
-      guard coordinator.provisionalTransition(for: host.destinationID) == nil else { return }
-      coordinator.documentFinished(for: host.destinationID)
+      let id = host.destinationID
+      guard coordinator.provisionalTransition(for: id) == nil else { return }
+      coordinator.documentFinished(for: id)
+      if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty {
+        host.noteEntries(of: epoch, after: epoch, isBack: false)
+        coordinator.noteHistory(host.documentsInHistory, for: id)
+      }
     }
 
     /// A report of the shell's own script, which page code cannot send. An edit in a frame counts
@@ -513,6 +535,7 @@
     /// Back or Forward returned to a document that still knows its epoch and its last messages, so
     /// tell it what changed while it was away.
     private func documentResumed(on host: WebViewHost) {
+      host.isBehindRetry = false
       host.cancelHandshake()
       documentChanged(on: host)
       if options.sharedWebView, host.shownID != coordinator.activeDestinationID { showActiveTab() }
@@ -529,7 +552,7 @@
     private func replacedByUnknownDocument(on host: WebViewHost, isTrusted: Bool) {
       let id = host.destinationID
       let isLoading = coordinator.provisionalTransition(for: id) != nil
-      coordinator.invalidateDocument(for: id)
+      coordinator.documentReplaced(for: id)
       documentChanged(on: host)
       guard !isLoading else { return }
       host.loseDocument()
@@ -545,9 +568,7 @@
       let id = transition.destinationID
       if id == coordinator.activeDestinationID, !coordinator.isDocumentCurrent(for: id) {
         coordinator.hideDocument(for: id)
-        documentChanged(on: host)
-        host.loseDocument()
-        showRetry(on: host)
+        hideBehindRetry(host)
       }
       updateBackButton(of: host)
     }
@@ -555,17 +576,13 @@
     func fail(_ transition: ShellTransition, on host: WebViewHost) {
       guard coordinator.fail(transitionID: transition.id, epoch: transition.epoch) == .applied
       else { return }
-      documentChanged(on: host)
-      host.loseDocument()
-      showRetry(on: host)
+      hideBehindRetry(host)
     }
 
     func documentFailed(on host: WebViewHost) {
       guard coordinator.provisionalTransition(for: host.destinationID) == nil else { return }
-      coordinator.invalidateDocument(for: host.destinationID)
-      documentChanged(on: host)
-      host.loseDocument()
-      showRetry(on: host)
+      coordinator.documentBroke(for: host.destinationID)
+      hideBehindRetry(host)
     }
 
     func contentProcessTerminated(on host: WebViewHost) {
@@ -573,6 +590,7 @@
       coordinator.noteCurrentURL(host.web.url, for: id)
       let knownLosses = coordinator.tabsWithLostText(for: id)
       coordinator.handleWebContentProcessTerminated(for: id)
+      host.isBehindRetry = false
       documentChanged(on: host)
       host.loseDocument()
       reportLoss(on: host, except: knownLosses)
@@ -830,8 +848,7 @@
     }
 
     private func requestDocument(on host: WebViewHost) -> RequestDocument? {
-      let id = coordinator.shownDestinationID(for: host.destinationID)
-      guard let session = coordinator.session(for: id), !session.epoch.isEmpty,
+      guard let (session, id) = coordinator.presentDocument(for: host.destinationID),
         let frame = host.requestFrame
       else { return nil }
       // During a load the web view already names the next page.
@@ -846,13 +863,21 @@
 
     func connect(epoch: String) -> RequestDocument? {
       guard !epoch.isEmpty, let host = hosts.values.first(where: { $0.documentEpoch == epoch }),
-        let frame = host.requestFrame, let session = coordinator.session(for: host.destinationID),
+        let frame = host.requestFrame,
+        let session = coordinator.presentDocument(for: host.destinationID)?.session,
         session.epoch == epoch, session.supportedVersions.contains(.v2)
       else { return nil }
       if !session.didCompleteHandshake {
-        accept(
-          ["version": 2, "epoch": epoch, "type": "handshake", "supportedVersions": [2]],
-          frame: frame, on: host)
+        let handshake: [String: Any] = [
+          "version": 2, "epoch": epoch, "type": "handshake", "supportedVersions": [2],
+        ]
+        if !host.isBehindRetry {
+          accept(handshake, frame: frame, on: host)
+        } else if case .message(let message)? = coordinator.connectHidden(
+          handshake, epoch: epoch, frame: frame, for: host.destinationID)
+        {
+          options.bridgeProvider?.didReceiveValidatedMessage(message)
+        }
       }
       guard let document = requestDocument(on: host), document.epoch == epoch, document.isConnected
       else { return nil }
