@@ -158,7 +158,10 @@ import Foundation
 
   private func hello(_ epoch: String, _ gate: ReplyGate) {
     guard let host else { return gate.fail(.closed) }
-    guard let document = host.connect(epoch: epoch) else {
+    let connected = host.connect(epoch: epoch)
+    // The host app may have ended the shell when it heard of the handshake.
+    guard !isClosed else { return gate.fail(.closed) }
+    guard let document = connected else {
       return gate.fail(.unsupported, "The app cannot use version 2 for this page. Work as a web page.")
     }
     gate.succeed([
@@ -330,6 +333,11 @@ import Foundation
         "found": true, "revision": record.revision, "text": record.text,
         "savedAt": Self.iso8601(record.savedAt),
       ])
+    } else if book.isUnread(draft) {
+      open[key] = nil
+      gate.fail(
+        .tooLarge,
+        "The stored draft is over the app's limits, so the app did not read it. It stays in the storage, and new text for this key stays in memory.")
     } else if hasUnreadDrafts, !book.isKnown(destinationID: draft.destinationID, key: draft.key) {
       // "Nothing is stored" would be a guess. The revision does not tell: it can be the number that
       // many other removed drafts left behind.
@@ -345,8 +353,10 @@ import Foundation
   private func saveDraft(
     _ text: String, _ draft: DraftID, _ base: Int, _ covers: Bool, _ key: RequestID, _ gate: ReplyGate
   ) {
+    // The page cannot know the number of a draft that nobody read, and nothing here can conflict.
     let outcome = book.save(
-      text, destinationID: draft.destinationID, key: draft.key, base: base, now: now())
+      text, destinationID: draft.destinationID, key: draft.key,
+      base: book.isUntouchedAndUnread(draft) ? nil : base, now: now())
     switch outcome {
     case .saved(let record), .unchanged(let record):
       host?.draftChanged(
@@ -356,11 +366,13 @@ import Foundation
       // storage already, and this text must not land after it.
       guard book.record(destinationID: draft.destinationID, key: draft.key)?.revision == record.revision
       else { return finish(key, gate, answer(record, .replaced)) }
-      guard let writer, storageProblem == nil else {
+      // The file of an unread draft holds the only copy of its text.
+      let problem: ShellRequestError.Code? = storageProblem ?? (book.isUnread(draft) ? .tooLarge : nil)
+      guard let writer, problem == nil else {
         var value: [String: Any] = [
           "status": "saved", "revision": record.revision, "stored": "memory",
         ]
-        if let storageProblem { value["storageError"] = storageProblem.rawValue }
+        if let problem { value["storageError"] = problem.rawValue }
         return finish(key, gate, value)
       }
       writer.save(record) { self.finish(key, gate, self.answer(record, $0)) }
@@ -394,7 +406,7 @@ import Foundation
       nil, destinationID: draft.destinationID, key: draft.key, coversPage: covers, epoch: key.epoch)
     // If the host saved a new text inside that call, that save replaces the old one in the storage.
     let isGone = book.record(destinationID: draft.destinationID, key: draft.key) == nil
-    guard let writer, storageProblem == nil, isGone else {
+    guard let writer, storageProblem == nil, isGone, !book.isUnread(draft) else {
       return finish(key, gate, ["revision": revision])
     }
     writer.remove(draft) { _ in self.finish(key, gate, ["revision": revision]) }
@@ -441,6 +453,7 @@ import Foundation
     let key = key.contiguous
     switch book.save(text, destinationID: tab, key: key, base: nil, now: now()) {
     case .saved(let record), .unchanged(let record):
+      book.forgetUnread(record.id)
       host?.draftChanged(record, destinationID: tab, key: key, coversPage: false, epoch: nil)
       store(record.id)
       return ShellDraftSaveResult(
@@ -454,6 +467,7 @@ import Foundation
     guard !isClosed else { return }
     let draft = DraftID(destinationID: configured(destinationID), key: key.contiguous)
     book.remove(destinationID: draft.destinationID, key: draft.key)
+    book.forgetUnread(draft)
     host?.draftChanged(
       nil, destinationID: draft.destinationID, key: draft.key, coversPage: false, epoch: nil)
     store(draft)
@@ -576,7 +590,7 @@ import Foundation
     }
     if result.refused > 0 {
       problems.append(
-        "\(result.refused) drafts did not fit the limits. They stay in the storage; raise the limits to read them.")
+        "\(result.refused) drafts did not fit the limits. They stay in the storage, and new text of a page for the same key stays in memory. Raise the limits to read them, or clear them.")
     }
     if !problems.isEmpty { reportLoad(problems.joined(separator: " ")) }
   }

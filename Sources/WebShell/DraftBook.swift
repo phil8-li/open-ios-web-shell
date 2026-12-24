@@ -60,12 +60,16 @@ struct DraftBook: Equatable, Sendable {
 
   /// How many revision numbers of removed drafts are remembered one by one.
   static let maxRemoved = 1_000
-  /// A page reads a revision as a JavaScript number.
-  private static let revisions = 1..<(1 << 52)
+  /// What `restore` accepts. A page reads a revision as a JavaScript number, which is exact up to
+  /// 2^53. The rest is room for new saves: one each microsecond would need 71 years to use it, so
+  /// `save` never makes a number that the page or the next start refuses.
+  private static let revisions = 1..<(1 << 51)
 
   let limits: DraftLimits
   private var entries: [DraftID: DraftRecord] = [:]
   private var removed: [DraftID: Int] = [:]
+  /// Drafts that a storage holds and that did not fit, with their numbers at that time.
+  private var unread: [DraftID: Int] = [:]
   /// The revision of a draft that has no number here. It never goes down.
   private var floor = 0
   private(set) var totalBytes = 0
@@ -93,6 +97,17 @@ struct DraftBook: Equatable, Sendable {
     let id = DraftID(destinationID: destinationID, key: key)
     return entries[id] != nil || removed[id] != nil
   }
+
+  /// The storage has a text for this draft that `restore` refused.
+  func isUnread(_ id: DraftID) -> Bool { unread[id] != nil }
+
+  /// The same, and nobody saved or removed a text for it since then.
+  func isUntouchedAndUnread(_ id: DraftID) -> Bool {
+    entries[id] == nil && unread[id] == revision(id)
+  }
+
+  /// The host app replaced or removed it, so its text in the storage may go.
+  mutating func forgetUnread(_ id: DraftID) { unread[id] = nil }
 
   /// `base` is the revision that the writer saw last. `nil` is the host app's own save, which always
   /// replaces what is stored. Nothing changes unless the outcome is `saved`.
@@ -145,6 +160,7 @@ struct DraftBook: Equatable, Sendable {
     if newest > 0 { floor = max(floor, newest + 1) }
     entries = [:]
     removed = [:]
+    unread = [:]
     totalBytes = 0
   }
 
@@ -162,7 +178,12 @@ struct DraftBook: Equatable, Sendable {
     var expired: [DraftRecord] = []
     for record in records.sorted(by: Self.isNewer) {
       let id = record.id
-      guard Self.revisions.contains(record.revision), seen.insert(id).inserted else {
+      guard Self.revisions.contains(record.revision) else {
+        refused += 1
+        if entries[id] == nil, !gone.contains(id) { unread[id] = revision(id) }
+        continue
+      }
+      guard seen.insert(id).inserted else {
         refused += 1
         continue
       }
@@ -179,8 +200,10 @@ struct DraftBook: Equatable, Sendable {
       {
         refused += 1
         retire(id, at: record.revision)
+        unread[id] = revision(id)
       } else {
         entries[id] = record
+        unread[id] = nil
         totalBytes += size
         kept += 1
       }

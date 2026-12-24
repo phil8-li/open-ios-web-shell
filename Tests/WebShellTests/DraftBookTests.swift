@@ -211,6 +211,39 @@ final class DraftBookTests: XCTestCase {
     else { return XCTFail("written over an unread draft") }
   }
 
+  /// The next start must accept every number that a save makes.
+  func testNoSaveMakesARevisionThatRestoreRefuses() {
+    let newest = (1 << 51) - 1
+    var book = DraftBook(limits: DraftLimits())
+    XCTAssertEqual(
+      book.restore(
+        [record("a", "x", revision: newest), record("b", "x", revision: (1 << 52) - 1)],
+        now: start, expiresAfter: nil).refused, 1)
+    guard case .saved(let saved) = book.save(
+      "y", destinationID: "notes", key: "a", base: newest, now: start)
+    else { return XCTFail("not saved") }
+    XCTAssertEqual(saved.revision, 1 << 51)
+    XCTAssertLessThan(saved.revision, 1 << 53, "JavaScript counts exactly")
+    // The one that has no room for a save stays in its file.
+    XCTAssertTrue(book.isUnread(record("b", "").id))
+  }
+
+  func testRestoreRemembersWhichDraftsItCouldNotTake() {
+    var book = DraftBook(limits: DraftLimits(entryBytes: 5, totalBytes: 20, entries: 5))
+    let large = record("large", "123456", revision: 5).id
+    _ = book.restore(
+      [record("large", "123456", revision: 5), record("small", "1")], now: start, expiresAfter: nil)
+    XCTAssertTrue(book.isUntouchedAndUnread(large))
+    XCTAssertFalse(book.isUnread(record("small", "").id))
+    _ = book.save("new", destinationID: "notes", key: "large", base: nil, now: start)
+    XCTAssertTrue(book.isUnread(large))
+    XCTAssertFalse(book.isUntouchedAndUnread(large), "The page knows the number now")
+    book.remove(destinationID: "notes", key: "large")
+    XCTAssertFalse(book.isUntouchedAndUnread(large))
+    book.forgetUnread(large)
+    XCTAssertFalse(book.isUnread(large))
+  }
+
   func testRestoreReportsExpiredDrafts() {
     var book = DraftBook(limits: DraftLimits())
     let result = book.restore(

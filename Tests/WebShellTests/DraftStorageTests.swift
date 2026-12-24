@@ -289,6 +289,12 @@ final class FileDraftStorageTests: XCTestCase {
       "6e63bf8dc84de2fd11ad6e7b6a3386ec6ab0b2f52a44c6f7db9af0e54318eba3")
   }
 
+  func testTwoDraftsNeverShareAFileName() {
+    let pairs = [("a", "b\0c"), ("a\0b", "c"), ("a\0b\0c", ""), ("a", "\0b\0c"), ("a\0", "b\0c")]
+    let names = pairs.map { DraftFile.name(DraftID(destinationID: $0.0, key: $0.1)) }
+    XCTAssertEqual(Set(names).count, pairs.count)
+  }
+
   func testEveryPrefixAndEveryChangedByteIsDamaged() throws {
     let record = record("a", "some text")
     let data = try DraftFile.encode(record)

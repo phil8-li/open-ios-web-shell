@@ -107,7 +107,15 @@ private struct TestProvider: RequestProvider {
   var changes: [Change] = []
   /// What the host app does inside the next `draftChanged`. It runs once.
   var reaction: (@MainActor () -> Void)?
-  func connect(epoch: String) -> RequestDocument? { connected?.epoch == epoch ? connected : nil }
+  /// What the host app does when it hears of the handshake.
+  var onConnect: (@MainActor () -> Void)?
+  func connect(epoch: String) -> RequestDocument? {
+    if let onConnect {
+      onConnect()
+      return nil
+    }
+    return connected?.epoch == epoch ? connected : nil
+  }
   func draftChanged(
     _ record: DraftRecord?, destinationID: String, key: String, coversPage: Bool, epoch: String?
   ) {
@@ -867,6 +875,52 @@ final class RequestCenterTests: XCTestCase {
         XCTAssertEqual(page.center.records.map(\.text), ["host"])
       }
     }
+  }
+
+  /// The storage has the only copy of a draft over the limits. A page cannot see it, so nothing that a
+  /// page does may change it. The app can.
+  @MainActor
+  func testADraftOverTheLimitsStaysInTheStorage() throws {
+    let long = String(repeating: "x", count: 30)
+    let storage = ScriptedStorage()
+    storage.archive = DraftArchive(records: [
+      DraftRecord(destinationID: "notes", key: "a", text: long, revision: 5, savedAt: Date()),
+      DraftRecord(destinationID: "notes", key: "b", text: long, revision: 5, savedAt: Date()),
+      DraftRecord(destinationID: "notes", key: "ok", text: "short", revision: 2, savedAt: Date()),
+    ])
+    let page = try Page(limits: DraftLimits(entryBytes: 10, totalBytes: 100, entries: 5), storage: storage)
+    runOnMain {
+      let load = page.send("draft.load", ["key": "a"])
+      try await until("an answer") { page.hasReply(load) }
+      XCTAssertEqual(page.code(load), "too-large", "\"Nothing is stored\" would be wrong")
+      XCTAssertTrue(page.failures[0].message.contains("2 drafts did not fit"))
+      // A page starts with base 0, because the load told it no number.
+      XCTAssertEqual(page.summary(page.save("typed", base: 0)), "saved 6 memory too-large")
+      XCTAssertEqual(page.summary(page.save("typed more", base: 0)), "conflict 6 typed")
+      XCTAssertEqual(page.summary(page.save("typed more", base: 6)), "saved 7 memory too-large")
+      XCTAssertEqual(page.value(page.send("draft.load", ["key": "a"]))?["text"] as? String, "typed more")
+      XCTAssertEqual(page.summary(page.send("draft.remove", ["key": "a"])), "ok 8")
+      XCTAssertEqual(page.code(page.send("draft.load", ["key": "a"])), "too-large")
+      await page.center.drain(seconds: 5)
+      XCTAssertEqual(storage.log, ["load", "done load"])
+
+      // The app decides: it replaces one and removes the other. Then the page can save them again.
+      XCTAssertTrue(page.center.saveFromHost("host", destinationID: "notes", key: "a").saved)
+      page.center.removeFromHost(destinationID: "notes", key: "b")
+      await page.center.drain(seconds: 5)
+      XCTAssertEqual(
+        storage.log.filter { $0.hasPrefix("done") }.sorted(),
+        ["done load", "done remove b", "done save a 9"])
+      let none = page.send("draft.load", ["key": "b"])
+      XCTAssertEqual(page.value(none)?["found"] as? Bool, false)
+    }
+  }
+
+  @MainActor
+  func testAHelloWhoseHandshakeEndsTheShellIsClosed() throws {
+    let page = try Page()
+    page.host.onConnect = { page.center.teardown() }
+    XCTAssertEqual(page.code(page.send("shell.hello")), "closed")
   }
 
   /// The number that thousands of other removed drafts leave behind says nothing about an unread one.

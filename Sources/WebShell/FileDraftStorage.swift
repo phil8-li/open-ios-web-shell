@@ -63,8 +63,12 @@ enum DraftFile {
     let version: Int
   }
 
+  /// The zero byte ends the tab. A tab with a zero byte of its own gets its length in front, or two
+  /// different drafts could have one file.
   static func name(_ id: DraftID) -> String {
-    hex(SHA256.hash(data: Data(id.destinationID.utf8) + [0] + Data(id.key.utf8)))
+    var tab = Data(id.destinationID.utf8)
+    if tab.contains(0) { tab = [0] + Data("\(tab.count)".utf8) + [0] + tab }
+    return hex(SHA256.hash(data: tab + [0] + Data(id.key.utf8)))
   }
 
   static func encode(_ record: DraftRecord) throws -> Data {
