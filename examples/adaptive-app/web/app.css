@@ -56,8 +56,10 @@ html.dark { color-scheme: dark; }
 .empty { display: none; }
 [data-page="note"] .list, [data-page="notes"] .note { display: none; }
 
-.list { display: flex; flex-direction: column; gap: var(--space-md); }
-.list ul { display: grid; gap: var(--space-2xs); padding: 0; margin-inline: calc(-1 * var(--space-md)); list-style: none; }
+.list { display: flex; flex-direction: column; gap: var(--space-md); padding-inline: calc(var(--page-gutter) - var(--space-md)); }
+/* A row is wider than the text above it. A negative margin would do that too, but then WebKit on iOS 18 scrolls sideways. */
+.list > :not(ul) { padding-inline: var(--space-md); }
+.list ul { display: grid; gap: var(--space-2xs); padding: 0; list-style: none; }
 .list a {
   box-sizing: border-box;
   --row-wash: var(--secondary);
