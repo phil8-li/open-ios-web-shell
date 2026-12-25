@@ -1,4 +1,5 @@
 #if os(macOS)
+  import WebShell
   import XCTest
 
   /// Invariant 1: after quick navigations, many of which cancel the one before, the page, the selected tab and the bridge agree.
@@ -14,7 +15,9 @@
         var late = 0
         var link: String?  // The last step, if it was a link from another app.
         var steps: [String] = []
+        invariant.note("start: \(await stage.look())")
         while done < total {
+          let first = steps.count
           for _ in 0..<(1 + world.random.below(6)) {
             done += 1
             link = nil
@@ -42,7 +45,9 @@
             }
             try await world.pause(upTo: 40)
           }
+          let burst = steps[first...].joined(separator: ", ")
           do { try await self.settle(stage) } catch {
+            invariant.note("\(burst): \(await stage.look())")
             throw TestError("\(error), \(stage.diagnosis), after \(steps.suffix(8).joined(separator: ", "))")
           }
           // A page that was left before its scripts were there loads itself again. It has two seconds for that, and it is counted.
@@ -53,6 +58,7 @@
             try await Task.sleep(nanoseconds: 100_000_000)
             problems = await self.disagreements(stage, tab, link)
           }
+          invariant.note("\(burst): \(await stage.look())")
           invariant.check(
             problems.isEmpty, "\(problems.joined(separator: "; ")), after \(steps.suffix(8).joined(separator: ", "))")
         }
@@ -62,6 +68,142 @@
         invariant.sample("pages-without-scripts", Double(stage.metrics.missingScripts))
         invariant.sample("repaired-pages", Double(stage.metrics.scriptRepairs))
         stage.close()
+      }
+    }
+
+    /// Notes, Settings, a link to a note, Back, Notes, Settings twice, a link to another note: these steps once left the
+    /// wrong page on screen. Here each one comes at its worst moment, and nothing is random. Then a second app does the
+    /// same on the same server, while the page that the first one asked for last is still on its way.
+    @MainActor func testTheFailedPathInTwoApps() {
+      scenario("1. The path that failed once works in two apps, and the second gets nothing of the first") { world, invariant in
+        var closed: (stage: Stage, metrics: ShellMetrics, epoch: String)?
+        var seen: [Set<String>] = []
+        for app in 1...2 {
+          let stage = try (app == 1 ? world.stage() : world.otherStage())
+          let names = Names()
+          @discardableResult
+          @MainActor func expect(_ step: String, _ tab: String, _ path: String, place: Double? = nil) async throws -> Look {
+            do { try await self.settle(stage) } catch {
+              invariant.note("app \(app), \(step): \(await stage.look(place: place))")
+              throw error
+            }
+            var problems = await self.disagreements(stage, tab, path)
+            let deadline = Date().addingTimeInterval(2)
+            while !problems.isEmpty, Date() < deadline {
+              try await Task.sleep(nanoseconds: 100_000_000)
+              problems = await self.disagreements(stage, tab, path)
+            }
+            let look = await stage.look(place: place)
+            invariant.note("app \(app), \(step): \(look)")
+            invariant.check(problems.isEmpty, "app \(app), \(step): \(problems.joined(separator: "; "))")
+            names.all.formUnion(["epoch \(look.epoch)", "document \(look.document)"].filter { !$0.hasSuffix(" ?") })
+            return look
+          }
+          @MainActor func open(_ note: String) {
+            let isOpen = stage.openLinkFromAnotherApp(URL(string: "\(world.origin)/notes/\(note)")!)
+            invariant.check(isOpen, "app \(app): the link to \(note) was refused")
+          }
+
+          try await stage.ready("/notes")
+          try await expect("start", "notes", "/notes")
+          for note in world.server.ids { invariant.check(stage.draft(note) == nil, "app \(app) begins with a draft of \(note)") }
+          if let closed {
+            let answer = try await stage.js(
+              """
+              const reply = await window.__webShellBridge.request({ version: 2, type: "request", id: "from-before", epoch,
+                method: "draft.load", params: { key: "bread" } })
+              return reply.ok ? "an answer" : reply.error.code
+              """, ["epoch": closed.epoch])
+            invariant.same(answer, "stale-document", "a message of the first app")
+          }
+
+          // Settings answers late, when the link has already taken the person away.
+          world.server.answerPages(after: 0.4)
+          stage.selectTab("settings")
+          try await Task.sleep(nanoseconds: 50_000_000)
+          open("seed-order")
+          try await Task.sleep(nanoseconds: 600_000_000)
+          try await expect("Settings, and a link before it is there", "notes", "/notes/seed-order")
+          world.server.answerPages(after: 0)
+          try await stage.ready("/notes/seed-order")
+          invariant.same(try await stage.typed, world.server.note("seed-order").text, "app \(app): the text of the server")
+          let text = "app \(app)\n" + world.random.text(9_000, mark: "seed-order")
+          try await stage.type(text)
+          try await stage.untilKept()
+          try await stage.restartPage("/notes/seed-order")
+          let restarted = try await expect("the web process ended", "notes", "/notes/seed-order")
+          invariant.same(try await stage.typed, text, "app \(app): after the web process ended")
+
+          // Two ways to leave that the person takes back: a link of the page, and Back.
+          world.server.answerPages(after: 0.5)
+          try await stage.follow("/notes/ridge-trail")
+          try await stage.until("the next page is on its way") { stage.isLoadingPage }
+          open("seed-order")
+          let stayed = try await expect("a link, taken back", "notes", "/notes/seed-order")
+          stage.back()
+          open("seed-order")
+          try await Task.sleep(nanoseconds: 1_000_000_000)
+          let still = try await expect("Back, taken back", "notes", "/notes/seed-order")
+          invariant.check(
+            stayed.document == restarted.document && still.document == restarted.document, "app \(app): the page loaded again")
+          invariant.same(try await stage.typed, text, "app \(app): after two steps that were taken back")
+          world.server.answerPages(after: 0)
+
+          stage.back()
+          try await expect("Back", "notes", "/notes")
+          try await stage.ready("/notes")
+          stage.selectTab("notes")
+          try await expect("Notes", "notes", "/notes")
+          for time in ["", " again"] {
+            stage.selectTab("settings")
+            try await stage.ready("/settings")
+            try await expect("Settings\(time)", "settings", "/settings")
+          }
+          open("bread")
+          try await expect("a link", "notes", "/notes/bread")
+          try await stage.ready("/notes/bread")
+          invariant.same(try await stage.typed, world.server.note("bread").text, "app \(app): the text of the server")
+
+          // A tab change keeps the page. A warning about memory does not, and then the draft brings the text back.
+          let bread = "app \(app)\n" + world.random.text(9_000, mark: "bread")
+          try await stage.type(bread)
+          try await stage.untilKept()
+          try await stage.js(
+            """
+            const field = document.getElementById("text")
+            field.scrollTop = field.scrollHeight / 2
+            await new Promise(done => setTimeout(done, 300))
+            return 0
+            """)
+          stage.selectTab("settings")
+          try await stage.ready("/settings")
+          stage.selectTab("notes")
+          let back = try await expect("Settings and back", "notes", "/notes/bread", place: 0.5)
+          invariant.check(back.scrollError.map { $0 < 0.03 } ?? false, "app \(app): a tab change moved the text by \(back.scrollError ?? -1)")
+          invariant.same(try await stage.typed, bread, "app \(app): after a tab change")
+          stage.selectTab("settings")
+          try await stage.ready("/settings")
+          stage.warnAboutMemory()
+          invariant.check(stage.webViewCount == 1, "app \(app): the tab was not released")
+          stage.selectTab("notes")
+          try await stage.ready("/notes/bread")
+          let returned = try await expect("a released tab", "notes", "/notes/bread", place: 0.5)
+          invariant.check(returned.document != back.document, "app \(app): the released page is still there")
+          invariant.same(try await stage.typed, bread, "app \(app): after the release")
+          invariant.same(stage.draftText("seed-order") ?? "none", text, "app \(app): the other draft")
+
+          if let closed { invariant.check(closed.stage.metrics == closed.metrics, "the first app went on after its end") } else {
+            world.server.answerPages(after: 0.5)
+            try await stage.follow("/notes/bike-repair")
+            try await stage.until("the last page is on its way") { stage.isLoadingPage }
+          }
+          let epoch = stage.epoch
+          stage.close()
+          if app == 1 { closed = (stage, stage.metrics, epoch) }
+          seen.append(names.all)
+        }
+        invariant.check(seen[0].isDisjoint(with: seen[1]), "both apps had \(seen[0].intersection(seen[1]))")
+        invariant.check(world.server.postCount == 0, "something was sent")
       }
     }
 
@@ -119,6 +261,9 @@
         stage.close()
       }
     }
+
+    /// Epochs and documents that one app had.
+    @MainActor private final class Names { var all: Set<String> = [] }
 
     @MainActor private func settle(_ stage: Stage) async throws {
       var quietSince: Date?

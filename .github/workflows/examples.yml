@@ -3,6 +3,13 @@ name: Examples
 on: [push, pull_request]
 permissions:
   contents: read
+# A new push to a pull request makes the old run useless. A run of a branch always ends.
+concurrency:
+  group: examples-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
 jobs:
   adaptive-app:
     runs-on: macos-15
@@ -18,7 +25,9 @@ jobs:
           cache: npm
           cache-dependency-path: examples/adaptive-app/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: npm test
+      # The seed is in the log, and a failure prints each step. The same seed makes the same steps on a Mac:
+      # npm run stress -- --seed <number> --only <test>
+      - run: npm test -- --seed 1
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: xcodebuild -project AdaptiveApp.xcodeproj -scheme AdaptiveApp -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

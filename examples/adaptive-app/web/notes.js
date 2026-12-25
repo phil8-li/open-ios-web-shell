@@ -1,6 +1,7 @@
 import { client } from "./shell.js"
 import { server } from "./server.js"
 import { isSaved, openNote, unpack } from "./note.js"
+import { keepPlace } from "./place.js"
 
 const $ = (id) => document.getElementById(id)
 const field = $("text")
@@ -115,16 +116,3 @@ showList()
 note?.load()
 // Back can show this page from memory, after a newer page changed the same note.
 addEventListener("pageshow", (event) => { if (event.persisted) { showList(); note?.load() } })
-
-/** The lines break in other places after a change of the width or the text size. Stay at the same part of the text. */
-function keepPlace(area) {
-  const measure = () => `${area.clientWidth} ${getComputedStyle(area).fontSize}`
-  let part = 0
-  let shape = measure() // A person can scroll before the observer says something.
-  const stay = () => { shape = measure(); area.scrollTop = part * area.scrollHeight }
-  // New line breaks move the text too. That is not the person who scrolls.
-  const follow = () => { if (measure() === shape) part = area.scrollTop / area.scrollHeight; else stay() }
-  area.addEventListener("scroll", follow)
-  area.addEventListener("input", follow)
-  new ResizeObserver(stay).observe(area)
-}

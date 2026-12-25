@@ -159,25 +159,40 @@ final class DemoUITests: XCTestCase {
     XCTAssertFalse(back.isEnabled)
   }
 
-  func testEdgeSwipeBackAndCancelledSwipe() throws {
+  /// The page has text that no draft keeps, so a page that was loaded again would show it.
+  func testACancelledSwipeKeepsThePageAndItsText() throws {
     let app = launchDemo()
     openGuideFromHome(app)
+    let editor = app.textViews.firstMatch
+    XCTAssertTrue(editor.waitForExistence(timeout: 30))
+    let marker = "swipe-\(Int(Date().timeIntervalSince1970))"
+    type(marker, into: editor)
+    closeKeyboard(app)
+
     swipeFromLeftEdge(app, to: 0.2, velocity: .slow)
     XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.staticTexts["Field notes"].exists, "A short swipe ends on the same page")
+    XCTAssertEqual(editor.value as? String, marker)
 
+    // The app still answers, and the gesture that was cancelled does not block the next way back.
+    let back = app.navigationBars.buttons["Back"]
+    waitFor("isEnabled == true", back)
+    back.tap()
+    XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 30))
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
+  }
+
+  func testAFullSwipeGoesBack() throws {
+    let app = launchDemo()
+    openGuideFromHome(app)
     swipeFromLeftEdge(app, to: 0.9)
     guard !app.staticTexts["Field notes"].waitForExistence(timeout: 30) else { return }
     // A simulator in which the script cannot swipe back in a web view without the shell says nothing
     // about the shell. Only a phone can show it then.
-    let isPlainBack = Self.goesBackWithoutShell ?? swipesBackWithoutShell()
-    Self.goesBackWithoutShell = isPlainBack
-    guard isPlainBack else {
+    guard swipesBackWithoutShell() else {
       throw XCTSkip("This simulator cancels the same swipe in a WKWebView without the shell")
     }
-    let report = Self.swipeReport ?? whatSwipesWork()
-    Self.swipeReport = report
-    XCTFail("The swipe goes back without the shell, but not with it. \(report)")
+    XCTFail("The swipe goes back without the shell, but not with it. \(whatSwipesWork())")
   }
 
   /// Three tries in WebKit's own view, one of them without a rest at the end.
@@ -195,10 +210,6 @@ final class DemoUITests: XCTestCase {
     }
     return false
   }
-
-  /// A retry of the test does not ask again.
-  private static var goesBackWithoutShell: Bool?
-  private static var swipeReport: String?
 
   /// Runs only after a failure. It changes one thing at a time to find who cancels the gesture: the
   /// script, UIKit's bars, UIKit's own pop gestures, or the messages of the shell.
@@ -242,6 +253,26 @@ final class DemoUITests: XCTestCase {
 
     XCTAssertTrue(editor.exists)
     XCTAssertEqual(editor.value as? String, marker)
+    XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 30))
+  }
+
+  /// Home shows how much of the page the keyboard covers, as the app reported it.
+  func testThePageHearsOfTheKeyboard() throws {
+    let app = launchDemo()
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
+    let covered = app.staticTexts.matching(
+      NSPredicate(format: "label CONTAINS 'ACCEPT viewport kb=' AND NOT (label CONTAINS 'kb=0px')")
+    ).firstMatch
+    XCTAssertTrue(app.staticTexts["0px"].exists)
+    XCTAssertFalse(covered.exists, "The keyboard is not open yet")
+
+    app.textViews.firstMatch.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 30))
+    XCTAssertTrue(covered.waitForExistence(timeout: 30), "The page does not know of the keyboard")
+    XCTAssertFalse(app.staticTexts["0px"].exists)
+
+    closeKeyboard(app)
+    XCTAssertTrue(app.staticTexts["0px"].waitForExistence(timeout: 30), "The page still makes room for a keyboard")
   }
 
   /// Looks at each page and lists every problem, so one run shows them all.

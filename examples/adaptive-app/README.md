@@ -45,6 +45,7 @@ Read `web/note.js` first. It decides between the three copies of a text.
 | --- | --- |
 | `web/note.js` | One open note: draft, save, cancel, conflict |
 | `web/notes.js`, `web/app.css` | The list, the note, the words that the person reads, the layout |
+| `web/place.js` | The same part of a long text stays on screen after a rotation, unless the person scrolls or types |
 | `web/shell.js` | The connection to the app, and the space for bars and keyboard |
 | `web/appearance.js`, `web/settings.js` | Colors and text size, before the first paint |
 | `Swift/Host/NotesHost.swift` | The app: two tabs, a folder for drafts, `note.save` |
@@ -82,6 +83,10 @@ The first line of a draft holds both: `3 9f86d081884c7d659a2feaa0c55ad015`, then
 3. One tap saves once, also after a kill between the request and the answer.
 4. Another size, inset, keyboard or text size loses no text, focus, selection or place. Nothing is cut at 320 to 1,366 px and 100% to 200% text.
 5. Offline, typing goes on, the page says that nothing was sent, and nothing is sent without a tap.
+
+A failure also prints the seed, and for each step where the tab bar, the shell, WebKit and the page think that the person is. `npm run stress -- --seed <number> --only <test>` runs the same steps again. The times of WebKit are not the same each time.
+
+`Swift/Tests/ComparisonTests.swift` does the same steps in WebKit alone, in the shell without its bridge, and in this app. So a failure says which of the three did it. What WebKit does alone is only printed.
 
 Rotation, split view, keyboard and text size are simulated: the tests change the size of the web view, the insets that the shell reports, and the text size of the page.
 

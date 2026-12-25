@@ -37,7 +37,19 @@
     /// WebKit asks the shell about a load before this answer comes. `decidePolicyFor` is `async`, so it
     /// can still wait for its turn then. Half a second later the decision is out.
     var isSettled: Bool { time.map { $0 + .milliseconds(500) <= .now() } ?? false }
-    func come() { time = time ?? .now() }
+    /// A leaving page may drop a question altogether. Double the gap after each unanswered
+    /// question, but an explicit error lets the next check ask again at once.
+    private var nextTry: DispatchTime = .now()
+    private var gap = 500
+    func begin() -> Bool {
+      guard !hasCome, nextTry <= .now() else { return false }
+      nextTry = .now() + .milliseconds(gap)
+      gap = min(gap * 2, 60_000)
+      return true
+    }
+    func finish(success: Bool) {
+      if success { time = time ?? .now() } else { nextTry = .now() }
+    }
   }
 
   /// One web view and its WebKit callbacks. It reports what happened; the runtime decides.
@@ -99,7 +111,8 @@
     /// That load gave its entry another address, so another page is there now.
     private var isEntryReplaced = false
     /// Documents that ran the scripts of a later load, so their reports name the document of that load.
-    private var misnamed: Set<String> = []
+    private var misnamed: [String] = []
+    private static let maximumMisnamed = 64
     /// How often WebKit began nothing, so that the shell asked again by address. Such a load has lost
     /// the scroll position.
     private(set) var repeatedLoads = 0
@@ -119,7 +132,12 @@
     private var tracker = ProvisionalNavigationTracker()
     /// Monotonic identity per live `WKNavigation`, weakly keyed so deallocated navigations
     /// are reclaimed automatically without `ObjectIdentifier` reuse collisions.
-    private let navigationIDs = NSMapTable<WKNavigation, NSNumber>.weakToStrongObjects()
+    private final class NavigationRecord {
+      let token: UInt64
+      var hasCommitted = false
+      init(_ token: UInt64) { self.token = token }
+    }
+    private let navigationIDs = NSMapTable<WKNavigation, NavigationRecord>.weakToStrongObjects()
     /// Weak set of retired `WKNavigation` instances retained across `loseDocument()` and
     /// arbitrary load counts until WebKit deallocates them.
     private let retiredNavigations = NSHashTable<WKNavigation>.weakObjects()
@@ -241,14 +259,13 @@
       )
     }
 
-    private func navigationToken(_ navigation: WKNavigation?) -> UInt64? {
+    private func navigationRecord(_ navigation: WKNavigation?) -> NavigationRecord? {
       guard let navigation else { return nil }
-      if let existing = navigationIDs.object(forKey: navigation) {
-        return existing.uint64Value
-      }
+      if let existing = navigationIDs.object(forKey: navigation) { return existing }
       nextNavigationID += 1
-      navigationIDs.setObject(NSNumber(value: nextNavigationID), forKey: navigation)
-      return nextNavigationID
+      let record = NavigationRecord(nextNavigationID)
+      navigationIDs.setObject(record, forKey: navigation)
+      return record
     }
 
     /// The document is gone or unusable. The web view itself can still load another.
@@ -287,10 +304,12 @@
     /// Returns `false` if WebKit did not accept the request.
     func load(_ transition: ShellTransition) -> Bool {
       cancelRestore()
+      let isShown = documentURL == transition.url
+      if hasPage { retireUnaskedBack() }
       var navigation: WKNavigation?
       // Loading the current URL again could be treated as a jump within the page, and would add a
       // second history entry. Reload always means the page on screen, also while another one loads.
-      if let current = web.backForwardList.currentItem, documentURL == transition.url {
+      if let current = web.backForwardList.currentItem, isShown {
         // Back would win against a reload. WebKit also puts its history right after a stop only.
         if web.isLoading { web.stopLoading() }
         // A new process has nothing to reload until a page is on screen, but it knows the history.
@@ -356,9 +375,8 @@
 
     /// An error is no answer: it can come from WebKit itself, when there is no process.
     private func ask(_ answer: ProcessAnswer) {
-      web.evaluateJavaScript("1") { _, error in
-        if error == nil { answer.come() }
-      }
+      guard answer.begin() else { return }
+      web.evaluateJavaScript("1") { _, error in answer.finish(success: error == nil) }
     }
 
     // MARK: History
@@ -427,7 +445,11 @@
           entries.object(forKey: $0) as String? == epoch
         })
       else { return epoch }
-      misnamed.insert(shown)
+      // Only a page still in the history can report under the wrong name again.
+      let history = documentsInHistory
+      misnamed.removeAll { !history.contains($0) || $0 == shown }
+      misnamed.append(shown)
+      if misnamed.count > Self.maximumMisnamed { misnamed.removeFirst() }
       entries.setObject(shown as NSString, forKey: current)
       return shown
     }
@@ -459,14 +481,21 @@
       refusedReloads = 0
     }
 
-    /// The link or tab that a reload of the page would take the place of.
+    /// Only a load by address can be safely repeated. A page link may send a form and Back must
+    /// return to a history entry, not load its URL as a new page.
+    private func protects(_ load: ShellTransition) -> Bool {
+      (load.kind.activatesDestination || load.kind == .recovery) && load.id != reloadedID
+        && refusedReloads < Self.maximumRefusedReloads && runtime?.isCurrent(load) == true
+    }
+
     private func loadLostToReload() -> ShellTransition? {
-      guard refusedReloads < Self.maximumRefusedReloads else { return nil }
-      if let requested = tracker.requested?.transition {
-        return requested.kind.activatesDestination && requested.id != reloadedID ? requested : nil
+      if let load = tracker.requested?.transition ?? tracker.started?.transition {
+        return protects(load) ? load : nil
       }
       // WebKit asks at once. A reload that comes later has nothing to do with that load.
-      guard let stoppedLoad, .now() < stoppedLoad.time + .seconds(1) else { return nil }
+      guard refusedReloads < Self.maximumRefusedReloads, let stoppedLoad,
+        .now() < stoppedLoad.time + .seconds(1)
+      else { return nil }
       return stoppedLoad.transition
     }
 
@@ -481,7 +510,7 @@
     private func begin(
       _ navigation: WKNavigation?, for transition: ShellTransition, isLastTry: Bool = false
     ) -> Bool {
-      guard let navigation, let token = navigationToken(navigation) else { return false }
+      guard let navigation, let token = navigationRecord(navigation)?.token else { return false }
       stoppedLoad = nil
       if let prev = requestedNavigation, prev !== navigation {
         retiredNavigations.add(prev)
@@ -517,6 +546,7 @@
       restoredTransitionID = nil
       restoreTask = nil
       guard let transition = tracker.takeRestoring() else { return }
+      runtime?.discardSnapshot(for: transition.destinationID)
       repeatedLoads += 1
       loadAddress(transition)
     }
@@ -530,16 +560,24 @@
       steppingTo = nil
     }
 
+    /// WebKit has not asked about Back yet, so `stopLoading()` alone cannot take it back.
+    private func retireUnaskedBack() {
+      guard isBackUnasked, let backNavigation else { return }
+      retiredNavigations.add(backNavigation)
+      ignoresBack = true
+      ignoreTask?.cancel()
+      ignoreTask = whenBackIsDecided { $0.ignoresBack = false }
+      settleBack()
+    }
+
     func stopLoading() {
       startTask?.cancel()
       actionTask?.cancel()
       cancelRestore()
+      stoppedLoad = nil
+      retireUnaskedBack()
       if let back = backNavigation {
         retiredNavigations.add(back)
-        if isBackUnasked {
-          ignoresBack = true
-          ignoreTask = whenBackIsDecided { $0.ignoresBack = false }
-        }
         settleBack()
       }
       if let prev = requestedNavigation {
@@ -727,7 +765,7 @@
           if Task.isCancelled || answer.isSettled { break }
           try? await Task.sleep(nanoseconds: 100_000_000)
           // WebKit loses a question to a page that is just leaving.
-          if look % 10 == 0, !answer.hasCome { self?.ask(answer) }
+          if !Task.isCancelled, look % 10 == 0, !answer.hasCome { self?.ask(answer) }
         }
         guard !Task.isCancelled, let self else { return }
         body(self)
@@ -825,12 +863,20 @@
       if targetFrame.isMainFrame, action.navigationType == .reload, let load = loadLostToReload(),
         load.destinationID == runtime.coordinator.activeDestinationID
       {
-        // The page reloads itself while the user opens another one. The user wins.
+        // A late cancellation of the first navigation must not end the replacement with the
+        // same transition ID. WebKit can ask about a reload before or after it sends -999.
         refusedReloads += 1
+        let wasStopped = stoppedLoad != nil
         stoppedLoad = nil
+        if tracker.started?.transition == load { _ = cancelStarted() }
+        if tracker.requested?.transition == load {
+          _ = tracker.cancelMainFrameAction(url: load.url)
+          if let requestedNavigation { retiredNavigations.add(requestedNavigation) }
+          requestedNavigation = nil
+        }
         Task { @MainActor [weak self] in
           guard let self else { return }
-          if runtime.isCurrent(load) { self.loadAddress(load) } else { runtime.openAgain(load) }
+          if wasStopped { runtime.openAgain(load) } else { self.loadAddress(load) }
         }
         return .cancel
       }
@@ -946,19 +992,22 @@
       // Keeps the current page and anything typed into it. A tab without one shows Retry.
       // Clear and retire the active load once so WebKit's subsequent error-102 callback does
       // not double-cancel and inflate metrics.rejectedStaleCallbacks.
-      let cancelled = tracker.cancelStartedForDisallowedResponse()
-      if let cancelled {
-        if let prev = startedNavigation {
-          retiredNavigations.add(prev)
-          startedNavigation = nil
-        }
-        runtime.cancel(cancelled, on: self)
-      }
+      let cancelled = cancelStarted()
+      if let cancelled { runtime.cancel(cancelled, on: self) }
       if cancelled != nil, case .cancel(let reason) = decision {
         runtime.refused(
           url, because: NavigationRefusal.Reason(reason, url: url), isUserTap: false, on: self)
       }
       return .cancel
+    }
+
+    private func cancelStarted() -> ShellTransition? {
+      guard let cancelled = tracker.cancelStartedForDisallowedResponse() else { return nil }
+      if let prev = startedNavigation {
+        retiredNavigations.add(prev)
+        startedNavigation = nil
+      }
+      return cancelled
     }
 
     // WebKit calls this only when a new document is loading, never for a jump within the page.
@@ -967,8 +1016,9 @@
       _ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!
     ) {
       guard let runtime, let navigation, !retiredNavigations.contains(navigation),
-        let token = navigationToken(navigation)
+        let record = navigationRecord(navigation), !record.hasCommitted
       else { return }
+      let token = record.token
       switch tracker.resolveProvisionalStart(token: token, webViewURL: webView.url) {
       case .ignore:
         return
@@ -1001,7 +1051,11 @@
         if navigation === startedNavigation { startedNavigation = nil }
         if navigation === requestedNavigation { requestedNavigation = nil }
       }
-      let result = tracker.commit(navigationToken(navigation))
+      // A replaced navigation can really commit. Only ignore one we have already seen commit.
+      let record = navigationRecord(navigation)
+      guard record?.hasCommitted != true else { return }
+      record?.hasCommitted = true
+      let result = tracker.commit(record?.token)
       if result.isDuplicate { return }
       lookTask?.cancel()
       isEntryReplaced = askedEntryURL != web.url
@@ -1010,6 +1064,7 @@
       refusedReloads = 0
       innerBack = nil
       hasPage = true
+      isProcessGone = false
       cancelDialog()
       runtime?.didCommit(result.transition, on: self)
       // A page that nobody asked for did not answer the restore, so its timer goes on.
@@ -1017,6 +1072,10 @@
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      if let navigation, let record = navigationRecord(navigation),
+        record.token != tracker.committedToken,
+        record.hasCommitted || retiredNavigations.contains(navigation) || tracker.isRetired(record.token)
+      { return }
       loadEnded()
     }
 
@@ -1034,6 +1093,13 @@
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
       hasPage = false
       isProcessGone = true
+      misnamed.removeAll()
+      reportedEpoch = ""
+      repairedEpoch = ""
+      refusedReloads = 0
+      isSendingForm = false
+      reloadedID = nil
+      // The runtime reads documentURL before loseDocument clears the pending history entry.
       heedBack()
       runtime?.contentProcessTerminated(on: self)
     }
@@ -1048,16 +1114,16 @@
       let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
       // The history can name the next page already.
       let isLeaving = isLeavingPage
-      let outcome = tracker.fail(navigationToken(navigation))
+      let nextAction = tracker.nextActionURL
+      let outcome = tracker.fail(navigationRecord(navigation)?.token)
       if let transition = outcome.transition {
         if isIgnorable {
+          // Before provisional start the pending action can belong to this very load.
+          let hasNewAction = nextAction != nil && nextAction != transition.url
+          let canReopen = !hasNewAction && backNavigation == nil && protects(transition)
+            && (error as NSError).code == NSURLErrorCancelled
           runtime?.cancel(transition, on: self)
-          // Back stops a load too, and then the user does not want it.
-          if transition.kind.activatesDestination, backNavigation == nil,
-            (error as NSError).code == NSURLErrorCancelled
-          {
-            stoppedLoad = (transition, .now())
-          }
+          if canReopen { stoppedLoad = (transition, .now()) }
         } else {
           runtime?.fail(transition, on: self)
         }

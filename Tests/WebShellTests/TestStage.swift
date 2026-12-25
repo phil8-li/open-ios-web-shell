@@ -60,7 +60,11 @@
       }
     }
     func showWeb(_ destinationID: String) { retryTabs.remove(destinationID) }
-    func showRetry(_ destinationID: String) { retryTabs.insert(destinationID) }
+    private(set) var retryCount = 0
+    func showRetry(_ destinationID: String) {
+      retryCount += 1
+      retryTabs.insert(destinationID)
+    }
     func setCanGoBack(_ canGoBack: Bool, for destinationID: String) {
       self.canGoBack[destinationID] = canGoBack
     }
@@ -84,6 +88,10 @@
     ) async -> Bool {
       questions.append(message)
       return true
+    }
+    func showKeyboard(frame: CGRect) {
+      runtime.keyboardWillShow()
+      runtime.keyboardChanged(to: frame)
     }
     func cancelQuestion() {}
     func style(_ web: WKWebView) {}
@@ -149,8 +157,10 @@
 
     /// The process of this stage's own web view. There is no public way to read it, so only the tests
     /// do. 0 without a process.
-    var webProcess: Int32 {
-      (web.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+    var webProcess: Int32 { process(of: web) }
+
+    func process(of view: WKWebView) -> Int32 {
+      (view.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
     }
 
     /// Kills the web process, as the system does for memory.
@@ -222,6 +232,8 @@
     var onDecide: (@MainActor () -> Void)?
     /// What the host app does in `didCommitNavigation`. Set it on the main thread.
     var onCommit: (@MainActor () -> Void)?
+    /// Called synchronously when the first shell.hello has connected the page.
+    var onHandshake: (@MainActor () -> Void)?
     /// The epoch of the next load, for a test that must know it before. Set it on the main thread.
     var nextEpoch: String?
     private var lost: [ShellRecoveryState] = []
@@ -244,7 +256,9 @@
 
     func didReceiveValidatedMessage(_ message: ValidatedBridgeMessage) {
       switch message {
-      case .handshake: add("handshake")
+      case .handshake:
+        add("handshake")
+        MainActor.assumeIsolated { onHandshake?() }
       case .navigate(let tab, _): add("navigate \(tab)")
       case .navigated(let tab, _): add("navigated \(tab)")
       case .menu: add("menu")
@@ -333,7 +347,7 @@
     static func start() throws -> LoopbackServer {
       try LoopbackServer { path in
         let name = path.split(separator: "?").first.map(String.init) ?? "/"
-        if name == "/hop" {
+        if name == "/hop" || name == "/p/home/refused" {
           return .init(status: 302, headers: ["Location": "https://foreign.example/"])
         }
         if name == "/p/broken", isBroken.value {
