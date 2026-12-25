@@ -23,13 +23,16 @@
       let back: @MainActor () -> Void
       let retry: @MainActor () -> Void
       let close: @MainActor () -> Void
+      /// What a failure needs: where WebKit, the shell and the page think that the person is.
+      let state: @MainActor () async -> String
     }
 
     @MainActor private func places(_ world: World) throws -> [Place] {
       let plain = PlainWindow()
       let alone = Place(
         name: "WebKit alone", web: { plain.web }, open: { plain.web.load(URLRequest(url: $0)) },
-        back: { plain.web.goBack() }, retry: {}, close: { plain.close() })
+        back: { plain.web.goBack() }, retry: {}, close: { plain.close() },
+        state: { "WebKit loads: \(plain.web.isLoading), \(plain.web.url?.path ?? "-")" })
       return [
         alone, place("the shell without its bridge", try Stage(world.host(), hasBridge: false)),
         place("the app", try world.stage()),
@@ -38,7 +41,8 @@
     @MainActor private func place(_ name: String, _ stage: Stage) -> Place {
       Place(
         name: name, web: { stage.web }, open: { _ = stage.openLinkFromAnotherApp($0) }, back: { stage.back() },
-        retry: { if stage.retryTabs.contains(stage.selected) { stage.retry() } }, close: { stage.close() })
+        retry: { if stage.retryTabs.contains(stage.selected) { stage.retry() } }, close: { stage.close() },
+        state: { "\(stage.diagnosis), \(await stage.look())" })
     }
 
     /// Back shows a page that the person left before its scripts were there. The page loads itself again within half a
@@ -127,7 +131,7 @@
             try await self.rest(place)
             result = await self.outcome(place, path, text).rawValue
           } catch {
-            result = "stopped: \(error)"
+            result = "stopped: \(error), \(await place.state())"
           }
           let line = "\(place.name): \(result), at \(await self.path(place))"
           print("     \(name), \(line)")

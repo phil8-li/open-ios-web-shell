@@ -146,7 +146,7 @@
       adoptStoredDrafts()
       if !options.sharedWebView {
         // A hidden page can change its own address.
-        for (id, host) in hosts { coordinator.noteCurrentURL(host.documentURL, for: id) }
+        for (id, host) in hosts { coordinator.noteShownURL(host.documentURL, for: id) }
       }
       for id in coordinator.evictCleanInactive(keeping: limit) {
         let key = coordinator.slotKey(for: id)
@@ -253,7 +253,7 @@
     }
 
     private func noteActiveURL() {
-      coordinator.noteCurrentURL(activeHost?.documentURL, for: coordinator.activeDestinationID)
+      coordinator.noteShownURL(activeHost?.documentURL, for: coordinator.activeDestinationID)
     }
 
     func openDeepLink(_ url: URL) -> Bool {
@@ -267,7 +267,7 @@
       guard decision.isAllowed else { return false }
       noteActiveURL()
       let host = self.host(for: id)
-      coordinator.noteCurrentURL(host.documentURL, for: id)
+      coordinator.noteShownURL(host.documentURL, for: id)
       let epoch = makeEpoch()
       tick()
       guard let link = coordinator.openDeepLink(url, epoch: epoch, currentURL: host.documentURL)
@@ -463,7 +463,7 @@
       _ url: URL?, kind: ShellTransitionKind, on host: WebViewHost
     ) -> ShellTransition? {
       // A page can change its own address before the user leaves it.
-      coordinator.noteCurrentURL(host.committedURL, for: host.destinationID)
+      coordinator.noteShownURL(host.committedURL, for: host.destinationID)
       guard let url, let transition = begin(url, kind: kind, for: host.destinationID)
       else { return nil }
       snapshots[host.destinationID] = nil
@@ -553,10 +553,9 @@
       }
     }
 
-    /// The current entry holds the document with this epoch. On the way to another page, WebKit's history
-    /// can name that one already.
+    /// The current entry holds the document with this epoch.
     private func noteHistory(of epoch: String, on host: WebViewHost) {
-      guard !host.isLeavingPage else { return }
+      guard !host.isLeavingThroughHistory else { return }
       host.noteEntries(of: epoch, after: epoch, isBack: false)
       coordinator.noteHistory(host.documentsInHistory, for: host.destinationID)
     }
@@ -676,7 +675,7 @@
 
     func contentProcessTerminated(on host: WebViewHost) {
       let id = host.destinationID
-      coordinator.noteCurrentURL(host.documentURL, for: id)
+      coordinator.noteShownURL(host.documentURL, for: id)
       let knownLosses = coordinator.tabsWithLostText(for: id)
       coordinator.handleWebContentProcessTerminated(for: id)
       host.isBehindRetry = false

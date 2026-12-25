@@ -297,8 +297,15 @@
     /// The address of the page on screen. `web.url` names the next page as soon as a load is asked
     /// for. The history entry does so only when Back or Forward has left the page.
     var documentURL: URL? {
-      if isLeavingPage { return committedURL }
+      if isLeavingThroughHistory { return committedURL }
       return (innerBackItem ?? web.backForwardList.currentItem)?.url ?? web.url
+    }
+
+    /// Back or Forward is on its way, so WebKit's history can name the next page already. A link moves the
+    /// history only when its page is there.
+    var isLeavingThroughHistory: Bool {
+      backNavigation != nil || tracker.started?.transition.kind == .back
+        || (tracker.nextActionURL != nil && tracker.nextKind == .back)
     }
 
     /// Back or another load may take the page on screen away at any moment.

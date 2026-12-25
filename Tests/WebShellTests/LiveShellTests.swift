@@ -583,34 +583,41 @@
       }
     }
 
-    /// A jump within the page ends a link that has not begun, and WebKit says nothing about that link.
+    /// A jump within the page can end a link without a word, or the link goes on. In both cases the shell
+    /// knows where the page on screen is, so a link to it keeps the text.
     @MainActor
-    func testAJumpThatEndsALinkLeavesTheAddressRight() {
+    func testALinkThatIsOnItsWayLeavesTheAddressRight() {
       live { base in
-        let stage = try TestStage(base: base)
-        defer { stage.runtime.teardown() }
-        try await stage.ready("/p/home")
-        try await stage.follow("/p/home/a")
-        try await stage.js("history.pushState(null, '', '/p/home/a/part'); return 0")
-        try await stage.until("the part") { stage.web.url?.path == "/p/home/a/part" }
-        try await stage.type("unsaved")
-        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
-        let process = stage.webProcess
-        kill(process, SIGSTOP)  // It hears of both at once, so the link does not begin.
-        defer { kill(process, SIGCONT) }
-        stage.web.evaluateJavaScript("location.href = '/p/home/b'", completionHandler: nil)
-        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a/part#end")))
-        kill(process, SIGCONT)
-        try await stage.until("the end") { await stage.peek("location.hash", seconds: 3) == "#end" }
-        XCTAssertFalse(stage.web.isLoading)
-        for path in ["/p/home/a/part", "/p/home/a"] {
-          stage.runtime.goBack(from: "home")
-          try await stage.until(path) { await stage.peek("location.pathname + location.hash") == path }
+        for isBusy in [false, true, false, true] {
+          let stage = try TestStage(base: base)
+          defer { stage.runtime.teardown() }
+          try await stage.ready("/p/home")
+          try await stage.follow("/p/home/a")
+          try await stage.js("history.pushState(null, '', '/p/home/a/part'); return 0")
+          try await stage.until("the part") { stage.web.url?.path == "/p/home/a/part" }
+          try await stage.type("unsaved")
+          try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+          let process = stage.webProcess
+          if isBusy { kill(process, SIGSTOP) }  // It hears of both at once.
+          defer { kill(process, SIGCONT) }
+          stage.web.evaluateJavaScript("location.href = '/p/home/b?slow'", completionHandler: nil)
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a/part#end")))
+          kill(process, SIGCONT)
+          try await stage.until("the end") {
+            await stage.peek("location.hash", seconds: 3) == "#end"
+          }
+          for path in ["/p/home/a/part", "/p/home/a"] {
+            stage.runtime.goBack(from: "home")
+            try await stage.until(path) {
+              await stage.peek("location.pathname + location.hash", seconds: 3) == path
+            }
+          }
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a")))
+          XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"), "busy \(isBusy)")
+          try await stage.ready("/p/home/a")
+          let text = await stage.typed
+          XCTAssertEqual(text, "unsaved", "busy \(isBusy)")
         }
-        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a")))
-        XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
-        let text = await stage.typed
-        XCTAssertEqual(text, "unsaved")
       }
     }
 
