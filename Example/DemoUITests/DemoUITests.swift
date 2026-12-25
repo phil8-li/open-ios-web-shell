@@ -285,14 +285,26 @@ final class DemoUITests: XCTestCase {
       XCTAssertTrue(
         app.staticTexts["Field Workspace · \(name)"].waitForExistence(timeout: 30), name)
       problems += smallControls(app).map { "\(name): \($0)" }
-      try app.performAccessibilityAudit { issue in
-        // The audit can name an element that the test does not find again.
-        let element = issue.element.flatMap { $0.exists ? $0 : nil }
-        let line = "\(name): \(issue.compactDescription) '\(element?.label ?? "not found")' "
-          + "\(element?.frame ?? .null) \(issue.detailedDescription)"
-        print("AUDIT \(line)")
-        problems.append(line)
-        return true
+      // On a slow machine Apple's audit can stop because it had no time. That says nothing about the page, so it
+      // gets one more try, and the log says so. A problem that it found is never tried again.
+      for isLastTry in [false, true] {
+        var found: [String] = []
+        do {
+          try app.performAccessibilityAudit { issue in
+            // The audit can name an element that the test does not find again.
+            let element = issue.element.flatMap { $0.exists ? $0 : nil }
+            let line = "\(name): \(issue.compactDescription) '\(element?.label ?? "not found")' "
+              + "\(element?.frame ?? .null) \(issue.detailedDescription)"
+            print("AUDIT \(line)")
+            found.append(line)
+            return true
+          }
+        } catch let error where !isLastTry && found.isEmpty {
+          print("AUDIT \(name): it did not end, so once more. \(error)")
+          continue
+        }
+        problems += found
+        break
       }
     }
     XCTAssertEqual(problems, [], "\(problems.count) problems")

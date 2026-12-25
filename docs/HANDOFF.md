@@ -12,8 +12,9 @@ For the next maintainer. The rules for a change are in [AGENTS.md](../AGENTS.md)
 ## Look at these first
 
 1. **The job `swift`.** It opens real pages on `macos-15`, where WebKit is older than on the development machine. It has found real differences between the two. A failure there can be one more.
-2. **The job `simulator`.** It runs on iOS 18 and on the newest iOS of the build server, and it must pass. [Results](COMPATIBILITY.md#what-was-tested). A test that failed is tried again, so read the log also when the job is green. The swipe test is skipped only if the same swipe does nothing in a plain `WKWebView`. If it fails, its message and the lines with `SWIPE` say in which of five setups the swipe goes back.
-3. **Times on a quiet machine:** the change to a tab in memory, the return to a released tab, and the draft files.
+2. **The job `simulator`.** It runs on iOS 18 and on the newest iOS of the build server, and it must pass. [Results](COMPATIBILITY.md#what-was-tested). Each test runs once. The summary of the job lists the first result of each test and why one was skipped, from `.github/report-ui-tests.mjs`. Only Apple's accessibility audit gets a second try, and only if it stops without an answer; look for `AUDIT` in the log. `testAFullSwipeGoesBack` is skipped only if the same swipe does nothing in a plain `WKWebView`. If it fails, its message and the lines with `SWIPE` say in which of five setups the swipe goes back.
+3. **The job `adaptive-app`.** `ComparisonTests` prints what WebKit does alone, what the shell does, and what the app does with the same steps. `testTheFailedPathInTwoApps` is the path that once left the wrong page on screen, without chance.
+4. **Times on a quiet machine:** the change to a tab in memory, the return to a released tab, and the draft files.
 
 ## Release
 
@@ -45,6 +46,7 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - **WebKit ends a released process late,** up to over 40 seconds here. A memory test that looks too early sees no change.
 - **A text from WebKit is UTF-16.** Make it UTF-8 once, before you compare or measure it. Compare drafts by their bytes: `==` treats two spellings of one letter as equal.
 - **A callback of the app can save a draft again** while the shell still handles the last one. Look at the book again after each callback.
+- **A scroll can come before the first look at the size.** A `ResizeObserver` calls after the first frame, and the CI machine scrolled before that. `examples/adaptive-app/web/place.js` starts with the size that is there, and never moves the text of a person who scrolls or types.
 - **Two languages, one rule.** The TypeScript model must follow the Swift state machine. `fixtures/model-events.json` finds a difference.
 - **Three test counts.** A new test changes `facts` in `site/entity.json` and two numbers on the home page. `site/aeo-audit.mjs` says so.
 
@@ -56,6 +58,6 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - A position that the user scrolled to just before the web process ended is lost.
 - A page that called `history.pushState` and has unsaved text can lose its connection to the app, when a load that the shell had replaced commits right after it and the user goes back. The text stays on screen, and its save waits. Not seen outside a test that makes the case on purpose.
 - In a shared web view, a page that reloads itself more than three times while another tab loads ends below the name of that other tab.
-- `WebViewHost.misnamed` keeps about 36 bytes for each page from a replaced load that Back showed, until the web view ends. It has no other bound.
+- The page client's `clear()` removes the draft that is there when the app hears of it. A text that another page saved in that moment goes too. If the answer is lost and the user types on, the next save replaces that text without a question.
 
 Planned work is in the [roadmap](ROADMAP.md).

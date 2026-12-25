@@ -16,7 +16,7 @@ A Swift package puts a web app into native iPhone tabs. An npm package connects 
 | `dist/` | Built from `src/` and committed. Never edit it. |
 | `Tests/WebShellTests/` | Swift tests, also with a real web view |
 | `test.mjs`, `client.test.mjs`, `test-docs.mjs` | Node tests of the model, the client and the documentation |
-| `compatibility.mjs`, `stress.mjs`, `bench.mjs` | Old and new versions, long runs, times |
+| `compatibility.mjs`, `stress.mjs` with `stress-seeds.mjs`, `bench.mjs` | Old and new versions, long runs, times |
 | `fixtures/` | Cases that Swift and TypeScript both read |
 | `Example/` | The example app, its pages and its server |
 | `docs/` | One page for each subject. The [README](README.md#documentation) lists them. |

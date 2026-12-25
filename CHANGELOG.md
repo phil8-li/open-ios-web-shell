@@ -4,14 +4,29 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 ## 0.2.1
 
-Four fixes in the Swift package. The JavaScript is the same as in 0.2.0, and no name changed.
+Fixes in the Swift package, and tests that say more. The JavaScript is the same as in 0.2.0, and no name changed.
 
 ### Fixed
 
 - **On a busy device, Retry could lose the scroll position.** After the system ended the web process of a page, the new process can answer a question of the shell while it still waits for the shell's decision about the load. The shell took that answer as a sign that no load begins, and opened the address again, at the top of the page. It now asks a second question when the decision is out, and waits for that answer too. When WebKit really begins nothing, the shell still opens the address again after about two seconds.
 - **On a busy device, a deep link to the open page just after Back could lose typed text, or leave the user on the page before.** WebKit asks the app before it goes back, and a busy web process asks late. The shell said no to that question for one second only. It now waits until the process has answered.
 - **After Back to an address that the page made with `pushState`, the shell had the old address for half a second.** A deep link to the open page in that time could lose typed text, a tab change noted the wrong address, and a swipe back right after a link could do nothing. The shell now knows that such a Back loads nothing.
-- **A deep link was lost when the page on screen reloaded itself in the same moment,** for example after an update of its service worker. A tab change that loads a page was lost too, and in a shared web view the tab bar then showed the new tab above the old page. The shell now refuses that reload, up to three times, and opens what the user asked for. A page that goes to another address by itself still wins.
+- **A deep link was lost when the page on screen reloaded itself in the same moment,** for example after an update of its service worker. A tab change that loads a page was lost too, and in a shared web view the tab bar then showed the new tab above the old page. The shell now refuses that reload, up to three times, and opens what the user asked for, also when that load had begun already. A page that goes to another address by itself still wins.
+- **On a busy device, Back could win against a link that came after it.** This was so for a deep link to another page, and for one to another part of the page on screen. The last one now counts.
+- **A second Retry while the first one was still loading replaced it.** It now does nothing. If the return of a released tab is interrupted, its history and scroll position stay for the next try.
+- **An epoch could name two pages** if the `makeEpoch` of the app gave the same name again after the end of a web process. The shell now remembers the last 64 names. The end of a load that was replaced no longer counts as the end of the page on screen.
+- After the keyboard closed while its tab was hidden, the shell still took that tab for one where the user types. Unsaved text keeps its tab as before.
+- In the example `adaptive-app`, a long note could jump to its start when the person scrolled just after it opened, or while the lines broke again. The person now goes first.
+
+### Added
+
+- [A host with one page for your own `WKWebView`](docs/EXAMPLES.md#custom-wkwebview-host-without-uikit), without UIKit. A test runs it.
+- `npm run test:stress` walks through the model, the page client and a long text with 100 seeds, and prints the shortest one that failed. `--seeds`, `--steps` and `--seed` choose the walks. [What must hold](docs/TESTING.md#walks-with-100-seeds)
+- The example `adaptive-app` does the same steps in WebKit alone, in the shell and in the app, and prints each step of a failure.
+
+### Changed
+
+- The simulator tests run once. Until now a test that failed was tried again, and the job was green if that passed.
 
 ## 0.2.0
 

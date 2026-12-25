@@ -118,6 +118,126 @@ true
 https://example.org/guide
 ```
 
+## Custom WKWebView host without UIKit
+
+`WebShellController` needs UIKit. If you build another container, for example a Mac window with one page, use the [parts without UIKit](API.md#swift-parts-without-uikit). This host shows one page, checks each load, and connects the page. It has no tabs, no requests, no drafts and no history: the shell does all of that for you, and you would have to build it.
+
+```swift
+import Foundation
+import WebKit
+import WebShell
+
+/// A single page that connects with a handshake message. No tabs, requests or history.
+/// Keep the web view in the app, not here: its message handler retains this object.
+@MainActor
+final class MinimalHost: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+  private(set) var shell: ShellCoordinator
+  private var navigation: WKNavigation?
+  private let page: Destination
+
+  init(origin: String, allowLoopback: Bool = false) throws {
+    let page = Destination(id: "home", title: "Home", path: "/")
+    self.page = page
+    let config = try ShellConfig(
+      origin: origin, destinations: [page], allowLoopback: allowLoopback)
+    shell = ShellCoordinator(config: config, capabilities: [])
+    super.init()
+  }
+
+  /// Use a fresh web view for each host.
+  func start(in web: WKWebView) {
+    let url = shell.config.startURL(for: page)
+    guard navigation == nil,
+      let load = shell.begin(
+        destinationID: page.id, url: url, kind: .initial, epoch: UUID().uuidString),
+      let handshake = shell.handshake(for: load)
+    else { return }
+    let scripts = web.configuration.userContentController
+    scripts.add(self, name: "webShell")
+    scripts.addUserScript(WKUserScript(
+      source: BridgeProtocol.makeBootstrapScript(handshake: handshake, handlerName: "webShell"),
+      injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    web.navigationDelegate = self
+    navigation = web.load(URLRequest(url: url))
+    if navigation == nil { close(web) }
+  }
+
+  func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction) async
+    -> WKNavigationActionPolicy
+  {
+    guard action.targetFrame?.isMainFrame == true,
+      let load = shell.provisionalTransition(for: page.id), action.request.url == load.url,
+      NavigationPolicy.action(
+        url: action.request.url, targetFrameIsNil: action.targetFrame == nil,
+        config: shell.config).isAllowed
+    else { return .cancel }
+    return .allow
+  }
+
+  func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse) async
+    -> WKNavigationResponsePolicy
+  {
+    guard response.isForMainFrame, let load = shell.provisionalTransition(for: page.id),
+      response.response.url == load.url,
+      NavigationPolicy.response(
+        url: response.response.url, statusCode: (response.response as? HTTPURLResponse)?.statusCode,
+        canShowMIME: response.canShowMIMEType, isMainFrame: true, config: shell.config).isAllowed,
+      shell.markReady(transitionID: load.id, epoch: load.epoch) == .applied
+    else { return .cancel }
+    return .allow
+  }
+
+  func webView(_ web: WKWebView, didCommit navigation: WKNavigation!) {
+    guard let navigation, navigation === self.navigation,
+      let load = shell.provisionalTransition(for: page.id), web.url == load.url,
+      shell.commit(transitionID: load.id, epoch: load.epoch, url: web.url) == .applied
+    else { return close(web) }
+  }
+
+  func userContentController(
+    _ controller: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    guard let body = message.body as? [String: Any] else { return }
+    let frame = message.frameInfo
+    let origin = frame.securityOrigin
+    let info = BridgeFrameInfo(
+      isMainFrame: frame.isMainFrame, requestURL: frame.request.url,
+      securityOrigin: WebOrigin(scheme: origin.protocol, host: origin.host, port: origin.port))
+    _ = shell.receive(body, frame: info, from: page.id)
+  }
+
+  func webView(
+    _ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
+  ) { close(web) }
+
+  func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    close(web)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ web: WKWebView) { close(web) }
+
+  func close(_ web: WKWebView) {
+    web.navigationDelegate = nil
+    web.stopLoading()
+    web.configuration.userContentController.removeScriptMessageHandler(forName: "webShell")
+    web.configuration.userContentController.removeAllUserScripts()
+    shell.teardown()
+  }
+}
+```
+
+Make one for each web view, and keep both in your app:
+
+```swift
+let host = try MinimalHost(origin: "https://example.org")
+let web = WKWebView()
+host.start(in: web)
+// Later, before the web view goes away:
+host.close(web)
+```
+
+The page connects with the [root entry](#without-the-client). The page client needs an app that answers requests, so it works as a web page here. `MinimalHostSampleTests` runs this code with a real page.
+
 ## Test a page without a phone
 
 The model plays a tab change, a killed web process and a recovery. The clock moves only when you move it.

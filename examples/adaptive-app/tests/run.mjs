@@ -25,6 +25,7 @@ if (process.platform !== "darwin") {
   process.exit(values.stress ? 1 : 0)
 }
 
+console.log(`Seed ${values.seed}`)
 const env = { ...process.env, ADAPTIVE_APP_SEED: values.seed }
 if (values.stress) env.ADAPTIVE_APP_ROUNDS = values.rounds
 // Some Macs do not let a program start that was just built. Then name a command that runs the same tests.
