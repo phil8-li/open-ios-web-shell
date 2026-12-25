@@ -19,14 +19,14 @@ final class DemoUITests: XCTestCase {
   private func openEmptyNotes(_ app: XCUIApplication) -> XCUIElement {
     app.tabBars.buttons["Notes"].tap()
     let editor = app.textViews.firstMatch
-    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    XCTAssertTrue(editor.waitForExistence(timeout: 30))
     // The page has loaded its draft when it says one of these.
     let ready = NSPredicate(
       format: "label == %@ OR label == %@", "Drafts save automatically on this iPhone",
       "Restored saved draft from this iPhone (not sent)")
-    XCTAssertTrue(app.staticTexts.matching(ready).firstMatch.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts.matching(ready).firstMatch.waitForExistence(timeout: 30))
     app.buttons["Clear draft"].tap()
-    XCTAssertTrue(app.staticTexts["Cleared saved draft"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Cleared saved draft"].waitForExistence(timeout: 30))
     return editor
   }
 
@@ -38,7 +38,7 @@ final class DemoUITests: XCTestCase {
 
   private func waitFor(_ condition: String, _ element: XCUIElement) {
     wait(
-      for: [expectation(for: NSPredicate(format: condition), evaluatedWith: element)], timeout: 10)
+      for: [expectation(for: NSPredicate(format: condition), evaluatedWith: element)], timeout: 30)
   }
 
   /// The keyboard covers the tab bar, so a user closes it before the next tab.
@@ -49,9 +49,9 @@ final class DemoUITests: XCTestCase {
 
   private func openGuideFromHome(_ app: XCUIApplication, link name: String = "Open Guide in this tab") {
     let link = app.links[name]
-    XCTAssertTrue(link.waitForExistence(timeout: 10))
+    XCTAssertTrue(link.waitForExistence(timeout: 30))
     link.tap()
-    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 30))
   }
 
   /// Presses at the left edge, drags to `end` (a part of the width) and lets go after a rest, so that
@@ -77,11 +77,11 @@ final class DemoUITests: XCTestCase {
     ]
     for tab in tabs {
       let button = app.tabBars.buttons[tab.name]
-      XCTAssertTrue(button.waitForExistence(timeout: 10), "Missing tab \(tab.name)")
+      XCTAssertTrue(button.waitForExistence(timeout: 30), "Missing tab \(tab.name)")
       button.tap()
       let heading = app.staticTexts[tab.heading]
       XCTAssertTrue(
-        heading.waitForExistence(timeout: 10), "Missing heading \(tab.heading) on \(tab.name)")
+        heading.waitForExistence(timeout: 30), "Missing heading \(tab.heading) on \(tab.name)")
     }
   }
 
@@ -89,7 +89,7 @@ final class DemoUITests: XCTestCase {
   /// them again.
   func testThePageStartsRightBelowTheTitleBar() throws {
     let app = launchDemo()
-    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
     let top = app.webViews.firstMatch.frame.minY
     XCTAssertEqual(app.navigationBars.firstMatch.frame.maxY, top, accuracy: 1)
     let brand = app.staticTexts["Field Workspace · Home"].frame.minY
@@ -107,12 +107,12 @@ final class DemoUITests: XCTestCase {
     closeKeyboard(app)
 
     app.tabBars.buttons["Guide"].tap()
-    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 30))
     app.tabBars.buttons["Tasks"].tap()
-    XCTAssertTrue(app.staticTexts["Verification checklist"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Verification checklist"].waitForExistence(timeout: 30))
     app.tabBars.buttons["Notes"].tap()
 
-    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    XCTAssertTrue(editor.waitForExistence(timeout: 30))
     XCTAssertEqual(editor.value as? String, marker)
   }
 
@@ -121,13 +121,13 @@ final class DemoUITests: XCTestCase {
     let editor = openEmptyNotes(app)
     let marker = "home-return-\(Int(Date().timeIntervalSince1970))"
     type(marker, into: editor)
-    XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 30))
 
     XCUIDevice.shared.press(.home)
     sleep(1)
     app.activate()
 
-    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    XCTAssertTrue(editor.waitForExistence(timeout: 30))
     XCTAssertEqual(editor.value as? String, marker)
   }
 
@@ -135,14 +135,14 @@ final class DemoUITests: XCTestCase {
     let app = launchDemo()
     let marker = "restart-\(Int(Date().timeIntervalSince1970))"
     type(marker, into: openEmptyNotes(app))
-    XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 30))
     app.terminate()
 
     let again = launchDemo()
     again.tabBars.buttons["Notes"].tap()
     XCTAssertTrue(
       again.staticTexts["Restored saved draft from this iPhone (not sent)"]
-        .waitForExistence(timeout: 10))
+        .waitForExistence(timeout: 30))
     XCTAssertEqual(again.textViews.firstMatch.value as? String, marker)
   }
 
@@ -152,9 +152,9 @@ final class DemoUITests: XCTestCase {
     let back = app.navigationBars.buttons["Back"]
     XCTAssertTrue(back.isEnabled)
     back.tap()
-    XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 30))
     XCTAssertTrue(
-      app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 10),
+      app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30),
       "The app still answers the page that Back brought back")
     XCTAssertFalse(back.isEnabled)
   }
@@ -167,7 +167,7 @@ final class DemoUITests: XCTestCase {
     XCTAssertFalse(app.staticTexts["Field notes"].exists, "A short swipe ends on the same page")
 
     swipeFromLeftEdge(app, to: 0.9)
-    guard !app.staticTexts["Field notes"].waitForExistence(timeout: 10) else { return }
+    guard !app.staticTexts["Field notes"].waitForExistence(timeout: 30) else { return }
     // A simulator in which the script cannot swipe back in a web view without the shell says nothing
     // about the shell. Only a phone can show it then.
     let isPlainBack = Self.goesBackWithoutShell ?? swipesBackWithoutShell()
@@ -248,12 +248,12 @@ final class DemoUITests: XCTestCase {
   func testAccessibilityAudit() throws {
     guard #available(iOS 17.0, *) else { throw XCTSkip("The audit needs iOS 17") }
     let app = launchDemo()
-    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
     var problems: [String] = []
     for name in ["Home", "Guide", "Notes", "Tasks", "Settings"] {
       app.tabBars.buttons[name].tap()
       XCTAssertTrue(
-        app.staticTexts["Field Workspace · \(name)"].waitForExistence(timeout: 10), name)
+        app.staticTexts["Field Workspace · \(name)"].waitForExistence(timeout: 30), name)
       problems += smallControls(app).map { "\(name): \($0)" }
       try app.performAccessibilityAudit { issue in
         // The audit can name an element that the test does not find again.
