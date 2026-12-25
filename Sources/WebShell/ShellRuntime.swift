@@ -376,6 +376,15 @@
       start(transition, on: host(for: destinationID))
     }
 
+    /// The page took this load away when it reloaded itself.
+    func openAgain(_ transition: ShellTransition) {
+      let id = transition.destinationID
+      guard !coordinator.isTornDown, id == coordinator.activeDestinationID,
+        coordinator.provisionalTransition(for: id) == nil
+      else { return }
+      load(transition.url, kind: transition.kind, for: id)
+    }
+
     private func begin(
       _ url: URL, kind: ShellTransitionKind, for destinationID: String
     ) -> ShellTransition? {

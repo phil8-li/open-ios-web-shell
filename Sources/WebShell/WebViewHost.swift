@@ -75,6 +75,12 @@
     /// The user took that Back away again, so the answer to WebKit's question is no.
     private var ignoresBack = false
     private var ignoreTask: Task<Void, Never>?
+    /// The link or tab that WebKit stopped loading last, and when. A reload that the page asks for does
+    /// that, and WebKit asks about the reload next.
+    private var stoppedLoad: (transition: ShellTransition, time: DispatchTime)?
+    /// How often the page on screen has reloaded itself while the user opened another one.
+    private var refusedReloads = 0
+    private static let maximumRefusedReloads = 3
     /// Ends when WebKit begins a load that the page or the user asked for.
     private var actionTask: Task<Void, Never>?
     /// The web process has a page, so WebKit can reload it, also behind Retry.
@@ -419,6 +425,17 @@
       }
     }
 
+    /// The link or tab that a reload of the page would take the place of.
+    private func loadLostToReload() -> ShellTransition? {
+      guard refusedReloads < Self.maximumRefusedReloads else { return nil }
+      if let requested = tracker.requested?.transition {
+        return requested.kind.activatesDestination && requested.id != reloadedID ? requested : nil
+      }
+      // WebKit asks at once. A reload that comes later has nothing to do with that load.
+      guard let stoppedLoad, .now() < stoppedLoad.time + .seconds(1) else { return nil }
+      return stoppedLoad.transition
+    }
+
     private func loadAddress(_ transition: ShellTransition) {
       guard let runtime, runtime.isCurrent(transition) else { return }
       cancelRestore()
@@ -729,6 +746,19 @@
         Task { @MainActor [weak self] in self?.loadAddress(load) }
         return .cancel
       }
+      if targetFrame.isMainFrame, action.navigationType == .reload, let load = loadLostToReload(),
+        load.destinationID == runtime.coordinator.activeDestinationID
+      {
+        // The page reloads itself while the user opens another one. The user wins.
+        refusedReloads += 1
+        stoppedLoad = nil
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          if runtime.isCurrent(load) { self.loadAddress(load) } else { runtime.openAgain(load) }
+        }
+        return .cancel
+      }
+      if targetFrame.isMainFrame { stoppedLoad = nil }
       let refusal = runtime.refusal(of: action, isMainFrame: targetFrame.isMainFrame, on: self)
       if let refusal {
         // WebKit reports nothing for a request cancelled before it starts.
@@ -888,6 +918,8 @@
       if result.isDuplicate { return }
       lookTask?.cancel()
       committedURL = web.url
+      stoppedLoad = nil
+      refusedReloads = 0
       hasPage = true
       cancelDialog()
       runtime?.didCommit(result.transition, on: self)
@@ -931,6 +963,10 @@
       if let transition = outcome.transition {
         if isIgnorable {
           runtime?.cancel(transition, on: self)
+          // Back stops a load too, and then the user does not want it.
+          if transition.kind.activatesDestination, backNavigation == nil {
+            stoppedLoad = (transition, .now())
+          }
         } else {
           runtime?.fail(transition, on: self)
         }

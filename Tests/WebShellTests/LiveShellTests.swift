@@ -296,6 +296,55 @@
       }
     }
 
+    /// A page that reloads itself, for example after an update, stops the load of a link. The user still
+    /// gets the page of the link.
+    @MainActor
+    func testALinkWinsAgainstAPageThatReloadsItself() {
+      live { base in
+        @MainActor func openSlowly(_ path: String, _ stage: TestStage) {
+          TestSite.isAnsweringSlowly.set(false)
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url(path + "?slow")))
+        }
+        @MainActor func reload(_ stage: TestStage) {
+          stage.web.evaluateJavaScript("location.reload()", completionHandler: nil)
+        }
+        for isShared in [false, true] {
+          let stage = try TestStage(base: base) { $0.sharedWebView = isShared }
+          defer { stage.runtime.teardown() }
+          try await stage.ready("/p/home")
+          let path = isShared ? "/p/guide" : "/p/home/next"
+          openSlowly(path, stage)
+          reload(stage)  // Before the load begins.
+          try await stage.until("a load") { TestSite.isAnsweringSlowly.value }
+          reload(stage)  // While it runs.
+          try await stage.ready(path)
+          XCTAssertEqual(stage.web.backForwardList.backList.map(\.url.path), ["/p/home"])
+          XCTAssertEqual(stage.retryTabs, [])
+        }
+
+        let stage = try TestStage(base: base)
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        // The page stopped this link itself, so it is over when the page reloads later.
+        openSlowly("/p/home/next", stage)
+        try await stage.until("a load") { TestSite.isAnsweringSlowly.value }
+        try await stage.js("window.stop(); return 0")
+        try await stage.until("no load") {
+          stage.coordinator.provisionalTransition(for: "home") == nil
+        }
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        reload(stage)
+        try await stage.until("the reload") { stage.host.count("commit /p/home") == 2 }
+        // A page that never stops is stronger than a slow link, and both come to an end.
+        try await stage.ready("/p/home")
+        openSlowly("/p/home/next", stage)
+        try await stage.js("setInterval(() => location.reload(), 100); return 0")
+        try await stage.until("the page") { stage.host.count("commit /p/home") == 3 }
+        try await stage.ready("/p/home")
+        XCTAssertEqual(stage.host.count("commit /p/home/next"), 0)
+      }
+    }
+
     /// WebKit removes scripts and adds others in two messages. A page that begins between them would
     /// have no bridge, so the shell must not remove scripts while a load can commit.
     @MainActor
