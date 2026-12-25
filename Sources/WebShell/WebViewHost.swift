@@ -949,7 +949,10 @@
         isSendingForm = kind == .link
           && (action.request.httpMethod ?? "GET").uppercased() == "POST"
         actionTask?.cancel()
-        if !isSameDocument, let url = action.request.url {
+        if isSameDocument {
+          // WebKit drops a load that has not begun when the page jumps, and reports nothing.
+          tracker.forgetAction()
+        } else if let url = action.request.url {
           actionTask = whenNothingBegins(while: { $0.tracker.nextActionURL == url }) {
             $0.tracker.forgetAction()
             $0.clearDroppedLoad()

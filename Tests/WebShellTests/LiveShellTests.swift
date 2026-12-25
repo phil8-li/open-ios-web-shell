@@ -583,6 +583,37 @@
       }
     }
 
+    /// A jump within the page ends a link that has not begun, and WebKit says nothing about that link.
+    @MainActor
+    func testAJumpThatEndsALinkLeavesTheAddressRight() {
+      live { base in
+        let stage = try TestStage(base: base)
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/home/a")
+        try await stage.js("history.pushState(null, '', '/p/home/a/part'); return 0")
+        try await stage.until("the part") { stage.web.url?.path == "/p/home/a/part" }
+        try await stage.type("unsaved")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        let process = stage.webProcess
+        kill(process, SIGSTOP)  // It hears of both at once, so the link does not begin.
+        defer { kill(process, SIGCONT) }
+        stage.web.evaluateJavaScript("location.href = '/p/home/b'", completionHandler: nil)
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a/part#end")))
+        kill(process, SIGCONT)
+        try await stage.until("the end") { await stage.peek("location.hash", seconds: 3) == "#end" }
+        XCTAssertFalse(stage.web.isLoading)
+        for path in ["/p/home/a/part", "/p/home/a"] {
+          stage.runtime.goBack(from: "home")
+          try await stage.until(path) { await stage.peek("location.pathname + location.hash") == path }
+        }
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a")))
+        XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
+        let text = await stage.typed
+        XCTAssertEqual(text, "unsaved")
+      }
+    }
+
     /// A page that reloads itself, for example after an update, stops the load of a link. The user still
     /// gets the page of the link.
     @MainActor
