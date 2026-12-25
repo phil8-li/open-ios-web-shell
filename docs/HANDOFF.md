@@ -52,5 +52,7 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - Text of up to one second is not saved yet when a process ends.
 - WebKit sends an older form again if the user goes back to its answer and it is no longer in memory. A redirect after the form avoids this.
 - A position that the user scrolled to just before the web process ended is lost.
+- A page that called `history.pushState` and has unsaved text can lose its connection to the app, when a load that the shell had replaced commits right after it and the user goes back. The text stays on screen, and its save waits. Not seen outside a test that makes the case on purpose.
+- `WebViewHost.misnamed` keeps about 36 bytes for each page from a replaced load that Back showed, until the web view ends. It has no other bound.
 
 Planned work is in the [roadmap](ROADMAP.md).
