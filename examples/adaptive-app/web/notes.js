@@ -118,9 +118,9 @@ addEventListener("pageshow", (event) => { if (event.persisted) { showList(); not
 
 /** The lines break in other places after a change of the width or the text size. Stay at the same part of the text. */
 function keepPlace(area) {
-  let part = 0
-  let shape = ""
   const measure = () => `${area.clientWidth} ${getComputedStyle(area).fontSize}`
+  let part = 0
+  let shape = measure() // A person can scroll before the observer says something.
   const stay = () => { shape = measure(); area.scrollTop = part * area.scrollHeight }
   // New line breaks move the text too. That is not the person who scrolls.
   const follow = () => { if (measure() === shape) part = area.scrollTop / area.scrollHeight; else stay() }
