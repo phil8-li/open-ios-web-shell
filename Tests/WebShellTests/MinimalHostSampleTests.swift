@@ -140,7 +140,7 @@
           while app.shell.session(for: "home")?.didCompleteHandshake != true && Date() < deadline {
             // The test view is off screen. WebKit may put its process to sleep during the load.
             if web.isLoading, Date() > wake {
-              web.evaluateJavaScript("0", completionHandler: nil)
+              self.wake(web)
               wake = Date().addingTimeInterval(1)
             }
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -157,6 +157,11 @@
         }
       }
       waitForExpectations(timeout: 30)
+    }
+
+    @MainActor
+    private func wake(_ web: WKWebView) {
+      web.evaluateJavaScript("0", completionHandler: nil)
     }
   }
 #endif

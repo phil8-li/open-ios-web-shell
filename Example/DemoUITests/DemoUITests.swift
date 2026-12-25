@@ -163,6 +163,7 @@ final class DemoUITests: XCTestCase {
   func testACancelledSwipeKeepsThePageAndItsText() throws {
     let app = launchDemo()
     openGuideFromHome(app)
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
     let editor = app.textViews.firstMatch
     XCTAssertTrue(editor.waitForExistence(timeout: 30))
     let marker = "swipe-\(Int(Date().timeIntervalSince1970))"
