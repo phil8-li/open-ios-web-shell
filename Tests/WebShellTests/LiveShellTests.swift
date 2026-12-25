@@ -592,38 +592,63 @@
       }
     }
 
-    /// A process asks the shell about its load, answers other questions, and begins the load only
-    /// after the decision. So one answer does not say that nothing begins.
+    /// A process asks the shell about its load, answers other questions, and begins the load only when
+    /// it gets the decision. So an answer does not say that nothing begins, also when the app was busy
+    /// and decided late.
     @MainActor
     func test03AWebProcessThatStopsBeforeItsLoadKeepsTheScrollPosition() {
       live { base in
         let stage = try TestStage(base: base, tabs: ["home"])
+        defer { stage.runtime.teardown() }
         try await stage.ready("/p/home")
         try await stage.js("scrollTo(0, 1500); return 0")
-        try await Task.sleep(nanoseconds: 500_000_000)
-        let old = stage.webProcess
-        stage.killWebProcess()
-        try await stage.until("Retry") { stage.retryTabs.contains("home") }
-        stage.runtime.recover("home")
-        try await stage.until("a new process") { stage.webProcess > 1 && stage.webProcess != old }
-        let new = stage.webProcess
-        kill(new, SIGSTOP)
-        defer { kill(new, SIGCONT) }
-        // The first question of the shell waits for the process now, right behind the reload.
-        try await Task.sleep(nanoseconds: 1_500_000_000)
-        stage.host.onDecide = {
-          stage.host.onDecide = nil
-          usleep(300_000)  // Time for that answer. The process learns the decision after this.
+        // A process that is faster than this test does not stop at the right moment. Then try again.
+        for _ in 1...5 {
+          try await stage.until("scroll position") {
+            await stage.peek("Math.round(scrollY)") == "1500"
+          }
+          // WebKit records the position a moment later.
+          try await Task.sleep(nanoseconds: 500_000_000)
+          let old = stage.webProcess
+          stage.killWebProcess()
+          try await stage.until("Retry") { stage.retryTabs.contains("home") }
+          let asked = Flag()
+          let answered = Flag()
+          stage.host.onDecide = { asked.isSet = true }
+          stage.runtime.recover("home")
+          try await stage.until("a new process") { stage.webProcess > 1 && stage.webProcess != old }
+          let new = stage.webProcess
           kill(new, SIGSTOP)
+          defer {
+            stage.host.onDecide = nil
+            kill(new, SIGCONT)
+          }
+          // The questions of the shell now wait for the process, behind its load. So does this one.
+          try await Task.sleep(nanoseconds: 1_200_000_000)
+          stage.askProcess(answered)
+          let isInTime = !asked.isSet
+          if isInTime {
+            stage.host.onDecide = {
+              asked.isSet = true
+              usleep(300_000)  // The process answers, but it has no decision yet.
+              kill(new, SIGSTOP)
+            }
+            kill(new, SIGCONT)
+            usleep(700_000)  // The app is busy, so its decision waits behind other work.
+            try await stage.until("the question about the load") { asked.isSet }
+            stage.host.onDecide = nil
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+          }
+          let isRightMoment = isInTime && answered.isSet
+          kill(new, SIGCONT)
+          try await stage.ready("/p/home")
+          XCTAssertEqual(stage.repeatedLoads, 0)
+          try await stage.until("scroll position") {
+            await stage.peek("Math.round(scrollY)") == "1500"
+          }
+          if isRightMoment { return }
         }
-        kill(new, SIGCONT)
-        try await stage.until("the question about the load") { stage.host.onDecide == nil }
-        try await Task.sleep(nanoseconds: 3_000_000_000)
-        kill(new, SIGCONT)
-        try await stage.ready("/p/home")
-        XCTAssertEqual(stage.repeatedLoads, 0)
-        try await stage.until("scroll position") { await stage.peek("Math.round(scrollY)") == "1500" }
-        stage.runtime.teardown()
+        XCTFail("The process never answered before it began its load")
       }
     }
 

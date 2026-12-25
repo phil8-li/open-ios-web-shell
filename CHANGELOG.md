@@ -8,7 +8,7 @@ One fix in the Swift package. The JavaScript is the same as in 0.2.0, and no nam
 
 ### Fixed
 
-- **On a busy device, Retry could lose the scroll position.** After the system ended the web process of a page, the new process can answer the shell before it begins the load. The shell took that for a load that never begins and opened the address again, at the top of the page. It now asks the process a second time, after its own decision about the load, and waits for that answer too. If WebKit really begins nothing, the second request still comes after two seconds.
+- **On a busy device, Retry could lose the scroll position.** After the system ended the web process of a page, the new process can answer a question of the shell while it still waits for the shell's decision about the load. The shell took that answer as a sign that no load begins, and opened the address again, at the top of the page. It now asks a second question when the decision is out, and waits for that answer too. When WebKit really begins nothing, the shell still opens the address again after two seconds.
 
 ## 0.2.0
 

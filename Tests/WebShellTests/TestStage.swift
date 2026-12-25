@@ -160,6 +160,11 @@
       kill(id, SIGKILL)
     }
 
+    /// Asks the web process something and goes on. The flag is set when the answer comes.
+    func askProcess(_ answered: Flag) {
+      web.evaluateJavaScript("1") { _, error in answered.isSet = error == nil }
+    }
+
     /// How often the shell asked again, because WebKit began nothing.
     var repeatedLoads: Int { (web.navigationDelegate as? WebViewHost)?.repeatedLoads ?? 0 }
 
@@ -201,6 +206,10 @@
       continuation = nil
     }
   }
+
+  /// Something that a callback saw.
+  @MainActor
+  final class Flag { var isSet = false }
 
   struct LiveTestError: Error, CustomStringConvertible { let description: String }
 

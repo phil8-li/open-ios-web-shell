@@ -287,11 +287,11 @@
       if !begin(navigation, for: transition, isLastTry: true) { runtime.cancel(transition, on: self) }
     }
 
-    /// Calls `body` once if `isWaiting` is still `true` after the web process answered twice. A process
-    /// that starts or hangs begins its load later: after it was killed, the next one can need more
-    /// than a second on a busy device. The first answer can come while the shell still decides about
-    /// the load. The second question goes out after that decision, so its answer comes after the load
-    /// began, however slow the process is.
+    /// Calls `body` once if `isWaiting` is still `true` after the web process answered two questions. A
+    /// process that starts or hangs begins its load later: after it was killed, the next one can need
+    /// more than a second on a busy device. One answer is not enough. The process asks the shell about
+    /// the load, answers this question too, and begins only when it gets the decision. The decision is
+    /// out half a second later, so the load begins before the process can answer the second question.
     private func whenNothingBegins(
       while isWaiting: @escaping @MainActor (WebViewHost) -> Bool,
       then body: @escaping @MainActor (WebViewHost) -> Void
@@ -299,12 +299,18 @@
       Task { @MainActor [weak self] in
         let first = ProcessAnswer()
         let second = ProcessAnswer()
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        var isDecisionOut = false
         for _ in 1...120 {
           try? await Task.sleep(nanoseconds: 500_000_000)
           guard !Task.isCancelled, let self, isWaiting(self) else { return }
           guard !second.hasCome else { return body(self) }
-          self.ask(first.hasCome ? second : first)
+          if isDecisionOut {
+            self.ask(second)
+          } else if first.hasCome {
+            isDecisionOut = true  // At the next look. `decidePolicyFor` can still wait for its turn now.
+          } else {
+            self.ask(first)
+          }
         }
         // No answer in a minute. Do not wait for ever.
         if !Task.isCancelled, let self, isWaiting(self) { body(self) }
