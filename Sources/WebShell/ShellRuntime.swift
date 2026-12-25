@@ -178,6 +178,7 @@
       noteActiveURL()
       guard let selection = coordinator.selectDestination(id) else { return }
       let host = self.host(for: id)
+      host.noteUserRequest()
       host.shownID = id
       stage?.attach(host.web, to: id)
       carryOut(selection)
@@ -263,6 +264,7 @@
       tick()
       guard let link = coordinator.openDeepLink(url, epoch: epoch, currentURL: host.documentURL)
       else { return false }
+      host.noteUserRequest()
       for interrupted in link.interrupted { stopLoading(interrupted) }
       host.cancelAck()
       if let transition = link.transition {

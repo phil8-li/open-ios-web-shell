@@ -296,52 +296,115 @@
       }
     }
 
+    /// Back within one document loads nothing, so WebKit never asks about it. The address of the page is
+    /// known at once, also when a busy web process moves later.
+    @MainActor
+    func testBackWithinAPageKeepsItsTextAndItsAddress() {
+      live { base in
+        let stage = try TestStage(base: base)
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/home/a")
+        try await stage.type("unsaved")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        try await stage.js("history.pushState(null, '', '/p/home/a/part'); return 0")
+        try await stage.until("the part") { stage.web.url?.path == "/p/home/a/part" }
+        let process = stage.webProcess
+        kill(process, SIGSTOP)
+        defer { kill(process, SIGCONT) }
+        stage.runtime.goBack(from: "home")
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a")))
+        XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
+        stage.selectTab("guide")
+        XCTAssertEqual(stage.coordinator.lastCommittedURL(for: "home"), stage.url("/p/home/a"))
+        stage.selectTab("home")
+        kill(process, SIGCONT)
+        try await stage.until("Back") { await stage.peek("location.pathname") == "/p/home/a" }
+        let text = await stage.typed
+        XCTAssertEqual(text, "unsaved")
+        XCTAssertEqual(stage.host.count("commit /p/home"), 2)
+        // A swipe right after it leaves the page. The shell must not take it for the Back before.
+        stage.web.evaluateJavaScript("history.back()", completionHandler: nil)
+        try await stage.ready("/p/home")
+      }
+    }
+
     /// A page that reloads itself, for example after an update, stops the load of a link. The user still
     /// gets the page of the link.
     @MainActor
     func testALinkWinsAgainstAPageThatReloadsItself() {
       live { base in
-        @MainActor func openSlowly(_ path: String, _ stage: TestStage) {
+        @MainActor func run(_ script: String, _ stage: TestStage) {
+          stage.web.evaluateJavaScript(script, completionHandler: nil)
+        }
+        @MainActor func open(_ path: String, _ stage: TestStage) {
           TestSite.isAnsweringSlowly.set(false)
           XCTAssertTrue(stage.runtime.openDeepLink(stage.url(path + "?slow")))
-        }
-        @MainActor func reload(_ stage: TestStage) {
-          stage.web.evaluateJavaScript("location.reload()", completionHandler: nil)
         }
         for isShared in [false, true] {
           let stage = try TestStage(base: base) { $0.sharedWebView = isShared }
           defer { stage.runtime.teardown() }
           try await stage.ready("/p/home")
           let path = isShared ? "/p/guide" : "/p/home/next"
-          openSlowly(path, stage)
-          reload(stage)  // Before the load begins.
+          open(path, stage)
+          run("location.reload()", stage)  // Before the load begins.
+          TestSite.isAnsweringSlowly.set(false)
           try await stage.until("a load") { TestSite.isAnsweringSlowly.value }
-          reload(stage)  // While it runs.
+          run("location.reload()", stage)  // While it runs.
           try await stage.ready(path)
           XCTAssertEqual(stage.web.backForwardList.backList.map(\.url.path), ["/p/home"])
           XCTAssertEqual(stage.retryTabs, [])
         }
 
+        // Without a bridge, a shared page loads each tab.
+        let shared = try TestStage(base: base, bridge: false) { $0.sharedWebView = true }
+        defer { shared.runtime.teardown() }
+        try await shared.ready("/p/home")
+        shared.selectTab("guide")
+        run("location.reload()", shared)
+        try await shared.ready("/p/guide")
+      }
+    }
+
+    /// The shell refuses a reload of the page only for the last link, and only three times.
+    @MainActor
+    func testAPageMayReloadItselfWhenNoLinkWaits() {
+      live { base in
         let stage = try TestStage(base: base)
         defer { stage.runtime.teardown() }
+        @MainActor func run(_ script: String) {
+          stage.web.evaluateJavaScript(script, completionHandler: nil)
+        }
+        @MainActor func openSlowly(_ path: String) async throws {
+          TestSite.isAnsweringSlowly.set(false)
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url(path + "?slow")))
+          try await stage.until("a load") { TestSite.isAnsweringSlowly.value }
+        }
         try await stage.ready("/p/home")
-        // The page stopped this link itself, so it is over when the page reloads later.
-        openSlowly("/p/home/next", stage)
-        try await stage.until("a load") { TestSite.isAnsweringSlowly.value }
-        try await stage.js("window.stop(); return 0")
+        try await stage.type("unsaved")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        // The page stopped this link, and then the user asked for the page on screen.
+        try await openSlowly("/p/home/next")
+        run("window.stop()")
         try await stage.until("no load") {
           stage.coordinator.provisionalTransition(for: "home") == nil
         }
-        try await Task.sleep(nanoseconds: 1_200_000_000)
-        reload(stage)
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home")))
+        run("location.reload()")
         try await stage.until("the reload") { stage.host.count("commit /p/home") == 2 }
-        // A page that never stops is stronger than a slow link, and both come to an end.
         try await stage.ready("/p/home")
-        openSlowly("/p/home/next", stage)
-        try await stage.js("setInterval(() => location.reload(), 100); return 0")
+
+        // A page that never stops is stronger than a slow link, so both come to an end.
+        try await openSlowly("/p/home/next")
+        run("setInterval(() => location.reload(), 100)")
         try await stage.until("the page") { stage.host.count("commit /p/home") == 3 }
         try await stage.ready("/p/home")
         XCTAssertEqual(stage.host.count("commit /p/home/next"), 0)
+
+        // The next link starts from the beginning.
+        try await openSlowly("/p/home/next")
+        run("location.reload()")
+        try await stage.ready("/p/home/next")
       }
     }
 

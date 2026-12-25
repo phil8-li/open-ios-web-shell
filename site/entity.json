@@ -7,7 +7,7 @@
   "title": "Open iOS Web Shell — Native tabs for your web app",
   "description": "Wrap a web app in native iPhone tabs with Swift and WKWebView. Try origin checks, tab recovery and the TypeScript bridge in this MIT-licensed simulator.",
   "summary": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.",
-  "facts": { "nodeTests": 93, "swiftTests": 242, "versions": [1, 2], "tabs": "1–5" },
+  "facts": { "nodeTests": 93, "swiftTests": 244, "versions": [1, 2], "tabs": "1–5" },
   "verify": ["npm ci", "npm run typecheck && npm test"],
   "features": [
     ["Keep separate histories", "Each tab has its own WKWebView by default. A note can stay open in one tab while you read a guide in another. All tabs share a nonpersistent website data store."],

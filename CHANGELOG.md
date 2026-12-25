@@ -4,13 +4,14 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 ## 0.2.1
 
-Three fixes in the Swift package. The JavaScript is the same as in 0.2.0, and no name changed.
+Four fixes in the Swift package. The JavaScript is the same as in 0.2.0, and no name changed.
 
 ### Fixed
 
 - **On a busy device, Retry could lose the scroll position.** After the system ended the web process of a page, the new process can answer a question of the shell while it still waits for the shell's decision about the load. The shell took that answer as a sign that no load begins, and opened the address again, at the top of the page. It now asks a second question when the decision is out, and waits for that answer too. When WebKit really begins nothing, the shell still opens the address again after about two seconds.
-- **On a busy device, a deep link to the open page just after Back could lose typed text, or leave the user on the page before.** WebKit asks the app before it goes back. The shell said no to that question for one second only, and forgot after half a second that Back was on its way. A busy web process asks later than that. The shell now waits until the process has answered. Until then it also takes no second Back.
-- **A deep link or a tab change was lost when the page on screen reloaded itself in the same moment,** for example after an update of its service worker. In a shared web view, the tab bar then showed the new tab above the old page. The shell now refuses that reload, up to three times, and opens what the user asked for. A page that goes to another address by itself still wins.
+- **On a busy device, a deep link to the open page just after Back could lose typed text, or leave the user on the page before.** WebKit asks the app before it goes back, and a busy web process asks late. The shell said no to that question for one second only. It now waits until the process has answered.
+- **After Back to an address that the page made with `pushState`, the shell had the old address for half a second.** A deep link to the open page in that time could lose typed text, a tab change noted the wrong address, and a swipe back right after a link could do nothing. The shell now knows that such a Back loads nothing.
+- **A deep link was lost when the page on screen reloaded itself in the same moment,** for example after an update of its service worker. A tab change that loads a page was lost too, and in a shared web view the tab bar then showed the new tab above the old page. The shell now refuses that reload, up to three times, and opens what the user asked for. A page that goes to another address by itself still wins.
 
 ## 0.2.0
 

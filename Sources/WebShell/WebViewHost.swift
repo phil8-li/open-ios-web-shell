@@ -72,13 +72,15 @@
     private var reloadedID: UInt64?
     /// WebKit has not asked the app about the load of `goBack()` yet. A stop before that does nothing.
     private var isBackUnasked = false
+    /// The entry of the same document that Back goes to, until the web process is there.
+    private var innerBackItem: WKBackForwardListItem?
     /// The user took that Back away again, so the answer to WebKit's question is no.
     private var ignoresBack = false
     private var ignoreTask: Task<Void, Never>?
     /// The link or tab that WebKit stopped loading last, and when. A reload that the page asks for does
     /// that, and WebKit asks about the reload next.
     private var stoppedLoad: (transition: ShellTransition, time: DispatchTime)?
-    /// How often the page on screen has reloaded itself while the user opened another one.
+    /// How often the page on screen has reloaded itself since the user asked for something.
     private var refusedReloads = 0
     private static let maximumRefusedReloads = 3
     /// Ends when WebKit begins a load that the page or the user asked for.
@@ -253,6 +255,8 @@
       cancelTimers()
       cancelRestore()
       cancelDialog()
+      stoppedLoad = nil
+      innerBackItem = nil
       if let prev = requestedNavigation {
         retiredNavigations.add(prev)
         requestedNavigation = nil
@@ -269,7 +273,8 @@
     /// The address of the page on screen. `web.url` names the next page as soon as a load is asked
     /// for. The history entry does so only when Back or Forward has left the page.
     var documentURL: URL? {
-      isLeavingPage ? committedURL : web.backForwardList.currentItem?.url ?? web.url
+      if isLeavingPage { return committedURL }
+      return (innerBackItem ?? web.backForwardList.currentItem)?.url ?? web.url
     }
 
     /// Back or another load may take the page on screen away at any moment.
@@ -425,6 +430,12 @@
       }
     }
 
+    /// The user asks for something new. What WebKit stopped before is over.
+    func noteUserRequest() {
+      stoppedLoad = nil
+      refusedReloads = 0
+    }
+
     /// The link or tab that a reload of the page would take the place of.
     private func loadLostToReload() -> ShellTransition? {
       guard refusedReloads < Self.maximumRefusedReloads else { return nil }
@@ -448,6 +459,7 @@
       _ navigation: WKNavigation?, for transition: ShellTransition, isLastTry: Bool = false
     ) -> Bool {
       guard let navigation, let token = navigationToken(navigation) else { return false }
+      stoppedLoad = nil
       if let prev = requestedNavigation, prev !== navigation {
         retiredNavigations.add(prev)
       }
@@ -624,13 +636,22 @@
     }
 
     /// Goes back one page. The coordinator refuses another gesture until a load begins. Going
-    /// back within a document begins none and has no callback, so allow one after a moment.
+    /// back within a document begins none, and WebKit asks nothing.
     func goBack(gestureID: UInt64) {
       settleBack()
       heedBack()
+      noteUserRequest()
+      let item = web.backForwardList.backItem
       committedURL = documentURL
       backGestureID = gestureID
       backNavigation = web.goBack()
+      if let item, isInDocument(item) {
+        innerBackItem = item
+        web.evaluateJavaScript("1") { [weak self] _, _ in
+          if self?.innerBackItem === item { self?.innerBackItem = nil }
+        }
+        backNavigation = nil
+      }
       guard backNavigation != nil else {
         settleBack()
         return
@@ -639,8 +660,16 @@
       backTask = whenBackIsDecided { $0.settleBack() }
     }
 
-    /// Calls `body` when WebKit has asked about the load of Back, or needs none. That is half a second
-    /// after the web process answers, so it can take seconds on a busy device.
+    /// The entry belongs to the page on screen, which made more of them with `pushState` or a jump. The
+    /// entries of the pages before it have a note, so one without a note is its own.
+    private func isInDocument(_ item: WKBackForwardListItem) -> Bool {
+      guard !documentEpoch.isEmpty else { return false }
+      let epoch = entries.object(forKey: item) as String?
+      return epoch == nil || epoch == documentEpoch
+    }
+
+    /// Calls `body` when WebKit has asked about the load of Back. That is half a second after the web
+    /// process answers, so it can take seconds on a busy device. It waits for a minute at most.
     private func whenBackIsDecided(
       then body: @escaping @MainActor (WebViewHost) -> Void
     ) -> Task<Void, Never> {
@@ -920,6 +949,7 @@
       committedURL = web.url
       stoppedLoad = nil
       refusedReloads = 0
+      innerBackItem = nil
       hasPage = true
       cancelDialog()
       runtime?.didCommit(result.transition, on: self)
@@ -964,7 +994,9 @@
         if isIgnorable {
           runtime?.cancel(transition, on: self)
           // Back stops a load too, and then the user does not want it.
-          if transition.kind.activatesDestination, backNavigation == nil {
+          if transition.kind.activatesDestination, backNavigation == nil,
+            (error as NSError).code == NSURLErrorCancelled
+          {
             stoppedLoad = (transition, .now())
           }
         } else {
