@@ -84,7 +84,7 @@ The tab shows Retry. The page that the user left is still in the web view behind
 
 A deep link to the hidden page shows it again. Retry goes to the link that failed.
 
-WebKit can also take a request and begin nothing, without a report. The shell first asks the web process two short questions with a script. The second one follows half a second after the first answer. A new process can need seconds on a busy device, and it can answer once before it begins the load. If both answers came and nothing began, or if no answer came in a minute, the shell opens the address again, and shows Retry if that begins nothing either. A load by address starts at the top of the page. After Back and a link in the same moment, the link wins.
+WebKit can also take a request and begin nothing, without a report. The shell first asks the web process two short questions with a script. The second one follows half a second after the first answer. A new process can need seconds on a busy device, and it can answer once before it begins the load. If both answers came and nothing began, or if no answer came in a minute, the shell opens the address again, and shows Retry if that begins nothing either. A load by address starts at the top of the page. After Back and a link in the same moment, the link wins, also when a busy web process hears of Back seconds later.
 
 ## A page without the shell's scripts
 

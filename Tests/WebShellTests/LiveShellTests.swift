@@ -256,6 +256,46 @@
       }
     }
 
+    /// On a busy device WebKit asks about Back seconds after the user took it away again. The web process
+    /// stops here, so that this happens each time.
+    @MainActor
+    func testADeepLinkJustAfterBackKeepsThePageOnABusyDevice() {
+      live { base in
+        // Seconds until the link, whether another page loads, and whether the user is in another tab.
+        for (gap, isLoading, isAway) in [
+          (0, false, false), (0.7, false, true), (0, true, true), (0.7, true, false),
+        ] {
+          let name = "after \(gap) s, loading \(isLoading), away \(isAway)"
+          let stage = try TestStage(base: base)
+          defer { stage.runtime.teardown() }
+          try await stage.ready("/p/home")
+          try await stage.follow("/p/home/a")
+          try await stage.follow("/p/home/b")
+          try await stage.type("unsaved")
+          try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+          if isLoading {
+            XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/c?slow")))
+            try await stage.until("a load") { stage.web.isLoading }
+          }
+          let process = stage.webProcess
+          kill(process, SIGSTOP)
+          defer { kill(process, SIGCONT) }
+          stage.runtime.goBack(from: "home")
+          try await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000))
+          if isAway { stage.selectTab("guide") }
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/b")))
+          try await Task.sleep(nanoseconds: 1_500_000_000)
+          kill(process, SIGCONT)
+          try await stage.ready("/p/home/b")
+          try await Task.sleep(nanoseconds: 500_000_000)
+          try await stage.ready("/p/home/b")
+          let text = await stage.typed
+          XCTAssertEqual(text, "unsaved", name)
+          try await stage.back(to: "/p/home/a")
+        }
+      }
+    }
+
     /// WebKit removes scripts and adds others in two messages. A page that begins between them would
     /// have no bridge, so the shell must not remove scripts while a load can commit.
     @MainActor

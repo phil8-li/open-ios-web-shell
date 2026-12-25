@@ -30,7 +30,15 @@
     }
   }
 
-  @MainActor private final class ProcessAnswer { var hasCome = false }
+  /// An answer of the web process. It comes after everything that the shell asked the process before.
+  @MainActor private final class ProcessAnswer {
+    private var time: DispatchTime?
+    var hasCome: Bool { time != nil }
+    /// WebKit asks the shell about a load before this answer comes. `decidePolicyFor` is `async`, so it
+    /// can still wait for its turn then. Half a second later the decision is out.
+    var isSettled: Bool { time.map { $0 + .milliseconds(500) <= .now() } ?? false }
+    func come() { time = time ?? .now() }
+  }
 
   /// One web view and its WebKit callbacks. It reports what happened; the runtime decides.
   @MainActor
@@ -62,8 +70,11 @@
     private var isSendingForm = false
     /// The load that asks WebKit for the page on screen again, and not for an address.
     private var reloadedID: UInt64?
-    /// The user took Back away again before WebKit asked for it.
-    private var ignoresBackUntil: DispatchTime?
+    /// WebKit has not asked the app about the load of `goBack()` yet. A stop before that does nothing.
+    private var isBackUnasked = false
+    /// The user took that Back away again, so the answer to WebKit's question is no.
+    private var ignoresBack = false
+    private var ignoreTask: Task<Void, Never>?
     /// Ends when WebKit begins a load that the page or the user asked for.
     private var actionTask: Task<Void, Never>?
     /// The web process has a page, so WebKit can reload it, also behind Retry.
@@ -150,6 +161,7 @@
 
     func teardown() {
       loseDocument()
+      heedBack()
       web.stopLoading()
       web.navigationDelegate = nil
       web.uiDelegate = nil
@@ -290,8 +302,8 @@
     /// Calls `body` once if `isWaiting` is still `true` after the web process answered two questions. A
     /// process that starts or hangs begins its load later: after it was killed, the next one can need
     /// more than a second on a busy device. One answer is not enough. The process asks the shell about
-    /// the load, answers this question too, and begins only when it gets the decision. The decision is
-    /// out half a second later, so the load begins before the process can answer the second question.
+    /// the load, answers this question too, and begins only when it gets the decision. So the second
+    /// question waits for that decision, and the load begins before the process can answer it.
     private func whenNothingBegins(
       while isWaiting: @escaping @MainActor (WebViewHost) -> Bool,
       then body: @escaping @MainActor (WebViewHost) -> Void
@@ -299,18 +311,11 @@
       Task { @MainActor [weak self] in
         let first = ProcessAnswer()
         let second = ProcessAnswer()
-        var isDecisionOut = false
         for _ in 1...120 {
           try? await Task.sleep(nanoseconds: 500_000_000)
           guard !Task.isCancelled, let self, isWaiting(self) else { return }
           guard !second.hasCome else { return body(self) }
-          if isDecisionOut {
-            self.ask(second)
-          } else if first.hasCome {
-            isDecisionOut = true  // At the next look. `decidePolicyFor` can still wait for its turn now.
-          } else {
-            self.ask(first)
-          }
+          self.ask(first.isSettled ? second : first)
         }
         // No answer in a minute. Do not wait for ever.
         if !Task.isCancelled, let self, isWaiting(self) { body(self) }
@@ -319,14 +324,10 @@
 
     /// The user stays at the page that Back or a link is about to leave.
     func stay() {
-      // WebKit asks before it goes back. A stop before that question would come too early.
-      if backNavigation != nil, tracker.nextActionURL == nil {
-        ignoresBackUntil = .now() + .seconds(1)
-        stopLoading()
-      } else {
-        stopLoading()
-        clearDroppedLoad()
-      }
+      // Before WebKit asks about Back, there is no load to clear.
+      let hasAsked = !isBackUnasked
+      stopLoading()
+      if hasAsked { clearDroppedLoad() }
     }
 
     /// After WebKit dropped a load that it had asked for, `web.url` stays at that address and
@@ -341,7 +342,7 @@
     /// An error is no answer: it can come from WebKit itself, when there is no process.
     private func ask(_ answer: ProcessAnswer) {
       web.evaluateJavaScript("1") { _, error in
-        if error == nil { answer.hasCome = true }
+        if error == nil { answer.come() }
       }
     }
 
@@ -478,6 +479,10 @@
       cancelRestore()
       if let back = backNavigation {
         retiredNavigations.add(back)
+        if isBackUnasked {
+          ignoresBack = true
+          ignoreTask = whenBackIsDecided { $0.ignoresBack = false }
+        }
         settleBack()
       }
       if let prev = requestedNavigation {
@@ -602,10 +607,10 @@
     }
 
     /// Goes back one page. The coordinator refuses another gesture until a load begins. Going
-    /// back within a document begins none and has no callback, so allow one after half a second.
+    /// back within a document begins none and has no callback, so allow one after a moment.
     func goBack(gestureID: UInt64) {
       settleBack()
-      ignoresBackUntil = nil
+      heedBack()
       committedURL = documentURL
       backGestureID = gestureID
       backNavigation = web.goBack()
@@ -613,17 +618,40 @@
         settleBack()
         return
       }
-      backTask = Task { @MainActor [weak self] in
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        guard !Task.isCancelled else { return }
-        self?.settleBack()
+      isBackUnasked = true
+      backTask = whenBackIsDecided { $0.settleBack() }
+    }
+
+    /// Calls `body` when WebKit has asked about the load of Back, or needs none. That is half a second
+    /// after the web process answers, so it can take seconds on a busy device.
+    private func whenBackIsDecided(
+      then body: @escaping @MainActor (WebViewHost) -> Void
+    ) -> Task<Void, Never> {
+      let answer = ProcessAnswer()
+      ask(answer)
+      return Task { @MainActor [weak self] in
+        for look in 1...600 {
+          if Task.isCancelled || answer.isSettled { break }
+          try? await Task.sleep(nanoseconds: 100_000_000)
+          // WebKit loses a question to a page that is just leaving.
+          if look % 10 == 0, !answer.hasCome { self?.ask(answer) }
+        }
+        guard !Task.isCancelled, let self else { return }
+        body(self)
       }
+    }
+
+    private func heedBack() {
+      ignoreTask?.cancel()
+      ignoreTask = nil
+      ignoresBack = false
     }
 
     private func settleBack() {
       backTask?.cancel()
       backTask = nil
       backNavigation = nil
+      isBackUnasked = false
       guard let gestureID = backGestureID else { return }
       backGestureID = nil
       runtime?.settleBack(gestureID)
@@ -687,11 +715,12 @@
         Task { @MainActor [weak self] in self?.loadAddress(transition) }
         return .cancel
       }
-      if targetFrame.isMainFrame, action.navigationType == .backForward,
-        let limit = ignoresBackUntil
-      {
-        ignoresBackUntil = nil
-        if .now() < limit { return .cancel }
+      if targetFrame.isMainFrame, action.navigationType == .backForward {
+        isBackUnasked = false
+        if ignoresBack {
+          heedBack()
+          return .cancel
+        }
       }
       if targetFrame.isMainFrame, action.navigationType == .reload,
         let load = tracker.requested?.transition, load.id == reloadedID, action.request.url != load.url
@@ -884,6 +913,7 @@
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
       hasPage = false
       isProcessGone = true
+      heedBack()
       runtime?.contentProcessTerminated(on: self)
     }
 

@@ -4,11 +4,12 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 ## 0.2.1
 
-One fix in the Swift package. The JavaScript is the same as in 0.2.0, and no name changed.
+Two fixes for busy devices in the Swift package. The JavaScript is the same as in 0.2.0, and no name changed.
 
 ### Fixed
 
-- **On a busy device, Retry could lose the scroll position.** After the system ended the web process of a page, the new process can answer a question of the shell while it still waits for the shell's decision about the load. The shell took that answer as a sign that no load begins, and opened the address again, at the top of the page. It now asks a second question when the decision is out, and waits for that answer too. When WebKit really begins nothing, the shell still opens the address again after two seconds.
+- **On a busy device, Retry could lose the scroll position.** After the system ended the web process of a page, the new process can answer a question of the shell while it still waits for the shell's decision about the load. The shell took that answer as a sign that no load begins, and opened the address again, at the top of the page. It now asks a second question when the decision is out, and waits for that answer too. When WebKit really begins nothing, the shell still opens the address again after about two seconds.
+- **On a busy device, a deep link to the open page just after Back could lose typed text, or leave the user on the page before.** WebKit asks the app before it goes back. The shell said no to that question for one second only, and forgot after half a second that Back was on its way. A busy web process asks later than that. The shell now waits until the process has answered. Until then it also takes no second Back.
 
 ## 0.2.0
 
