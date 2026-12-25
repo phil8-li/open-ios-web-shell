@@ -4,7 +4,7 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 ## 0.2.1
 
-Fixes in the Swift package, and tests that say more. The JavaScript is the same as in 0.2.0, and no name changed.
+Fixes in the Swift package, and tests that say more. The JavaScript of the npm package is the same as in 0.2.0, and no name changed.
 
 ### Fixed
 
@@ -13,7 +13,7 @@ Fixes in the Swift package, and tests that say more. The JavaScript is the same 
 - **After Back to an address that the page made with `pushState`, the shell had the old address for half a second.** A deep link to the open page in that time could lose typed text, a tab change noted the wrong address, and a swipe back right after a link could do nothing. The shell now knows that such a Back loads nothing.
 - **A deep link was lost when the page on screen reloaded itself in the same moment,** for example after an update of its service worker. A tab change that loads a page was lost too, and in a shared web view the tab bar then showed the new tab above the old page. The shell now refuses that reload, up to three times, and opens what the user asked for, also when that load had begun already. A page that goes to another address by itself still wins.
 - **On a busy device, Back could win against a link that came after it.** This was so for a deep link to another page, and for one to another part of the page on screen. The last one now counts.
-- **A second Retry while the first one was still loading replaced it.** It now does nothing. If the return of a released tab is interrupted, its history and scroll position stay for the next try.
+- **A second Retry while the first one was still loading replaced it.** It now does nothing. If the return of a released tab is interrupted, its saved history and scroll position are kept for the next try.
 - **An epoch could name two pages** if the `makeEpoch` of the app gave the same name again after the end of a web process. The shell now remembers the last 64 names. The end of a load that was replaced no longer counts as the end of the page on screen.
 - After the keyboard closed while its tab was hidden, the shell still took that tab for one where the user types. Unsaved text keeps its tab as before.
 - In the example `adaptive-app`, a long note could jump to its start when the person scrolled just after it opened, or while the lines broke again. The person now goes first.
