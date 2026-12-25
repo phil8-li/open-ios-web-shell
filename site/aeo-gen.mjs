@@ -291,7 +291,7 @@ ${rows.map(([key, ...values]) => `          <tr><th scope="row">${escape(key)}</
 ${faq.map(([q, a]) => `    <article><h3>${escape(q)}</h3><p>${escape(a)}</p></article>`).join('\n')}
     <nav aria-label="Resources"><a href="./index.md">Comparison in Markdown</a><a href="../llms.txt">Agent index</a><a href="../">Try the demo</a></nav>
   </main>
-  <script type="module" src="../track.js"></script>
+  <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
 </body>
 </html>
 `
