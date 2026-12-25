@@ -45,6 +45,7 @@ Read `web/note.js` first. It decides between the three copies of a text.
 | --- | --- |
 | `web/note.js` | One open note: draft, save, cancel, conflict |
 | `web/notes.js`, `web/app.css` | The list, the note, the words that the person reads, the layout |
+| `web/place.js` | The same part of a long text stays on screen after a rotation, unless the person scrolls or types |
 | `web/shell.js` | The connection to the app, and the space for bars and keyboard |
 | `web/appearance.js`, `web/settings.js` | Colors and text size, before the first paint |
 | `Swift/Host/NotesHost.swift` | The app: two tabs, a folder for drafts, `note.save` |
