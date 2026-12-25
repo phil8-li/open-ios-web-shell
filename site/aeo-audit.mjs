@@ -86,7 +86,8 @@ contains(read('../Sources/WebShell/ShellConfig.swift'), `(${facts.tabs.replace('
 for (const bot of bots) contains(read('robots.txt'), `User-agent: ${bot}\nAllow: /\n`, 'robots.txt')
 assert.match(updated, /^\d{4}-\d{2}-\d{2}$/)
 assert.equal(new Date(updated).toISOString().slice(0, 10), updated, 'Invalid lastmod date')
-assert(updated <= new Date().toISOString().slice(0, 10), 'Future lastmod date')
+// The build server uses UTC, and the author can be up to 14 hours ahead of it.
+assert(updated <= new Date(Date.now() + 14 * 3600_000).toISOString().slice(0, 10), 'Future lastmod date')
 for (const path of paths) contains(read('sitemap.xml'), `<loc>${url}${path}</loc><lastmod>${updated}</lastmod>`, 'sitemap.xml')
 console.log(`Static audit passed: ${paths.length} URLs, ${bots.length} crawler groups, ${comparison.faq.length} visible FAQ pairs, project facts and setup commands.`)
 

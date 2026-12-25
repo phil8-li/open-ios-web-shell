@@ -17,7 +17,7 @@ for (const name of ["rounds", "seed"]) {
 const folder = fileURLToPath(new URL("..", import.meta.url))
 
 if (!values.stress) {
-  const node = spawnSync(process.execPath, ["--test", "tests/server.test.mjs"], { cwd: folder, stdio: "inherit" })
+  const node = spawnSync(process.execPath, ["--test", "tests/server.test.mjs", "tests/place.test.mjs"], { cwd: folder, stdio: "inherit" })
   if (node.status !== 0) process.exit(1)
 }
 if (process.platform !== "darwin") {
@@ -25,6 +25,7 @@ if (process.platform !== "darwin") {
   process.exit(values.stress ? 1 : 0)
 }
 
+console.log(`Seed ${values.seed}`)
 const env = { ...process.env, ADAPTIVE_APP_SEED: values.seed }
 if (values.stress) env.ADAPTIVE_APP_ROUNDS = values.rounds
 // Some Macs do not let a program start that was just built. Then name a command that runs the same tests.

@@ -102,7 +102,7 @@ Messages of a hidden tab or an inactive app do nothing. A version 2 page [hears 
 
 ## Swift: parts without UIKit
 
-Most apps never use these. They are public so that you can test your rules without a web view, or build another container.
+Most apps never use these. They are public so that you can test your rules without a web view, or build another container. [A small host with one page](EXAMPLES.md#custom-wkwebview-host-without-uikit)
 
 | Name | What it is |
 | --- | --- |

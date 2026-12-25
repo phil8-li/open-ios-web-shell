@@ -106,6 +106,10 @@ A deep link to exactly the open address does not reload a page with text either.
 
 Retry loads the last address and keeps the history and the scroll position. WebKit records a scroll position with a delay: on macOS, a position 400 ms old returned 25 of 25 times, and one 200 ms old never did. If the last page was the answer to a form, the shell loads its address with GET, in place of the history entry that would send the form again. An older answer to a form, some pages back, is still up to WebKit: if the user goes back to it and it is no longer in memory, WebKit sends the form again. A server that answers a form with a redirect avoids this.
 
+A second Retry while the first one still loads does nothing. If the return of a released tab is interrupted, its history stays for the next try.
+
+This is the scroll position of the page. A text field that scrolls has one of its own, and it starts at the top. [How the example keeps the place in a long text](../examples/adaptive-app/web/place.js) after a rotation, and why it never moves the text of a person who scrolls or types.
+
 With `recoversAutomatically`, the visible tab loads again without a tap, at most 3 times in 60 seconds. Then Retry appears. In the background it waits until the app is active, and then does nothing if the user or a deep link has loaded the tab already.
 
 `NavigationProvider.didLosePage` tells the app at once, before Retry appears or the page loads again:
