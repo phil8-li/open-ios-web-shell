@@ -12,9 +12,11 @@ export function fromBundle(tree) {
     if (node.nodeType !== "Test Case") return (node.children ?? []).forEach(walk)
     const below = (item) => [item, ...(item.children ?? []).flatMap(below)]
     const all = below(node).slice(1)
-    const runs = all.filter(({ nodeType }) => nodeType === "Repetition").map(({ result }) => result)
+    // The result of a repetition can be in the node itself or in the run below it.
+    const runs = all.filter(({ nodeType }) => nodeType === "Repetition")
+      .map((item) => below(item).find(({ result }) => result)?.result ?? "unknown")
     const texts = all.filter(({ nodeType }) => nodeType === "Failure Message" || nodeType === "Skip Message").map(({ name }) => name)
-    tests.push({ name: node.name.replace(/\(\)$/, ""), runs: runs.length ? runs : [node.result], note: texts[0] ?? "" })
+    tests.push({ name: node.name.replace(/\(\)$/, ""), runs: runs.length ? runs : [node.result ?? "unknown"], note: texts[0] ?? "" })
   }
   for (const node of tree.testNodes ?? []) walk(node)
   return tests
@@ -36,10 +38,13 @@ export function fromLog(log) {
   return [...tests].map(([name, runs]) => ({ name, runs, note: notes.get(name) ?? "" }))
 }
 
+/** Only a pass is a pass. A result that this file does not know counts as a failure. */
+const isFailed = ({ runs }) => runs[0] !== "Passed" && runs[0] !== "Skipped"
+
 export function summarize(tests) {
   const first = (result) => tests.filter(({ runs }) => runs[0] === result)
   return {
-    first_run_passed: first("Passed").length, first_run_failed: first("Failed").length,
+    first_run_passed: first("Passed").length, first_run_failed: tests.filter(isFailed).length,
     retries: tests.reduce((sum, { runs }) => sum + runs.length - 1, 0), skipped: first("Skipped").length,
   }
 }
@@ -62,7 +67,7 @@ function main([bundle, logFile]) {
   console.log(lines.join("\n"))
   const plain = (text) => text.replace(/\s+/g, " ").slice(0, 400)
   for (const { name, runs, note } of tests) {
-    if (runs[0] === "Failed") console.log(`::error title=${name} failed on its first run::${plain(note)}`)
+    if (isFailed({ runs })) console.log(`::error title=${name} failed on its first run::${runs[0]}. ${plain(note)}`)
     if (runs[0] === "Skipped") console.log(`::warning title=${name} was skipped::${plain(note) || "no reason given"}`)
   }
   if (!tests.length) console.log("::error::No UI test ran")

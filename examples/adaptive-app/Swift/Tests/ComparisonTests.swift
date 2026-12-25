@@ -102,7 +102,7 @@
         invariant.same(seen.rawValue, Outcome.wrongPage.rawValue, "the person asked for another page")
         seen = await self.outcome(place, "/notes/bread", "a text that nobody typed")
         invariant.same(seen.rawValue, Outcome.lostText.rawValue, "the text is not there")
-        try await self.tell(place, "document.getElementById('text').readOnly = true")
+        try await place.web().js("document.getElementById('text').readOnly = true; return 0")
         seen = await self.outcome(place, "/notes/bread", nil)
         invariant.same(seen.rawValue, Outcome.dead.rawValue, "nobody can type")
         for place in places { place.close() }
@@ -177,8 +177,9 @@
       while Date() < deadline {
         place.retry()
         let now = await path(place)
-        if now != last || now == "-" || place.web().isLoading { (last, quietSince) = (now, Date()) }
-        if Date().timeIntervalSince(quietSince) > 1.5 { return }
+        if now != last || place.web().isLoading { (last, quietSince) = (now, Date()) }
+        // A new web process can be slow, so no answer has to last longer.
+        if Date().timeIntervalSince(quietSince) > (now == "-" ? 10 : 1.5) { return }
         try await Task.sleep(nanoseconds: 50_000_000)
       }
     }
