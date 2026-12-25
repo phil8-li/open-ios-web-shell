@@ -669,8 +669,8 @@ const FAULTS = [
   ["client: an old epoch is accepted", "client", [["createNavigationEventReader(ep,", "((e, ...a) => { const r = createNavigationEventReader(e, ...a); return (d) => r({ ...d, epoch: e }) })(ep,"]]],
   ["client: an older save counts as the newest", "client", [["if (ver !== sVer)\n                            continue;\n                        saved = sVer;", "saved = sVer;"]]],
   ["second client: the listeners of the first stay", "client", [["offs.splice(0).forEach", "[].forEach"]]],
-  ["place: a person who scrolls does not go first", "place", [["isNew && !isHeld && place <= top", "isNew"]]],
-  ["place: the keyboard moves the text", "place", [["${area.offsetWidth} ", "${area.offsetWidth} ${area.clientHeight} "], ["place <= top) area.scrollTop = part *", "place <= top) area.scrollTop = 0.9 * part *"]]],
+  ["place: a person who scrolls does not go first", "place", [["isNew && !isHeld && place <= top + ROUNDING_PX", "isNew"]]],
+  ["place: the keyboard moves the text", "place", [["${area.offsetWidth} ", "${area.offsetWidth} ${area.clientHeight} "], ["place <= top + ROUNDING_PX) area.scrollTop = part *", "place <= top + ROUNDING_PX) area.scrollTop = 0.9 * part *"]]],
 ]
 
 async function runSelfTest() {
