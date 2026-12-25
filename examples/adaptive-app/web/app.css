@@ -1,0 +1,129 @@
+/* All colors, sizes and radii come from the design system. This file arranges them. */
+
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+
+.app {
+  container: app / size;
+  box-sizing: border-box;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  block-size: 100dvh;
+  padding:
+    var(--mobile-safe-area-top)
+    var(--mobile-safe-area-right)
+    max(var(--mobile-safe-area-bottom), var(--mobile-keyboard-inset))
+    var(--mobile-safe-area-left);
+  /* An em of a container query is this size, so large text needs a wider window for two columns. */
+  font-size: var(--type-body-size);
+}
+
+/* The links between the two places. The native tab bar replaces them. */
+.places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  padding: var(--space-sm) calc(var(--page-gutter) - var(--space-md));
+  border-block-end: 1px solid var(--hairline);
+}
+.places [aria-current] { background-color: var(--tab-pill-selected); }
+[data-native-tabs] .places { display: none; }
+.app > main { grid-row: 2; }
+
+/* Large text in a narrow window needs buttons that wrap. */
+.app .ui-action {
+  box-sizing: border-box;
+  flex-shrink: 1;
+  min-block-size: var(--touch-target);
+  block-size: auto;
+  padding-block: var(--space-xs);
+  line-height: var(--type-body-sm-leading);
+  white-space: normal;
+  text-decoration: none;
+}
+.app .ui-action svg { inline-size: 1.15em; block-size: 1.15em; }
+.app :is(p, h1, ul, fieldset) { margin: 0; overflow-wrap: anywhere; }
+
+/* One column: the list, or the open note. */
+.split { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-block-size: 0; }
+.list, .note, .settings { box-sizing: border-box; min-inline-size: 0; overflow-y: auto; padding: var(--space-lg) var(--page-gutter); }
+.note {
+  display: grid;
+  grid-template: auto minmax(6lh, 1fr) auto auto / minmax(0, 46em); /* Longer lines are hard to read. */
+  justify-content: center;
+  gap: var(--space-md);
+}
+.empty { display: none; }
+[data-page="note"] .list, [data-page="notes"] .note { display: none; }
+
+.list { display: flex; flex-direction: column; gap: var(--space-md); }
+.list ul { display: grid; gap: var(--space-2xs); padding: 0; margin-inline: calc(-1 * var(--space-md)); list-style: none; }
+.list a {
+  box-sizing: border-box;
+  --row-wash: var(--secondary);
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2xs) var(--space-md);
+  min-block-size: var(--touch-target);
+  padding-block: var(--space-sm);
+  color: inherit;
+  text-decoration: none;
+}
+.list a:focus-visible { outline: 2px solid var(--ring); }
+.badge { color: var(--warning-text); }
+
+.note header { display: grid; justify-items: start; gap: var(--space-2xs); }
+.note .back { margin-inline-start: calc(-1 * var(--space-md)); }
+.note .back:dir(rtl) svg { transform: scaleX(-1); }
+.note textarea {
+  block-size: 100%;
+  resize: none;
+  padding: var(--space-md) var(--space-lg);
+  font-size: max(16px, var(--type-body-size)); /* An iPhone zooms into a field with smaller text. */
+  line-height: var(--type-body-leading);
+}
+.note footer, .problem:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm) var(--space-lg);
+}
+.note footer p { flex: 1 1 10em; color: var(--muted-foreground); }
+.problem { padding: var(--space-md) var(--space-lg); border-radius: var(--radius-3xl); background: var(--muted); }
+.problem p { flex: 1 1 14em; color: var(--warning-text); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+
+.settings form { display: grid; gap: var(--space-2xl); padding-block-start: var(--space-lg); max-inline-size: 28em; }
+.settings fieldset { display: grid; min-inline-size: 0; padding: 0; border: 0; }
+.settings legend { padding: 0; margin-block-end: var(--space-2xs); }
+.settings label { display: flex; align-items: center; gap: var(--space-md); min-block-size: var(--touch-target); font-size: var(--type-body-size); line-height: var(--type-body-leading); }
+.settings label + label { border-block-start: 1px solid var(--hairline); }
+/* Drawn here, because WebKit on macOS shows a chosen one paler than the others while its window is not in front. */
+.settings input {
+  flex: none;
+  box-sizing: border-box;
+  inline-size: 1.25em;
+  block-size: 1.25em;
+  margin: 0;
+  appearance: none;
+  border: 2px solid var(--muted-foreground);
+  border-radius: 50%;
+  corner-shape: round;
+}
+.settings input:checked { border: 0.4em solid var(--ring); }
+.settings input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+/* Two columns, when both fit at this text size. */
+@container app (min-width: 48em) {
+  .split { grid-template-columns: 18em minmax(0, 1fr); }
+  [data-page="note"] .list { display: flex; }
+  .list { border-inline-end: 1px solid var(--hairline); }
+  .note .back { display: none; }
+  [data-page="notes"] .empty {
+    display: grid;
+    place-content: center;
+    padding: var(--space-4xl) var(--page-gutter) calc(10cqh + var(--space-4xl));
+    color: var(--muted-foreground);
+  }
+}

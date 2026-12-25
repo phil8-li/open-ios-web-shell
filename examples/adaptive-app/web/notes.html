@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Notes</title>
+  <script src="/app/appearance.js"></script>
+  <link rel="stylesheet" href="/lib/design/index.css">
+  <link rel="stylesheet" href="/lib/design/mobile-tokens.css">
+  <link rel="stylesheet" href="/app/app.css">
+  <script type="module" src="/app/notes.js"></script>
+</head>
+<body>
+  <div class="app">
+    <nav class="places" aria-label="Places">
+      <a class="ui-action" href="/notes" aria-current="page">Notes</a>
+      <a class="ui-action" href="/settings">Settings</a>
+    </nav>
+    <main class="split">
+      <section class="list" aria-labelledby="list-title">
+        <h1 class="type-h3" id="list-title">Notes</h1>
+        <ul id="list"></ul>
+        <p id="list-problem" class="type-body-sm" role="status"></p>
+      </section>
+      <section class="note" aria-labelledby="note-title">
+        <header>
+          <a class="ui-action back" href="/notes">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+            All notes
+          </a>
+          <h1 class="type-h3" id="note-title" dir="auto">Note</h1>
+        </header>
+        <textarea class="ui-field" id="text" dir="auto" aria-labelledby="note-title" aria-describedby="kept" readonly></textarea>
+        <div class="problem" id="problem" hidden>
+          <p class="type-body-sm" id="problem-text" role="status"></p>
+          <div class="actions">
+            <button class="ui-action" data-variant="outline" id="mine">Keep this text</button>
+            <button class="ui-action" data-variant="outline" id="other">Use the other copy</button>
+          </div>
+        </div>
+        <footer>
+          <p class="type-body-sm" id="kept"></p>
+          <div class="actions">
+            <button class="ui-action" data-variant="outline" id="cancel" hidden>Cancel</button>
+            <button class="ui-action" data-variant="primary" id="save" aria-disabled="true">Save note</button>
+          </div>
+        </footer>
+      </section>
+      <section class="empty" aria-label="No note is open">
+        <p class="type-body">Choose a note to read or change it</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

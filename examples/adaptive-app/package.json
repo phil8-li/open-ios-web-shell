@@ -1,0 +1,19 @@
+{
+  "name": "adaptive-app",
+  "private": true,
+  "type": "module",
+  "description": "A small web app in native tabs that keeps what a person typed.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/run.mjs",
+    "stress": "node tests/run.mjs --stress"
+  },
+  "dependencies": {
+    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/0000000000000000000000000000000000000000",
+    "@phil8-li/open-ios-web-shell": "https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/0000000000000000000000000000000000000000"
+  }
+}

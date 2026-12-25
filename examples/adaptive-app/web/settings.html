@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Settings</title>
+  <script src="/app/appearance.js"></script>
+  <link rel="stylesheet" href="/lib/design/index.css">
+  <link rel="stylesheet" href="/lib/design/mobile-tokens.css">
+  <link rel="stylesheet" href="/app/app.css">
+  <script type="module" src="/app/settings.js"></script>
+</head>
+<body>
+  <div class="app">
+    <nav class="places" aria-label="Places">
+      <a class="ui-action" href="/notes">Notes</a>
+      <a class="ui-action" href="/settings" aria-current="page">Settings</a>
+    </nav>
+    <main class="settings">
+      <h1 class="type-h3">Settings</h1>
+      <form id="appearance">
+        <fieldset>
+          <legend class="type-body-strong">Colors</legend>
+          <label><input type="radio" name="theme" value="device">Same as the device</label>
+          <label><input type="radio" name="theme" value="light">Light</label>
+          <label><input type="radio" name="theme" value="dark">Dark</label>
+        </fieldset>
+        <fieldset>
+          <legend class="type-body-strong">Text size</legend>
+          <label><input type="radio" name="scale" value="device">Same as the device</label>
+          <label><input type="radio" name="scale" value="1.25">125%</label>
+          <label><input type="radio" name="scale" value="1.5">150%</label>
+          <label><input type="radio" name="scale" value="2">200%</label>
+        </fieldset>
+      </form>
+    </main>
+  </div>
+</body>
+</html>

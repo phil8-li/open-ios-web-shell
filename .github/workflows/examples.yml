@@ -1,0 +1,24 @@
+# The reference application installs another package too, so a failure here does not block the tests of the library.
+name: Examples
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  adaptive-app:
+    runs-on: macos-15
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: examples/adaptive-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: examples/adaptive-app/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: xcodebuild -project AdaptiveApp.xcodeproj -scheme AdaptiveApp -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

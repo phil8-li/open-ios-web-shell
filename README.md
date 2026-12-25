@@ -106,7 +106,7 @@ struct Shell: UIViewControllerRepresentable {
 
 In the Info tab of the target, add `App Transport Security Settings` with `Allow Local Networking` set to `YES`. Run it in a simulator and type. The status under the note ends with `disk`. Stop the app and start it again: the text is back.
 
-The [example app](docs/EXAMPLES.md#the-example-app) shows five tabs, both web view modes, a share sheet and links to other sites.
+The [example app](docs/EXAMPLES.md#the-example-app) shows five tabs, both web view modes, a share sheet and links to other sites. The [adaptive app](examples/adaptive-app/README.md) keeps long notes through kills, lost connections and rotations, and saves each one once.
 
 ## The main ideas
 
