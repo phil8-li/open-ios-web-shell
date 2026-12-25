@@ -89,6 +89,8 @@
     private var latestHandshake: BridgeHandshake?
     /// The epoch that the shell's own script reported last, when a document began or came back.
     var reportedEpoch = ""
+    /// Looks at a page from memory whose load WebKit never ends.
+    private var lookTask: Task<Void, Never>?
     /// The document that was loaded again because its scripts were missing. It gets no third try.
     var repairedEpoch = ""
     private var tracker = ProvisionalNavigationTracker()
@@ -229,6 +231,7 @@
     func loseDocument() {
       startTask?.cancel()
       actionTask?.cancel()
+      lookTask?.cancel()
       cancelTimers()
       cancelRestore()
       cancelDialog()
@@ -345,6 +348,13 @@
       if let current = list.currentItem, !isBack || entries.object(forKey: current) == nil {
         entries.setObject(epoch as NSString, forKey: current)
       }
+    }
+
+    /// The document on screen came from a load that the shell had replaced. A reload keeps the entry of
+    /// the document before it, so the entry can have the name of that one.
+    func noteUnknownDocument() {
+      guard let current = web.backForwardList.currentItem else { return }
+      entries.setObject("", forKey: current)
     }
 
     /// The document of this entry came from a load that the shell had replaced already, so its scripts
@@ -508,6 +518,23 @@
         else { return }
         body()
       }
+    }
+
+    /// WebKit can commit Back, and then end that load with a cancellation or not at all.
+    func lookLater() {
+      lookTask?.cancel()
+      lookTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if !Task.isCancelled { self?.loadEnded() }
+      }
+    }
+
+    /// The load of the page on screen ended, also if WebKit cancelled the rest of it.
+    private func loadEnded() {
+      lookTask?.cancel()
+      runtime?.didFinish(on: self)
+      // `isLoading` changes after this callback.
+      Task { @MainActor [weak self] in self?.removeOldScripts() }
     }
 
     /// Runs `completion` when the page has time to run a script. A page that hangs never does.
@@ -820,6 +847,7 @@
       }
       let result = tracker.commit(navigationToken(navigation))
       if result.isDuplicate { return }
+      lookTask?.cancel()
       committedURL = web.url
       hasPage = true
       cancelDialog()
@@ -829,9 +857,7 @@
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-      runtime?.didFinish(on: self)
-      // `isLoading` changes after this callback.
-      Task { @MainActor [weak self] in self?.removeOldScripts() }
+      loadEnded()
     }
 
     func webView(
@@ -859,6 +885,8 @@
         if retiredNavigations.contains(navigation) { return }
       }
       let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
+      // The history can name the next page already.
+      let isLeaving = isLeavingPage
       let outcome = tracker.fail(navigationToken(navigation))
       if let transition = outcome.transition {
         if isIgnorable {
@@ -868,6 +896,8 @@
         }
       } else if !isIgnorable, outcome.isCommitted {
         runtime?.documentFailed(on: self)
+      } else if outcome.isCommitted, !isLeaving {
+        loadEnded()
       }
     }
 

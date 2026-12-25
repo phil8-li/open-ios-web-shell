@@ -453,9 +453,11 @@
       tick()
       let previous = coordinator.presentDocument(for: host.destinationID)?.session.epoch ?? ""
       var outcome = ShellCallbackOutcome.stale
+      var hasReported = false
       if let transition {
         // Only now the history says which entry is on screen.
-        coordinator.nameReturningDocument(for: host.destinationID, host.documentEpoch)
+        hasReported = coordinator.nameReturningDocument(
+          for: host.destinationID, host.documentEpoch)
         // Pages restored from memory commit without a response, so they are not ready yet.
         outcome = coordinator.commit(
           transitionID: transition.id, epoch: transition.epoch, url: host.web.url)
@@ -496,6 +498,7 @@
       } else {
         documentResumed(on: host)
       }
+      if hasReported, isDoubtful(host) { host.lookLater() }
     }
 
     private func waitForHandshake(on host: WebViewHost) {
@@ -512,11 +515,18 @@
       guard coordinator.provisionalTransition(for: id) == nil else { return }
       coordinator.documentFinished(for: id)
       if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty {
-        let isDoubtful = host.reportedEpoch != epoch || host.showsUnknownDocument
+        let isDoubtful = isDoubtful(host)
         host.noteEntries(of: epoch, after: epoch, isBack: false)
         coordinator.noteHistory(host.documentsInHistory, for: id)
         if isDoubtful { repairScripts(on: host, epoch: epoch) }
       }
+    }
+
+    /// The page on screen did not report under the name of its session, or its scripts can come from two
+    /// loads.
+    private func isDoubtful(_ host: WebViewHost) -> Bool {
+      host.reportedEpoch != coordinator.session(for: host.destinationID)?.epoch
+        || host.showsUnknownDocument
     }
 
     /// A page without the shell's scripts works like a web page, and the shell would never hear of
@@ -555,11 +565,15 @@
       case .new(let epoch), .back(let epoch, _): host.reportedEpoch = epoch
       case .edited: break
       }
-      guard
-        coordinator.documentReported(
-          report, for: host.destinationID, naming: host.documentEpoch)
-      else { return }
-      documentResumed(on: host)
+      let isResumed = coordinator.documentReported(
+        report, for: host.destinationID, naming: host.documentEpoch)
+      if isResumed { documentResumed(on: host) }
+      // Before the commit the page is not on screen yet, and `didCommit` does this.
+      if case .back = report, coordinator.provisionalTransition(for: host.destinationID) == nil,
+        isDoubtful(host)
+      {
+        host.lookLater()
+      }
     }
 
     /// Back or Forward returned to a document that still knows its epoch and its last messages, so
@@ -582,6 +596,7 @@
     private func replacedByUnknownDocument(on host: WebViewHost, isTrusted: Bool) {
       let id = host.destinationID
       let isLoading = coordinator.provisionalTransition(for: id) != nil
+      host.noteUnknownDocument()
       coordinator.documentReplaced(for: id)
       documentChanged(on: host)
       guard !isLoading else { return }

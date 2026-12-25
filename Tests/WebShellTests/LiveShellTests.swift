@@ -8,6 +8,36 @@
   /// finding of the 0.1.0 review that the test keeps fixed. This is macOS WebKit: it says nothing
   /// about touch, the software keyboard or memory pressure on an iPhone.
   final class LiveShellTests: XCTestCase {
+    enum EndOfLoad { case finished, cancelled, none }
+
+    /// Passes everything to the shell, but ends a load in the way that a test needs.
+    @MainActor
+    private final class EndingDelegate: NSObject, WKNavigationDelegate {
+      private(set) var count = 0
+      private let end: EndOfLoad
+      private let host: WebViewHost
+
+      init(host: WebViewHost, end: EndOfLoad) {
+        self.host = host
+        self.end = end
+      }
+
+      nonisolated override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || host.responds(to: selector)
+      }
+
+      nonisolated override func forwardingTarget(for selector: Selector!) -> Any? { host }
+
+      func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+        count += 1
+        switch end {
+        case .finished: host.webView(web, didFinish: navigation)
+        case .cancelled: host.webView(web, didFail: navigation, withError: URLError(.cancelled))
+        case .none: break
+        }
+      }
+    }
+
     // MARK: Text that a load could delete
 
     @MainActor
@@ -349,6 +379,93 @@
       }
     }
 
+    /// Opens page A as a load that the shell has replaced: it runs the scripts of page B too, and it
+    /// commits while B is on its way.
+    @MainActor
+    private func replaceWithB(
+      on stage: TestStage, bridge: String, text: String?, isReload: Bool
+    ) async throws {
+      let web = stage.web
+      let host = try XCTUnwrap(web.navigationDelegate as? WebViewHost)
+      var other = stage.coordinator
+      let replaced = try XCTUnwrap(
+        other.begin(
+          destinationID: "home", url: stage.url("/p/home/a"), kind: .link, epoch: bridge))
+      host.stage(other.handshake(for: replaced))
+      web.configuration.userContentController.addUserScript(
+        WKUserScript(
+          source: DocumentScripts.makeScript(epoch: "B"), injectionTime: .atDocumentStart,
+          forMainFrameOnly: false, in: .defaultClient))
+      // The shell hears of this load only when it commits, as from one that it replaced.
+      web.navigationDelegate = nil
+      let navigation = isReload
+        ? web.reload() : web.load(URLRequest(url: stage.url("/p/home/a")))
+      try await stage.until("the replaced page") {
+        guard !web.isLoading, web.url?.path == "/p/home/a" else { return false }
+        let state = await stage.peek("window.p && p.ready && b.epoch", seconds: 3)
+        return state == bridge
+      }
+      if let text { try await stage.type(text) }
+      web.navigationDelegate = host
+      stage.host.nextEpoch = "B"
+      XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/b")))
+      host.webView(web, didCommit: navigation)
+    }
+
+    /// WebKit can commit Back and then cancel the rest of that load, or say nothing more.
+    @MainActor
+    func testAPageIsLookedAtHoweverItsLoadEnds() {
+      live { base in
+        for isReload in [false, true] {
+          for end in [EndOfLoad.finished, .cancelled, .none] {
+            for hasText in [false, true] {
+              let name = "reload \(isReload), end \(end), text \(hasText)"
+              let stage = try TestStage(base: base, tabs: ["home"])
+              try await stage.ready("/p/home")
+              if isReload { try await stage.follow("/p/home/a") }
+              let web = stage.web
+              let host = try XCTUnwrap(web.navigationDelegate as? WebViewHost)
+              try await self.replaceWithB(
+                on: stage, bridge: "A", text: hasText ? "text of A" : nil, isReload: isReload)
+              try await stage.ready("/p/home/b")
+              try await stage.type("text of B")
+              try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+
+              let delegate = EndingDelegate(host: host, end: end)
+              web.navigationDelegate = delegate
+              stage.runtime.goBack(from: "home")
+              try await stage.until("the end of Back") { delegate.count > 0 }
+              web.navigationDelegate = host
+              if hasText {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                let text = await stage.typed
+                XCTAssertEqual(text, "text of A", name)
+                XCTAssertEqual(stage.coordinator.textState(for: "home"), .edited, name)
+                XCTAssertNotEqual(stage.coordinator.session(for: "home")?.epoch, "B", name)
+              } else {
+                try await stage.until("the bridge, \(name)", seconds: 10) {
+                  guard !web.isLoading, web.url?.path == "/p/home/a" else { return false }
+                  let epoch = await stage.peek("(window.__webShellBridge || {}).epoch", seconds: 3)
+                  return epoch == stage.coordinator.session(for: "home")?.epoch
+                }
+                try await stage.ready("/p/home/a")
+                XCTAssertNil(stage.coordinator.textState(for: "home"), name)
+              }
+              XCTAssertEqual(stage.coordinator.metrics.missingScripts, 1, name)
+              XCTAssertEqual(stage.coordinator.metrics.scriptRepairs, hasText ? 0 : 1, name)
+
+              web.goForward()
+              try await stage.ready("/p/home/b")
+              XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, "B", name)
+              let text = await stage.typed
+              XCTAssertEqual(text, "text of B", name)
+              stage.runtime.teardown()
+            }
+          }
+        }
+      }
+    }
+
     /// A replaced load can commit after the scripts of the next load came. That page then says that it
     /// is the next page. Back must not give it the session and the text of that one.
     @MainActor
@@ -361,28 +478,8 @@
             let stage = try TestStage(base: base, tabs: ["home"]) { $0.sharedWebView = isShared }
             try await stage.ready("/p/home")
             let web = stage.web
-            let host = try XCTUnwrap(web.navigationDelegate as? WebViewHost)
-            var other = stage.coordinator
-            let replaced = try XCTUnwrap(
-              other.begin(
-                destinationID: "home", url: stage.url("/p/home/a"), kind: .link, epoch: bridge))
-            host.stage(other.handshake(for: replaced))
-            web.configuration.userContentController.addUserScript(
-              WKUserScript(
-                source: DocumentScripts.makeScript(epoch: "B"), injectionTime: .atDocumentStart,
-                forMainFrameOnly: false, in: .defaultClient))
-            // The shell hears of this load only when it commits, as from one that it replaced.
-            web.navigationDelegate = nil
-            let navigation = web.load(URLRequest(url: stage.url("/p/home/a")))
-            try await stage.until("the replaced page") {
-              guard !web.isLoading, web.url?.path == "/p/home/a" else { return false }
-              return await stage.peek("window.p && p.ready", seconds: 3) == "true"
-            }
-            if hasText { try await stage.type("text of A") }
-            web.navigationDelegate = host
-            stage.host.nextEpoch = "B"
-            XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/b")))
-            host.webView(web, didCommit: navigation)
+            try await self.replaceWithB(
+              on: stage, bridge: bridge, text: hasText ? "text of A" : nil, isReload: false)
             try await stage.ready("/p/home/b")
             XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, "B", name)
             if !hasText {

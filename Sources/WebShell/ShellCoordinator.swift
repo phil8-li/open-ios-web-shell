@@ -873,15 +873,17 @@ public struct ShellCoordinator: Equatable, Sendable {
   }
 
   /// Finds out which document an early report was about, just before the commit that shows it.
-  /// `naming` gets the epoch of the report and that of the new session.
+  /// `naming` gets the epoch of the report and that of the new session. `false` without such a report.
+  @discardableResult
   mutating func nameReturningDocument(
     for destinationID: String, _ naming: (_ epoch: String, _ shown: String) -> String
-  ) {
+  ) -> Bool {
     let key = slotKey(for: destinationID)
     guard let provisional = slots[key]?.provisional, let returning = provisional.returning
-    else { return }
+    else { return false }
     slots[key]?.provisional?.returning?.epoch = naming(
       returning.epoch, provisional.transition.epoch)
+    return true
   }
 
   /// What the shell's own script reported. Returns `true` when Back or Forward brought a document
