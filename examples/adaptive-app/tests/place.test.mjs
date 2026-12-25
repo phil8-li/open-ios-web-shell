@@ -57,6 +57,16 @@ test("Another text size keeps the place", () => {
   }
 })
 
+test("One pixel that WebKit adds with another text size is not the person", () => {
+  const area = open()
+  half(area)
+  area.rest()
+  area.font = 20
+  area.scrollTop += 1
+  area.rest()
+  near(area, 0.5, "20 px")
+})
+
 test("The keyboard moves nothing", () => {
   const area = open()
   half(area)

@@ -127,12 +127,16 @@
           world.server.answerPages(after: 0)
           try await stage.ready("/notes/seed-order")
           invariant.same(try await stage.typed, world.server.note("seed-order").text, "app \(app): the text of the server")
-          let text = "app \(app)\n" + world.random.text(9_000, mark: "seed-order")
-          try await stage.type(text)
+          let first = "app \(app)\n" + world.random.text(9_000, mark: "seed-order")
+          try await stage.type(first)
           try await stage.untilKept()
           try await stage.restartPage("/notes/seed-order")
           let restarted = try await expect("the web process ended", "notes", "/notes/seed-order")
-          invariant.same(try await stage.typed, text, "app \(app): after the web process ended")
+          invariant.same(try await stage.typed, first, "app \(app): after the web process ended")
+          // The person goes on typing. Without that, a link to this page loads it again, and its draft brings the text back.
+          let text = first + "more"
+          try await stage.type(text)
+          try await stage.untilKept()
 
           // Two ways to leave that the person takes back: a link of the page, and Back.
           world.server.answerPages(after: 0.5)
