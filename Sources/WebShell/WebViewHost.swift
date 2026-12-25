@@ -37,6 +37,9 @@
     /// WebKit asks the shell about a load before this answer comes. `decidePolicyFor` is `async`, so it
     /// can still wait for its turn then. Half a second later the decision is out.
     var isSettled: Bool { time.map { $0 + .milliseconds(500) <= .now() } ?? false }
+    /// Also when no answer comes in a minute.
+    var isOver: Bool { isSettled || start + .seconds(60) <= .now() }
+    private let start: DispatchTime = .now()
     /// A leaving page may drop a question altogether. Double the gap after each unanswered
     /// question, but an explicit error lets the next check ask again at once.
     private var nextTry: DispatchTime = .now()
@@ -89,9 +92,9 @@
     /// The user took that Back away again, so the answer to WebKit's question is no.
     private var ignoresBack = false
     private var ignoreTask: Task<Void, Never>?
-    /// The link or tab that WebKit stopped loading last, and when. A reload that the page asks for does
-    /// that, and WebKit asks about the reload next.
-    private var stoppedLoad: (transition: ShellTransition, time: DispatchTime)?
+    /// The link or tab that WebKit stopped loading last. A reload that the page asks for does that, and
+    /// WebKit asks about the reload before the web process gives this answer.
+    private var stoppedLoad: (transition: ShellTransition, answer: ProcessAnswer)?
     /// How often the page on screen has reloaded itself since the user asked for something.
     private var refusedReloads = 0
     private static let maximumRefusedReloads = 3
@@ -492,9 +495,8 @@
       if let load = tracker.requested?.transition ?? tracker.started?.transition {
         return protects(load) ? load : nil
       }
-      // WebKit asks at once. A reload that comes later has nothing to do with that load.
-      guard refusedReloads < Self.maximumRefusedReloads, let stoppedLoad,
-        .now() < stoppedLoad.time + .seconds(1)
+      // A reload that comes later has nothing to do with that load.
+      guard refusedReloads < Self.maximumRefusedReloads, let stoppedLoad, !stoppedLoad.answer.isOver
       else { return nil }
       return stoppedLoad.transition
     }
@@ -1123,7 +1125,11 @@
           let canReopen = !hasNewAction && backNavigation == nil && protects(transition)
             && (error as NSError).code == NSURLErrorCancelled
           runtime?.cancel(transition, on: self)
-          if canReopen { stoppedLoad = (transition, .now()) }
+          if canReopen {
+            let answer = ProcessAnswer()
+            stoppedLoad = (transition, answer)
+            ask(answer)
+          }
         } else {
           runtime?.fail(transition, on: self)
         }

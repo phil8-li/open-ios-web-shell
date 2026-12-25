@@ -65,8 +65,11 @@
       retryCount += 1
       retryTabs.insert(destinationID)
     }
+    /// What the app does when its Back button changes, for example nothing else for a while.
+    var onBackButton: (() -> Void)?
     func setCanGoBack(_ canGoBack: Bool, for destinationID: String) {
       self.canGoBack[destinationID] = canGoBack
+      onBackButton?()
     }
     func selectTab(_ destinationID: String) {
       selections.append(destinationID)

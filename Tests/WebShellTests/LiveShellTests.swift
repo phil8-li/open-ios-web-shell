@@ -614,6 +614,19 @@
           XCTAssertEqual(stage.retryTabs, [])
         }
 
+        // A busy app hears of the reload long after WebKit stopped the link.
+        let busy = try TestStage(base: base)
+        defer { busy.runtime.teardown() }
+        try await busy.ready("/p/home")
+        open("/p/home/next", busy)
+        try await busy.until("a load") { TestSite.isAnsweringSlowly.value }
+        busy.onBackButton = {
+          busy.onBackButton = nil
+          DispatchQueue.main.async { usleep(1_500_000) }
+        }
+        run("location.reload()", busy)
+        try await busy.ready("/p/home/next")
+
         // Without a bridge, a shared page loads each tab.
         let shared = try TestStage(base: base, bridge: false) { $0.sharedWebView = true }
         defer { shared.runtime.teardown() }
