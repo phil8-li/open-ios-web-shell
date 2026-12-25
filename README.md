@@ -25,13 +25,13 @@ The package is not on the npm registry. Install one commit from GitHub.
 In your app (Swift 6, iOS 16 or newer), add the package and its product `WebShell`:
 
 ```swift
-.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "a8d1f220c3e38207010468ff3c1fd1dbb6b69721")
+.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "6f41cf3a2fbf8b9b6cc974935adb589233198feb")
 ```
 
 In your web app:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/a8d1f220c3e38207010468ff3c1fd1dbb6b69721
+npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/6f41cf3a2fbf8b9b6cc974935adb589233198feb
 ```
 
 ## Quick start

@@ -166,13 +166,13 @@ Run Demo in Debug on an iPhone simulator. Type a note in Notes until it says tha
 In the web project:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/a8d1f220c3e38207010468ff3c1fd1dbb6b69721
+npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/6f41cf3a2fbf8b9b6cc974935adb589233198feb
 ```
 
 In the Swift package list of the app, or as a package with this revision in Xcode:
 
 ```swift
-.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "a8d1f220c3e38207010468ff3c1fd1dbb6b69721")
+.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "6f41cf3a2fbf8b9b6cc974935adb589233198feb")
 ```
 
 Then follow the [quick start](https://github.com/phil8-li/open-ios-web-shell#quick-start) with your own HTTPS origin. Check keyboard input, focus and web process recovery on a real phone.
