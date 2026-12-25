@@ -17,6 +17,7 @@
   <link rel="alternate" type="text/plain" href="./llms.txt" title="Agent index">
   <link rel="canonical" href="https://phil8-li.github.io/open-ios-web-shell/">
   <link rel="alternate" type="text/markdown" href="./index.md">
+  <meta property="og:site_name" content="Open iOS Web Shell">
   <meta property="og:title" content="Open iOS Web Shell — Native tabs for your web app">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://phil8-li.github.io/open-ios-web-shell/">
@@ -28,6 +29,7 @@
   <meta name="twitter:title" content="Open iOS Web Shell — Native tabs for your web app">
   <meta name="twitter:description" content="Try tab recovery, origin checks and the TypeScript bridge in your browser.">
   <meta name="twitter:image" content="https://phil8-li.github.io/open-ios-web-shell/og.jpg">
+  <meta name="twitter:image:alt" content="A trail journal in a simulated iPhone, beside its live bridge inspector">
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="preload" href="./fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -43,9 +45,13 @@
     {
       "@id": "https://phil8-li.github.io/open-ios-web-shell/#author",
       "@type": "Person",
-      "name": "Haoyang (Phil) Li",
-      "alternateName": "phil8-li",
-      "url": "https://github.com/phil8-li"
+      "name": "Phil Li",
+      "alternateName": "Haoyang Li",
+      "url": "https://www.haoyangli.com",
+      "sameAs": [
+        "https://github.com/phil8-li",
+        "https://www.linkedin.com/in/haoyang-li/"
+      ]
     },
     {
       "@id": "https://phil8-li.github.io/open-ios-web-shell/#website",
@@ -66,12 +72,36 @@
       "author": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
       },
-      "license": "https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE",
+      "license": "https://opensource.org/licenses/MIT",
       "codeRepository": "https://github.com/phil8-li/open-ios-web-shell",
       "programmingLanguage": [
         "Swift",
         "TypeScript"
       ],
+      "version": "0.2.0",
+      "runtimePlatform": "iOS 16+, macOS 13+ (tests), Web / Node.js 24+",
+      "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#app",
+      "@type": "SoftwareApplication",
+      "name": "Open iOS Web Shell",
+      "description": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "iOS 16+, macOS 13+ (Swift tests), Web / Node.js 24+",
+      "softwareVersion": "0.2.0",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "downloadUrl": "https://github.com/phil8-li/open-ios-web-shell",
       "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
     },
     {
@@ -80,13 +110,18 @@
       "name": "Open iOS Web Shell — Native tabs for your web app",
       "url": "https://phil8-li.github.io/open-ios-web-shell/",
       "description": "Wrap a web app in native iPhone tabs with Swift and WKWebView. Try origin checks, tab recovery and the TypeScript bridge in this MIT-licensed simulator.",
-      "dateModified": "2026-12-24",
+      "dateModified": "2026-12-25",
       "isPartOf": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/#website"
       },
-      "about": {
-        "@id": "https://phil8-li.github.io/open-ios-web-shell/#project"
-      },
+      "about": [
+        {
+          "@id": "https://phil8-li.github.io/open-ios-web-shell/#project"
+        },
+        {
+          "@id": "https://phil8-li.github.io/open-ios-web-shell/#app"
+        }
+      ],
       "author": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
       },
@@ -131,7 +166,7 @@
       <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Open iOS Web Shell</div>
       <h1 id="title" tabindex="-1">Give your web app native iPhone tabs</h1>
       <p>Wrap your site in Swift and WKWebView, restrict navigation to one origin and check each message with a TypeScript bridge.</p>
-      <p class="visually-hidden">Open iOS Web Shell is an MIT-licensed open-source iOS library by Haoyang (Phil) Li (phil8-li).</p>
+      <p class="visually-hidden">Open iOS Web Shell v0.2.0 is an MIT-licensed open-source iOS library by Phil Li (Haoyang Li, phil8-li).</p>
       <div class="actions"><a class="btn btn-primary" href="#demo">Try the simulator <span aria-hidden="true">↓</span></a>
         <a class="btn btn-secondary" href="https://github.com/phil8-li/open-ios-web-shell"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
     </div>
@@ -188,12 +223,60 @@
     <p class="footnote">Compare <a href="./compare/">Open iOS Web Shell, a custom WKWebView and a browser tab</a>.</p>
   </section>
   <section class="wrap section" id="facts" aria-labelledby="facts-heading">
-    <div class="section-head"><h2 id="facts-heading">What’s in the repository</h2></div>
+    <div class="section-head"><h2 id="facts-heading">What’s in the repository</h2>
+      <p>Release v0.2.0 · MIT license · Zero runtime dependencies · Active 0.x release with stable v1/v2 bridge messages and 25 root exports.</p></div>
     <dl class="facts"><div><dt>1–5</dt><dd>Native tabs per shell</dd></div><div><dt>2</dt><dd>Bridge versions</dd></div><div><dt>93</dt><dd>Node tests</dd></div><div><dt>239</dt><dd>XCTest methods</dd></div></dl>
+  </section>
+  <section class="wrap section" id="compatibility" aria-labelledby="compat-heading">
+    <div class="section-head"><h2 id="compat-heading">Compatibility and honest limits</h2>
+      <p>Test results for v0.2.0 from <a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a> (simulator and XCTest runs at commit <code>60d1ab3</code>, 2026-12-25). Each environment stands for itself; a pass in Node or a simulator does not prove hardware behavior.</p></div>
+    <div class="compat-wrap" tabindex="0" role="region" aria-labelledby="compat-heading">
+      <table class="compat-table">
+        <thead><tr><th scope="col">Surface</th><th scope="col">Requirement</th><th scope="col">What was tested</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">iOS App Shell (<code>WebShellController</code>)</th><td>iOS 16+, Swift 6</td><td>239/239 XCTest methods (including real WKWebView) and 10/10 iOS 18.6 simulator UI tests</td></tr>
+          <tr><th scope="row">Core Swift package (<code>WebShell</code>)</th><td>macOS 13+, Swift 6</td><td>Compiles and runs non-UIKit tests via <code>swift test</code> on macOS</td></tr>
+          <tr><th scope="row">Page client (<code>./client</code>)</th><td>ES modules, <code>EventTarget</code>, <code>AbortController</code>, <code>TextEncoder</code></td><td>Verified in Chromium and Node; <code>textMetrics</code> also requires <code>Intl.Segmenter</code></td></tr>
+          <tr><th scope="row">Node bridge &amp; model tests</th><td>Node.js 24+ (also tested on 22 &amp; 26)</td><td>93/93 Node tests pass with zero runtime dependencies</td></tr>
+          <tr><th scope="row">Not verified / unsupported</th><td>Physical iPhone, Safari/Firefox standalone, Mac Catalyst, multi-window iPad, visionOS</td><td>Physical iPhone (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back) not yet hardware-tested; Catalyst, iPad windows, and visionOS unsupported</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="limits-grid">
+      <article>
+        <h3>Scope and limitations</h3>
+        <ul class="limits-list">
+          <li><strong>One trusted HTTPS origin:</strong> Swift checks navigation origin and frame, not subresources inside a page (enforce those with CSP).</li>
+          <li><strong>Browser demo is a simulator:</strong> It runs the real TypeScript bridge, not UIKit or WKWebView.</li>
+          <li><strong>Host owns auth and encryption:</strong> Sign-in, accounts, request authorization, and encryption beyond iOS file protection belong to your app.</li>
+          <li><strong>Draft window and bounds:</strong> Up to the last 1 second of unsaved text can be lost on process kill; defaults cap each draft at 65,536 UTF-8 bytes (1 MiB across 100 drafts).</li>
+        </ul>
+      </article>
+      <article>
+        <h3>Documentation and maturity</h3>
+        <p><strong>v0.2.0 (active 0.x):</strong> The 25 root exports and protocol v1/v2 messages stay compatible, new options default to off, and newer versions read older draft files.</p>
+        <ul class="doc-links">
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/API.md">API reference</a></li>
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/COMPATIBILITY.md">Compatibility details</a></li>
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/LIMITS.md">Limits &amp; error codes</a></li>
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/DRAFTS.md">Drafts</a></li>
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/WEBVIEWS.md">Web views</a></li>
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/MIGRATION.md">Migration</a></li>
+          <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TESTING.md">Testing</a></li>
+        </ul>
+      </article>
+    </div>
   </section>
   <section class="wrap section" id="start" aria-labelledby="start-heading">
     <div class="section-head"><h2 id="start-heading">Get started with the shell</h2></div>
     <div class="paths">
+      <article><h3>Add the SwiftPM package</h3><p>Add product <code>WebShell</code> to <code>Package.swift</code> or Xcode for iOS 16+ and Swift 6 (v0.2.0 pinned revision).</p>
+        <div class="path-cmd no-prompt"><code>.package(url: "https://github.com/<wbr>phil8-li/<wbr><span>open-ios-web-shell.git"</span>, revision: "6f41cf3a2fbf8b9b6cc974935adb589233198feb")</code><button data-copy aria-label="Copy SwiftPM dependency snippet"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
+      </article>
+      <article><h3>Install the web client</h3><p>Install <code>@phil8-li/open-ios-web-shell@0.2.0</code> from the pinned GitHub tarball (not published to the npm registry).</p>
+        <div class="path-cmd"><code>npm install https://codeload.github.com/<wbr>phil8-li/<wbr>open-ios-web-shell/<wbr>tar.gz/<wbr>6f41cf3a2fbf8b9b6cc974935adb589233198feb</code><button data-copy aria-label="Copy pinned npm install command"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
+      </article>
       <article><h3>Clone the example</h3><p>Get the Swift package, TypeScript bridge and five-tab app. For the iPhone simulator, use macOS, Xcode 16+ and XcodeGen.</p>
         <div class="path-cmd"><code>git clone https://github.com/<wbr>phil8-li/<wbr><span>open-ios-web-shell.git</span></code><code>cd open-ios-web-shell</code><button data-copy aria-label="Copy clone commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
       </article>
@@ -237,7 +320,7 @@
     </div>
     <div class="links">
       <div><strong>Use it</strong><a href="#demo">Simulator</a><a href="./compare/">Compare</a><a href="./setup.md">Setup</a><a href="./index.md">Markdown</a><a href="./llms.txt">llms.txt</a></div>
-      <div><strong>Project</strong><a href="https://github.com/phil8-li/open-ios-web-shell">GitHub</a><a href="https://github.com/phil8-li/open-illustration">Illustration</a><a href="https://github.com/phil8-li/open-icon-library">Icon Library</a><a href="https://github.com/phil8-li/open-design-system">Design System</a><a href="https://github.com/phil8-li/open-note-editor">Note Editor</a></div>
+      <div><strong>Project</strong><a href="https://github.com/phil8-li/open-ios-web-shell">GitHub</a><a href="https://phil8-li.github.io/open-illustration/">Illustration</a><a href="https://phil8-li.github.io/open-icon-library/">Icon Library</a><a href="https://phil8-li.github.io/open-design-system/">Design System</a><a href="https://phil8-li.github.io/open-note-editor/">Note Editor</a></div>
       <div><strong>Help</strong><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/phil8-li/open-ios-web-shell/issues">Issues</a>
         <details class="footer-notices"><summary>Licenses</summary><a href="./LICENSE">MIT · code</a><a href="./fonts/LICENSE-Inter.txt">Inter · OFL 1.1</a><a href="./fonts/LICENSE-OFL.txt">Instrument Sans · OFL 1.1</a></details>
       </div>

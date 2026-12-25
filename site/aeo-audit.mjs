@@ -4,12 +4,13 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import entity from './entity.json' with { type: 'json' }
+import pkg from '../package.json' with { type: 'json' }
 import { bots, commands, guidesByPath, paths, renderHome, repo, site } from './aeo-gen.mjs'
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' }, live: { type: 'boolean' }, rendered: { type: 'string' },
 } })
-const { url, name, author, facts, comparison, updated } = entity
+const { url, name, version, author, authorAlternate, authorUrl, authorSameAs, facts, comparison, updated } = entity
 assert(!(values.live && values['base-url']), 'Use either --live or --base-url')
 const base = values.live ? url : values['base-url']
 const read = file => readFileSync(join(site, file), 'utf8')
@@ -28,6 +29,7 @@ function checkHome(html, label) {
   for (const fact of [`${facts.tabs} Native tabs`, `${facts.versions.length} Bridge versions`, `${facts.nodeTests} Node tests`, `${facts.swiftTests} XCTest methods`]) {
     contains(body, fact, label)
   }
+  contains(body, version, label)
   for (const path of ['compare/', 'index.md', 'llms.txt', 'setup.md']) contains(html, `href="./${path}"`, label)
 }
 
@@ -36,24 +38,38 @@ function checkPage(html, compare) {
   const page = compare ? comparison : entity
   assert.equal(html.match(/<h1\b/g)?.length, 1, `Expected a single h1: ${canonical}`)
   for (const term of [`<title>${page.title}</title>`, `name="description" content="${page.description}"`,
-    `rel="canonical" href="${canonical}"`, `property="og:url" content="${canonical}"`,
+    `name="robots" content="index,follow,max-image-preview:large"`,
+    `rel="canonical" href="${canonical}"`, `property="og:site_name" content="${name}"`,
+    `property="og:url" content="${canonical}"`,
     `property="og:image" content="${url}og.jpg"`, 'name="twitter:card" content="summary_large_image"',
-    'rel="alternate" type="text/markdown" href="./index.md"']) contains(html, term, canonical)
+    'name="twitter:image:alt"',
+    'rel="alternate" type="text/markdown" href="./index.md"',
+    compare ? 'rel="alternate" type="text/plain" href="../llms.txt"' : 'rel="alternate" type="text/plain" href="./llms.txt"']) contains(html, term, canonical)
   const scripts = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
   assert.equal(scripts.length, 1, `Expected one JSON-LD graph: ${canonical}`)
   assert.doesNotMatch(scripts[0][1], /"(?:review|reviewCount|ratingValue|aggregateRating|downloadCount)"\s*:/)
   const graph = JSON.parse(scripts[0][1])['@graph']
   const byType = type => graph.find(item => item['@type'] === type)
-  assert.equal(byType('Person')?.name, author)
+  const person = byType('Person')
+  assert.equal(person?.name, author)
+  assert.equal(person?.alternateName, authorAlternate)
+  assert.equal(person?.url, authorUrl)
+  assert.deepEqual(person?.sameAs, authorSameAs)
   assert.equal(byType('WebSite')?.url, url)
   assert.equal(byType('SoftwareSourceCode')?.codeRepository, repo)
+  assert.equal(byType('SoftwareSourceCode')?.version, pkg.version)
+  assert.equal('softwareVersion' in (byType('SoftwareSourceCode') ?? {}), false)
+  assert.equal(byType('SoftwareApplication')?.softwareVersion, pkg.version)
   assert.equal(byType('WebPage')?.url, canonical)
+  assert.equal(byType('WebPage')?.dateModified, updated)
   const faq = byType('FAQPage')
   if (!compare) {
     assert.equal(faq, undefined, 'Unexpected FAQPage on homepage')
     checkHome(html, 'Static homepage')
     return
   }
+  const breadcrumb = byType('BreadcrumbList')
+  assert(breadcrumb && breadcrumb.itemListElement?.length === 2, 'Compare page needs BreadcrumbList')
   const visible = [...html.matchAll(/<article><h3>(.*?)<\/h3><p>(.*?)<\/p><\/article>/g)].map(([, q, a]) => [text(q), text(a)])
   assert.deepEqual(visible, comparison.faq, 'Visible FAQ differs from the source')
   assert.deepEqual(faq.mainEntity.map(q => [q.name, q.acceptedAnswer.text]), visible, 'FAQ markup differs from visible answers')
@@ -71,10 +87,14 @@ if (values.rendered) checkHome(readFileSync(values.rendered, 'utf8'), 'Rendered 
 const readme = read('../README.md')
 assert(readme.startsWith(`# ${name}\n`), 'README needs the project name on line one')
 for (const link of [url, `${url}setup.md`, `${url}llms.txt`]) contains(readme, link, 'README')
+contains(readme, version, 'README')
 for (const file of ['../README.md', '../CONTRIBUTING.md', 'setup.md', 'index.md', 'llms.txt', 'llms-full.txt']) {
   contains(read(file), commands.join('\n'), file)
 }
 contains(read('llms.txt'), `${url}llms-full.txt`, 'llms.txt')
+contains(read('llms.txt'), version, 'llms.txt')
+contains(read('llms.txt'), 'codeload.github.com', 'llms.txt')
+contains(read('llms.txt'), '.package(url:', 'llms.txt')
 for (const heading of [`# ${name}`, `# Set up ${name}`, `# ${comparison.title}`]) contains(read('llms-full.txt'), heading, 'llms-full.txt')
 const swiftDir = '../Tests/WebShellTests'
 const swift = readdirSync(join(site, swiftDir)).filter(f => f.endsWith('.swift')).map(f => read(`${swiftDir}/${f}`)).join('\n')

@@ -1,9 +1,16 @@
 {
   "name": "Open iOS Web Shell",
-  "author": "Haoyang (Phil) Li",
+  "version": "0.2.0",
+  "author": "Phil Li",
+  "authorAlternate": "Haoyang Li",
+  "authorUrl": "https://www.haoyangli.com",
+  "authorSameAs": [
+    "https://github.com/phil8-li",
+    "https://www.linkedin.com/in/haoyang-li/"
+  ],
   "owner": "phil8-li",
   "url": "https://phil8-li.github.io/open-ios-web-shell/",
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "title": "Open iOS Web Shell — Native tabs for your web app",
   "description": "Wrap a web app in native iPhone tabs with Swift and WKWebView. Try origin checks, tab recovery and the TypeScript bridge in this MIT-licensed simulator.",
   "summary": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.",
@@ -36,7 +43,12 @@
       ["Should I share one web view?", "Start with separate views for independent back stacks. Share one if your web router can handle tab changes and restore state. Test focus, drafts and memory use on an iPhone before deciding."],
       ["Can a TypeScript check make a page trusted?", "No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities."],
       ["What happens to an unfinished note?", "A tab keeps an open page in memory. If iOS ends its process, text that the page did not save is lost. With the page client, the app keeps the draft in memory or in files, and the page gets it back. Use one folder for each account, and remove the drafts on sign-out."],
-      ["Does the browser demo run iOS?", "No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone."]
+      ["Does the browser demo run iOS?", "No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone."],
+      ["How do I install Open iOS Web Shell in Xcode and a web project?", "Open iOS Web Shell v0.2.0 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL."],
+      ["Which iOS, Swift, and Node.js versions are supported?", "WebShellController targets iOS 16+ with Swift 6, and core Swift code also compiles on macOS 13+ so XCTest runs without UIKit. Development and Node tests require Node.js 24+ (also tested on 22 and 26). Mac Catalyst, multi-window iPad scenes, and visionOS are not supported."],
+      ["How are website data, cookies, and draft files stored?", "All tabs share a nonpersistent WKWebsiteDataStore by default unless you supply a custom websiteDataStore. File drafts via FileDraftStorage default to 65,536 UTF-8 bytes per entry and 1,048,576 bytes across 100 entries; the package relies on iOS file protection and does not add separate encryption."],
+      ["How does draft revision conflict protection work?", "Each saved draft carries a monotonic revision number so a stale save cannot overwrite newer text. The page client reports disk status only after storage confirms the write, and stored drafts are never auto-submitted without user action."],
+      ["What happens when iOS terminates a WebKit process?", "Hidden tabs with no unsaved text or with covered drafts can be released and restored with up to 512 KiB of history. When a web process ends or a load fails, the shell shows Retry (or auto-recovers up to 3 times in 60 seconds when configured) and notifies the app through didLosePage."]
     ]
   }
 }

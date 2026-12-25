@@ -1,6 +1,6 @@
 # Set up Open iOS Web Shell
 
-Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
+Open iOS Web Shell v0.2.0 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT project (active 0.x release). The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
 
 Use public source and synthetic data. If the checkout already exists, start in its root and skip the clone and cd commands. Stop on the first failed command and report the error. Ask before changing another project or using credentials.
 
@@ -98,9 +98,13 @@ Do not edit the draft folder of the app, and do not delete it in an upgrade or a
 - No Apple tools: record native checks as unverified. The browser demo and Node tests cannot validate WebKit behavior.
 
 - [Browser demo](https://phil8-li.github.io/open-ios-web-shell/)
+- [Author website (Phil Li)](https://www.haoyangli.com)
 - [Quick start](https://github.com/phil8-li/open-ios-web-shell#readme)
 - [API in Swift and TypeScript](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/API.md)
+- [Compatibility matrix](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/COMPATIBILITY.md)
 - [Limits and error codes](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/LIMITS.md)
+- [Drafts](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/DRAFTS.md)
+- [Web views](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/WEBVIEWS.md)
 - [Upgrade, turn off, go back](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/MIGRATION.md)
 - [Architecture](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/ARCHITECTURE.md)
 - [Tests and device checks](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TESTING.md)

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Compare Open iOS Web Shell with other iPhone web views</title>
   <meta name="description" content="Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.">
   <meta name="robots" content="index,follow,max-image-preview:large">
@@ -51,9 +52,13 @@
     {
       "@id": "https://phil8-li.github.io/open-ios-web-shell/#author",
       "@type": "Person",
-      "name": "Haoyang (Phil) Li",
-      "alternateName": "phil8-li",
-      "url": "https://github.com/phil8-li"
+      "name": "Phil Li",
+      "alternateName": "Haoyang Li",
+      "url": "https://www.haoyangli.com",
+      "sameAs": [
+        "https://github.com/phil8-li",
+        "https://www.linkedin.com/in/haoyang-li/"
+      ]
     },
     {
       "@id": "https://phil8-li.github.io/open-ios-web-shell/#website",
@@ -74,12 +79,36 @@
       "author": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
       },
-      "license": "https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE",
+      "license": "https://opensource.org/licenses/MIT",
       "codeRepository": "https://github.com/phil8-li/open-ios-web-shell",
       "programmingLanguage": [
         "Swift",
         "TypeScript"
       ],
+      "version": "0.2.0",
+      "runtimePlatform": "iOS 16+, macOS 13+ (tests), Web / Node.js 24+",
+      "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/#app",
+      "@type": "SoftwareApplication",
+      "name": "Open iOS Web Shell",
+      "description": "The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.",
+      "url": "https://phil8-li.github.io/open-ios-web-shell/",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
+      },
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "iOS 16+, macOS 13+ (Swift tests), Web / Node.js 24+",
+      "softwareVersion": "0.2.0",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "downloadUrl": "https://github.com/phil8-li/open-ios-web-shell",
       "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
     },
     {
@@ -88,13 +117,18 @@
       "name": "Compare Open iOS Web Shell with other iPhone web views",
       "url": "https://phil8-li.github.io/open-ios-web-shell/compare/",
       "description": "Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.",
-      "dateModified": "2026-12-24",
+      "dateModified": "2026-12-25",
       "isPartOf": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/#website"
       },
-      "about": {
-        "@id": "https://phil8-li.github.io/open-ios-web-shell/#project"
-      },
+      "about": [
+        {
+          "@id": "https://phil8-li.github.io/open-ios-web-shell/#project"
+        },
+        {
+          "@id": "https://phil8-li.github.io/open-ios-web-shell/#app"
+        }
+      ],
       "author": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/#author"
       },
@@ -102,7 +136,28 @@
       "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg",
       "mainEntity": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/compare/#faq"
+      },
+      "breadcrumb": {
+        "@id": "https://phil8-li.github.io/open-ios-web-shell/compare/#breadcrumb"
       }
+    },
+    {
+      "@id": "https://phil8-li.github.io/open-ios-web-shell/compare/#breadcrumb",
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Open iOS Web Shell",
+          "item": "https://phil8-li.github.io/open-ios-web-shell/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Compare",
+          "item": "https://phil8-li.github.io/open-ios-web-shell/compare/"
+        }
+      ]
     },
     {
       "@id": "https://phil8-li.github.io/open-ios-web-shell/compare/#faq",
@@ -148,6 +203,46 @@
             "@type": "Answer",
             "text": "No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone."
           }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I install Open iOS Web Shell in Xcode and a web project?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open iOS Web Shell v0.2.0 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which iOS, Swift, and Node.js versions are supported?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "WebShellController targets iOS 16+ with Swift 6, and core Swift code also compiles on macOS 13+ so XCTest runs without UIKit. Development and Node tests require Node.js 24+ (also tested on 22 and 26). Mac Catalyst, multi-window iPad scenes, and visionOS are not supported."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How are website data, cookies, and draft files stored?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "All tabs share a nonpersistent WKWebsiteDataStore by default unless you supply a custom websiteDataStore. File drafts via FileDraftStorage default to 65,536 UTF-8 bytes per entry and 1,048,576 bytes across 100 entries; the package relies on iOS file protection and does not add separate encryption."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does draft revision conflict protection work?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Each saved draft carries a monotonic revision number so a stale save cannot overwrite newer text. The page client reports disk status only after storage confirms the write, and stored drafts are never auto-submitted without user action."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens when iOS terminates a WebKit process?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Hidden tabs with no unsaved text or with covered drafts can be released and restored with up to 512 KiB of history. When a web process ends or a load fails, the shell shows Retry (or auto-recovers up to 3 times in 60 seconds when configured) and notifies the app through didLosePage."
+          }
         }
       ]
     }
@@ -182,6 +277,11 @@
     <article><h3>Can a TypeScript check make a page trusted?</h3><p>No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities.</p></article>
     <article><h3>What happens to an unfinished note?</h3><p>A tab keeps an open page in memory. If iOS ends its process, text that the page did not save is lost. With the page client, the app keeps the draft in memory or in files, and the page gets it back. Use one folder for each account, and remove the drafts on sign-out.</p></article>
     <article><h3>Does the browser demo run iOS?</h3><p>No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone.</p></article>
+    <article><h3>How do I install Open iOS Web Shell in Xcode and a web project?</h3><p>Open iOS Web Shell v0.2.0 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL.</p></article>
+    <article><h3>Which iOS, Swift, and Node.js versions are supported?</h3><p>WebShellController targets iOS 16+ with Swift 6, and core Swift code also compiles on macOS 13+ so XCTest runs without UIKit. Development and Node tests require Node.js 24+ (also tested on 22 and 26). Mac Catalyst, multi-window iPad scenes, and visionOS are not supported.</p></article>
+    <article><h3>How are website data, cookies, and draft files stored?</h3><p>All tabs share a nonpersistent WKWebsiteDataStore by default unless you supply a custom websiteDataStore. File drafts via FileDraftStorage default to 65,536 UTF-8 bytes per entry and 1,048,576 bytes across 100 entries; the package relies on iOS file protection and does not add separate encryption.</p></article>
+    <article><h3>How does draft revision conflict protection work?</h3><p>Each saved draft carries a monotonic revision number so a stale save cannot overwrite newer text. The page client reports disk status only after storage confirms the write, and stored drafts are never auto-submitted without user action.</p></article>
+    <article><h3>What happens when iOS terminates a WebKit process?</h3><p>Hidden tabs with no unsaved text or with covered drafts can be released and restored with up to 512 KiB of history. When a web process ends or a load fails, the shell shows Retry (or auto-recovers up to 3 times in 60 seconds when configured) and notifies the app through didLosePage.</p></article>
     <nav aria-label="Resources"><a href="./index.md">Comparison in Markdown</a><a href="../llms.txt">Agent index</a><a href="../">Try the demo</a></nav>
   </main>
   <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>

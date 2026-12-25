@@ -37,4 +37,24 @@ A tab keeps an open page in memory. If iOS ends its process, text that the page 
 
 No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone.
 
+### How do I install Open iOS Web Shell in Xcode and a web project?
+
+Open iOS Web Shell v0.2.0 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL.
+
+### Which iOS, Swift, and Node.js versions are supported?
+
+WebShellController targets iOS 16+ with Swift 6, and core Swift code also compiles on macOS 13+ so XCTest runs without UIKit. Development and Node tests require Node.js 24+ (also tested on 22 and 26). Mac Catalyst, multi-window iPad scenes, and visionOS are not supported.
+
+### How are website data, cookies, and draft files stored?
+
+All tabs share a nonpersistent WKWebsiteDataStore by default unless you supply a custom websiteDataStore. File drafts via FileDraftStorage default to 65,536 UTF-8 bytes per entry and 1,048,576 bytes across 100 entries; the package relies on iOS file protection and does not add separate encryption.
+
+### How does draft revision conflict protection work?
+
+Each saved draft carries a monotonic revision number so a stale save cannot overwrite newer text. The page client reports disk status only after storage confirms the write, and stored drafts are never auto-submitted without user action.
+
+### What happens when iOS terminates a WebKit process?
+
+Hidden tabs with no unsaved text or with covered drafts can be released and restored with up to 512 KiB of history. When a web process ends or a load fails, the shell shows Retry (or auto-recovers up to 3 times in 60 seconds when configured) and notifies the app through didLosePage.
+
 [Comparison page](https://phil8-li.github.io/open-ios-web-shell/compare/) · [Home](https://phil8-li.github.io/open-ios-web-shell/) · [Setup](https://phil8-li.github.io/open-ios-web-shell/setup.md) · [Agent index](https://phil8-li.github.io/open-ios-web-shell/llms.txt) · [Source](https://github.com/phil8-li/open-ios-web-shell)

@@ -8,20 +8,30 @@ import pkg from '../package.json' with { type: 'json' }
 import { installPin } from './set-install-pin.mjs'
 
 export const site = import.meta.dirname
-const { name, author, owner, url, updated, summary, facts, comparison } = entity
+const { name, version, author, authorAlternate, authorUrl, authorSameAs, owner, url, updated, summary, facts, comparison } = entity
+if (version !== pkg.version) throw new Error(`Version mismatch: entity.json (${version}) !== package.json (${pkg.version})`)
 export const repo = pkg.repository.url.replace(/^git\+|\.git$/g, '')
 export const commands = [`git clone ${repo}.git`, `cd ${repo.split('/').at(-1)}`, ...entity.verify]
+const pin = installPin()
+const tarballUrl = `https://codeload.github.com/${owner}/${repo.split('/').at(-1)}/tar.gz/${pin}`
+const spdxLicense = 'https://opensource.org/licenses/MIT'
 const license = `${repo}/blob/main/LICENSE`
 const comparisonUrl = `${url}compare/`
 const image = `${url}og.jpg`
 const imageAlt = 'A trail journal in a simulated iPhone, beside its live bridge inspector'
-const intro = `${name} by ${author} (${owner}) is an open-source ${pkg.license} project. ${summary}`
-const counts = `${facts.tabs} native tabs · ${facts.versions.length} protocol versions (${facts.versions.map(n => `v${n}`).join(' and ')}) · ${facts.nodeTests} Node tests · ${facts.swiftTests} XCTest methods`
+const intro = `${name} v${version} by ${author} (${authorAlternate}, ${owner}) is an open-source ${pkg.license} project (active 0.x release). ${summary}`
+const counts = `v${version} · ${facts.tabs} native tabs · ${facts.versions.length} protocol versions (${facts.versions.map(n => `v${n}`).join(' and ')}) · ${facts.nodeTests} Node tests · ${facts.swiftTests} XCTest methods`
 const setup = '```sh\n' + commands.join('\n') + '\n```'
+const swiftInstall = '```swift\n' + `.package(url: "${repo}.git", revision: "${pin}")` + '\n```'
+const npmInstall = '```sh\n' + `npm install ${tarballUrl}` + '\n```'
 const links = `- [Browser demo](${url})
+- [Author website (${author})](${authorUrl})
 - [Quick start](${repo}#readme)
 - [API in Swift and TypeScript](${repo}/blob/main/docs/API.md)
+- [Compatibility matrix](${repo}/blob/main/docs/COMPATIBILITY.md)
 - [Limits and error codes](${repo}/blob/main/docs/LIMITS.md)
+- [Drafts](${repo}/blob/main/docs/DRAFTS.md)
+- [Web views](${repo}/blob/main/docs/WEBVIEWS.md)
 - [Upgrade, turn off, go back](${repo}/blob/main/docs/MIGRATION.md)
 - [Architecture](${repo}/blob/main/docs/ARCHITECTURE.md)
 - [Tests and device checks](${repo}/blob/main/docs/TESTING.md)
@@ -54,13 +64,28 @@ The footer lets you compare per-tab and shared views, vary the keyboard inset an
 
 ${entity.features.map(([title, body]) => `### ${title}\n\n${body}`).join('\n\n')}
 
+## Compatibility and limitations
+
+- **Version & maturity:** \`v${version}\` (active 0.x release; protocol versions 1 & 2 and the 25 root exports remain stable, new options default to off).
+- **Platforms:** iOS 16+ with Swift 6 for \`WebShellController\` (core Swift code also compiles on macOS 13+ for \`swift test\`); Node.js 24+ for development and TypeScript tests.
+- **What was tested (see docs/COMPATIBILITY.md; commit \`60d1ab3\`, 2026-12-25):** ${facts.nodeTests} Node tests, ${facts.swiftTests} Swift XCTest methods (including real \`WKWebView\`), and iOS 18.6 simulator UI tests pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
+- **Boundaries:** One trusted HTTPS origin per shell; does not filter subresources (use CSP); auth, accounts, request authorization, and draft encryption belong to the host app; up to 1 s of unsaved text can be lost on process kill.
+
 ## Get started
 
-Use Git, Node.js 24+ and npm to run the TypeScript checks from source:
+Add the SwiftPM package product \`WebShell\` to your iOS app:
+
+${swiftInstall}
+
+Install the optional TypeScript client from GitHub (not published to the npm registry):
+
+${npmInstall}
+
+Or clone and run the TypeScript checks from source with Git, Node.js 24+ and npm:
 
 ${setup}
 
-The Swift package is named WebShell. Use Swift 6 and Xcode 16+ on macOS for the iOS example. The TypeScript package is ${pkg.name}. JavaScript checks never establish native trust.
+The Swift package is named WebShell. Use Swift 6 and Xcode 16+ on macOS for the iOS example. The TypeScript package is ${pkg.name} (\`v${version}\`). JavaScript checks never establish native trust.
 
 ${guides}
 - [Agent index](${url}llms.txt)
@@ -85,8 +110,21 @@ ${guides}
 
 ${counts}
 
-- WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Drafts can live in files. Sign-in, accounts and permissions belong to the app.
-- ${pkg.name}: page client at \`./client\`, message checks at the root entry, Node.js 24+ for tests. It is installed from GitHub, not from the npm registry. The browser demo is not an iOS runtime.
+- Release: \`v${version}\` (active 0.x release; page updated ${updated}; simulator and XCTest runs recorded at commit \`60d1ab3\` in docs/COMPATIBILITY.md; not yet tested on physical iPhone hardware).
+- WebShell: Swift 6, iOS 16+, UIKit and WKWebView (core tests also compile on macOS 13+). One trusted origin. Drafts can live in files. Sign-in, accounts, permissions, and encryption belong to the app.
+- ${pkg.name}: version \`${version}\`, page client at \`./client\`, message checks at the root entry, zero runtime dependencies, Node.js 24+ for tests. Installed from GitHub, not from the npm registry. The browser demo is not an iOS runtime.
+
+## Install
+
+SwiftPM (\`Package.swift\`, product \`WebShell\`):
+
+${swiftInstall}
+
+Pinned npm tarball (web client):
+
+${npmInstall}
+
+Clone and verify from source:
 
 ${setup}
 
@@ -165,15 +203,11 @@ Run Demo in Debug on an iPhone simulator. Type a note in Notes until it says tha
 
 In the web project:
 
-\`\`\`sh
-npm install https://codeload.github.com/${owner}/${repo.split('/').at(-1)}/tar.gz/${installPin()}
-\`\`\`
+${npmInstall}
 
 In the Swift package list of the app, or as a package with this revision in Xcode:
 
-\`\`\`swift
-.package(url: "${repo}.git", revision: "${installPin()}")
-\`\`\`
+${swiftInstall}
 
 Then follow the [quick start](${repo}#quick-start) with your own HTTPS origin. Check keyboard input, focus and web process recovery on a real phone.
 
@@ -198,21 +232,41 @@ function schema(compare) {
   const person = { '@id': `${url}#author` }
   const website = { '@id': `${url}#website` }
   const project = { '@id': `${url}#project` }
+  const app = { '@id': `${url}#app` }
+  const breadcrumbId = { '@id': `${pageUrl}#breadcrumb` }
+  const webPage = {
+    '@id': `${pageUrl}#page`, '@type': 'WebPage', name: page.title, url: pageUrl, description: page.description,
+    dateModified: updated, isPartOf: website, about: [project, app], author: person, inLanguage: 'en', image,
+    mainEntity: compare ? { '@id': `${pageUrl}#faq` } : project,
+    ...(compare ? { breadcrumb: breadcrumbId } : {}),
+  }
   const graph = [
-    { ...person, '@type': 'Person', name: author, alternateName: owner, url: `https://github.com/${owner}` },
+    { ...person, '@type': 'Person', name: author, alternateName: authorAlternate, url: authorUrl, sameAs: authorSameAs },
     { ...website, '@type': 'WebSite', name, url, author: person, inLanguage: 'en' },
     { ...project, '@type': 'SoftwareSourceCode', name, description: summary, url, author: person,
-      license, codeRepository: repo, programmingLanguage: ['Swift', 'TypeScript'], image },
-    { '@id': `${pageUrl}#page`, '@type': 'WebPage', name: page.title, url: pageUrl, description: page.description,
-      dateModified: updated, isPartOf: website, about: project, author: person, inLanguage: 'en', image,
-      mainEntity: compare ? { '@id': `${pageUrl}#faq` } : project },
+      license: spdxLicense, codeRepository: repo, programmingLanguage: ['Swift', 'TypeScript'],
+      version, runtimePlatform: 'iOS 16+, macOS 13+ (tests), Web / Node.js 24+', image },
+    { ...app, '@type': 'SoftwareApplication', name, description: summary, url, author: person,
+      applicationCategory: 'DeveloperApplication', operatingSystem: 'iOS 16+, macOS 13+ (Swift tests), Web / Node.js 24+',
+      softwareVersion: version, license: spdxLicense, isAccessibleForFree: true,
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, downloadUrl: repo, image },
+    webPage,
   ]
-  if (compare) graph.push({
-    '@id': `${pageUrl}#faq`, '@type': 'FAQPage', url: `${pageUrl}#faq`,
-    mainEntity: comparison.faq.map(([question, answer]) => ({
-      '@type': 'Question', name: question, acceptedAnswer: { '@type': 'Answer', text: answer },
-    })),
-  })
+  if (compare) {
+    graph.push({
+      ...breadcrumbId, '@type': 'BreadcrumbList',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name, item: url },
+        { '@type': 'ListItem', position: 2, name: 'Compare', item: comparisonUrl },
+      ],
+    })
+    graph.push({
+      '@id': `${pageUrl}#faq`, '@type': 'FAQPage', url: `${pageUrl}#faq`,
+      mainEntity: comparison.faq.map(([question, answer]) => ({
+        '@type': 'Question', name: question, acceptedAnswer: { '@type': 'Answer', text: answer },
+      })),
+    })
+  }
   const json = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }, null, 2)
   return `<script type="application/ld+json">\n${json.replaceAll('<', '\\u003c')}\n</script>`
 }
@@ -250,6 +304,7 @@ const comparisonHtml = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>${escape(title)}</title>
   <meta name="description" content="${escape(description)}">
   <meta name="robots" content="index,follow,max-image-preview:large">
@@ -323,7 +378,8 @@ const llmsFull = `# ${name} — Complete Documentation
 
 - Site: ${url}
 - Repository: ${repo}
-- Package: \`${pkg.name}\` (${pkg.license})
+- Package: \`${pkg.name}\` v${version} (${pkg.license})
+- Author: ${author} (${authorAlternate}) — ${authorUrl}
 - Index: ${url}llms.txt
 
 ---
