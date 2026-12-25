@@ -6,7 +6,7 @@ const root = await realpath(source('..'))
 const base = '/open-ios-web-shell/'
 const mime = {
   '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript',
-  '.md': 'text/markdown', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.jpg': 'image/jpeg',
+  '.md': 'text/markdown', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.jpg': 'image/jpeg',
   '.xml': 'application/xml', '.json': 'application/json', '.vtt': 'text/vtt', '.wav': 'audio/wav',
 }
 const port = Number(process.env.PORT || 8080)

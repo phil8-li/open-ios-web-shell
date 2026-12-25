@@ -71,9 +71,11 @@ if (values.rendered) checkHome(readFileSync(values.rendered, 'utf8'), 'Rendered 
 const readme = read('../README.md')
 assert(readme.startsWith(`# ${name}\n`), 'README needs the project name on line one')
 for (const link of [url, `${url}setup.md`, `${url}llms.txt`]) contains(readme, link, 'README')
-for (const file of ['../README.md', '../CONTRIBUTING.md', 'setup.md', 'index.md', 'llms.txt']) {
+for (const file of ['../README.md', '../CONTRIBUTING.md', 'setup.md', 'index.md', 'llms.txt', 'llms-full.txt']) {
   contains(read(file), commands.join('\n'), file)
 }
+contains(read('llms.txt'), `${url}llms-full.txt`, 'llms.txt')
+for (const heading of [`# ${name}`, `# Set up ${name}`, `# ${comparison.title}`]) contains(read('llms-full.txt'), heading, 'llms-full.txt')
 const swiftDir = '../Tests/WebShellTests'
 const swift = readdirSync(join(site, swiftDir)).filter(f => f.endsWith('.swift')).map(f => read(`${swiftDir}/${f}`)).join('\n')
 assert.equal(swift.match(/^\s*func test\w*\(/gm)?.length, facts.swiftTests, 'Recheck XCTest count')

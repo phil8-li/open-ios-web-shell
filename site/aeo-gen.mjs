@@ -75,6 +75,7 @@ const llms = `# ${name}
 
 ${guides}
 - [Homepage in Markdown](${url}index.md)
+- [Complete single-file documentation](${url}llms-full.txt)
 
 ## Facts
 
@@ -233,6 +234,7 @@ const comparisonHtml = `<!doctype html>
   <link rel="canonical" href="${comparisonUrl}">
   <link rel="alternate" type="text/markdown" href="./index.md" title="Comparison in Markdown">
   <link rel="alternate" type="text/plain" href="../llms.txt" title="Agent index">
+  <link rel="icon" href="../favicon.ico" sizes="any">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="${escape(name)}">
@@ -289,19 +291,41 @@ ${rows.map(([key, ...values]) => `          <tr><th scope="row">${escape(key)}</
 ${faq.map(([q, a]) => `    <article><h3>${escape(q)}</h3><p>${escape(a)}</p></article>`).join('\n')}
     <nav aria-label="Resources"><a href="./index.md">Comparison in Markdown</a><a href="../llms.txt">Agent index</a><a href="../">Try the demo</a></nav>
   </main>
+  <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
 </body>
 </html>
 `
+const llmsFull = `# ${name} — Complete Documentation
+
+> Canonical single-file documentation combining Overview (\`index.md\`), Setup Runbook (\`setup.md\`), and Comparison & FAQ (\`compare/index.md\`).
+
+- Site: ${url}
+- Repository: ${repo}
+- Package: \`${pkg.name}\` (${pkg.license})
+- Index: ${url}llms.txt
+
+---
+
+${index.trim()}
+
+---
+
+${runbook.trim()}
+
+---
+
+${comparisonMarkdown.trim()}
+`
 export const bots = ['*', 'Googlebot', 'Google-Extended', 'OAI-SearchBot', 'GPTBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot', 'Perplexity-User', 'Applebot', 'Applebot-Extended', 'bingbot']
 const robots = bots.map(bot => `User-agent: ${bot}\nAllow: /\n`).join('\n') + `\nSitemap: ${url}sitemap.xml\n`
-export const paths = ['', 'compare/', 'index.md', 'setup.md', 'compare/index.md', 'llms.txt']
+export const paths = ['', 'compare/', 'index.md', 'setup.md', 'compare/index.md', 'llms.txt', 'llms-full.txt']
 const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${paths.map(path => `  <url><loc>${url}${path}</loc><lastmod>${updated}</lastmod></url>`).join('\n')}
 </urlset>
 `
 export const guidesByPath = {
-  'index.md': index, 'setup.md': runbook, 'llms.txt': llms,
+  'index.md': index, 'setup.md': runbook, 'llms.txt': llms, 'llms-full.txt': llmsFull,
   'compare/index.html': comparisonHtml, 'compare/index.md': comparisonMarkdown,
   'robots.txt': robots, 'sitemap.xml': sitemap,
 }
