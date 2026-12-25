@@ -72,8 +72,8 @@
     private var reloadedID: UInt64?
     /// WebKit has not asked the app about the load of `goBack()` yet. A stop before that does nothing.
     private var isBackUnasked = false
-    /// The entry of the same document that Back goes to, until the web process is there.
-    private var innerBackItem: WKBackForwardListItem?
+    /// Back from one entry of the page on screen to another one, which the web process does later.
+    private var innerBack: (from: WKBackForwardListItem, to: WKBackForwardListItem)?
     /// The user took that Back away again, so the answer to WebKit's question is no.
     private var ignoresBack = false
     private var ignoreTask: Task<Void, Never>?
@@ -94,8 +94,10 @@
     var isBehindRetry = false
     /// The epoch of the document that each entry of WebKit's history belongs to.
     private let entries = NSMapTable<WKBackForwardListItem, NSString>.weakToStrongObjects()
-    /// The same for the history that a restored tab brings back, in its order.
-    private var restoredNotes: [String] = []
+    /// The address of the current entry when WebKit asked about the last load.
+    private var askedEntryURL: URL?
+    /// That load gave its entry another address, so another page is there now.
+    private var isEntryReplaced = false
     /// Documents that ran the scripts of a later load, so their reports name the document of that load.
     private var misnamed: Set<String> = []
     /// How often WebKit began nothing, so that the shell asked again by address. Such a load has lost
@@ -258,7 +260,7 @@
       cancelRestore()
       cancelDialog()
       stoppedLoad = nil
-      innerBackItem = nil
+      innerBack = nil
       if let prev = requestedNavigation {
         retiredNavigations.add(prev)
         requestedNavigation = nil
@@ -363,22 +365,16 @@
 
     /// Notes which document each entry belongs to, when a new one is on screen. `previous` made the
     /// entries that nobody noted, for example with `pushState`. After Back the entry can belong to a
-    /// document from memory, which says so itself. `kind` is `nil` at the end of a load.
-    func noteEntries(of epoch: String, after previous: String, kind: ShellTransitionKind?) {
-      if historyItems.count == restoredNotes.count {
-        for (item, note) in zip(historyItems, restoredNotes) {
-          entries.setObject(note as NSString, forKey: item)
-        }
-      }
-      restoredNotes = []
-      let current = web.backForwardList.currentItem
-      noteOwnEntries(of: previous, except: kind == .reload ? nil : current)
-      guard let current else { return }
+    /// document from memory. The report of the document says which one it is.
+    func noteEntries(of epoch: String, after previous: String, isBack: Bool) {
+      guard let current = web.backForwardList.currentItem else { return }
+      noteOwnEntries(of: previous, except: current)
       let old = entries.object(forKey: current) as String?
-      if kind == .back, old != nil { return }
+      if isBack, old != nil { return }
       entries.setObject(epoch as NSString, forKey: current)
-      // A page that loads again keeps the entries that it made, and Back between them loads nothing.
-      guard let old, !old.isEmpty, old != epoch, [nil, .reload, .recovery].contains(kind) else { return }
+      // WebKit loaded the page of this entry again. The entries that a page made stay part of it, and
+      // Back between them loads nothing. A redirect or `location.replace` puts another page there.
+      guard let old, !old.isEmpty, old != epoch, !isEntryReplaced else { return }
       for item in historyItems where entries.object(forKey: item) as String? == old {
         entries.setObject(epoch as NSString, forKey: item)
       }
@@ -503,10 +499,14 @@
     /// page and scrolls to its old position.
     func restore(_ transition: ShellTransition, from state: Any, notes: [String] = []) {
       cancelRestore()
-      restoredNotes = notes
       tracker.recordRestoring(transition)
       restoredTransitionID = transition.id
       web.interactionState = state
+      if historyItems.count == notes.count {
+        for (item, note) in zip(historyItems, notes) {
+          entries.setObject(note as NSString, forKey: item)
+        }
+      }
       restoreTask = whenNothingBegins(while: { $0.tracker.restoring == transition }) {
         // WebKit did not accept the state, so only the address comes back.
         $0.restoreDidNotStart()
@@ -515,7 +515,6 @@
 
     private func restoreDidNotStart() {
       restoredTransitionID = nil
-      restoredNotes = []
       restoreTask = nil
       guard let transition = tracker.takeRestoring() else { return }
       repeatedLoads += 1
@@ -526,7 +525,6 @@
       restoreTask?.cancel()
       restoreTask = nil
       restoredTransitionID = nil
-      restoredNotes = []
       stepTask?.cancel()
       stepTask = nil
       steppingTo = nil
@@ -670,22 +668,22 @@
     /// back within a document begins none, and WebKit asks nothing.
     func goBack(gestureID: UInt64) {
       // A second request for the entry that a busy web process still goes to would load the page again.
-      guard innerBackItem == nil else {
+      if innerBackItem != nil {
+        endInnerBackLater()  // WebKit loses a question to a page that is just leaving.
         runtime?.settleBack(gestureID)
         return
       }
       settleBack()
       heedBack()
       noteUserRequest()
-      let item = web.backForwardList.backItem
+      let list = web.backForwardList
+      let (current, item) = (list.currentItem, list.backItem)
       committedURL = documentURL
       backGestureID = gestureID
+      if let current, let item, isInDocument(item) { innerBack = (current, item) }
       backNavigation = web.goBack()
-      if let item, isInDocument(item) {
-        innerBackItem = item
-        web.evaluateJavaScript("1") { [weak self] _, _ in
-          if self?.innerBackItem === item { self?.innerBackItem = nil }
-        }
+      if innerBack != nil {
+        endInnerBackLater()
         backNavigation = nil
       }
       guard backNavigation != nil else {
@@ -694,6 +692,19 @@
       }
       isBackUnasked = true
       backTask = whenBackIsDecided { $0.settleBack() }
+    }
+
+    /// Where Back within the page goes, until the web process has moved.
+    private var innerBackItem: WKBackForwardListItem? {
+      guard let innerBack, web.backForwardList.currentItem === innerBack.from else { return nil }
+      return innerBack.to
+    }
+
+    private func endInnerBackLater() {
+      let item = innerBack?.to
+      web.evaluateJavaScript("1") { [weak self] _, _ in
+        if self?.innerBack?.to === item { self?.innerBack = nil }
+      }
     }
 
     /// The entry belongs to the page on screen, which can make more of them with `pushState` or a jump.
@@ -862,9 +873,11 @@
         // Back and Forward have already moved the history here. Only `goBack` read it before.
         if action.navigationType != .backForward {
           committedURL = documentURL
+          if !documentEpoch.isEmpty { noteOwnEntries(of: documentEpoch) }
         } else if backNavigation == nil {
           committedURL = nil
         }
+        askedEntryURL = web.backForwardList.currentItem?.url
         let kind: ShellTransitionKind
         switch action.navigationType {
         case .backForward: kind = .back
@@ -879,7 +892,7 @@
             isReload: action.navigationType == .reload,
             hasActiveSession: runtime.coordinator.session(for: destinationID)?.isActive ?? false,
             isBackForward: action.navigationType == .backForward
-          )
+          ) || isFinishedJump(action)
         } else {
           isSameDocument = false
         }
@@ -896,6 +909,15 @@
         }
       }
       return .allow
+    }
+
+    /// A jump within the page can be over before this code gets its turn, and then the web view is at the
+    /// target already. Only the shell loads an address with a fragment again.
+    private func isFinishedJump(_ action: WKNavigationAction) -> Bool {
+      guard [.linkActivated, .other].contains(action.navigationType), let url = action.request.url
+      else { return false }
+      return url.fragment != nil && NavigationPolicy.isSameURL(web.url, url)
+        && tracker.shellLoad(of: url) == nil
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
@@ -982,10 +1004,11 @@
       let result = tracker.commit(navigationToken(navigation))
       if result.isDuplicate { return }
       lookTask?.cancel()
+      isEntryReplaced = askedEntryURL != web.url
       committedURL = web.url
       stoppedLoad = nil
       refusedReloads = 0
-      innerBackItem = nil
+      innerBack = nil
       hasPage = true
       cancelDialog()
       runtime?.didCommit(result.transition, on: self)

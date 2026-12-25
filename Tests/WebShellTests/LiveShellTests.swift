@@ -301,7 +301,9 @@
     @MainActor
     func testBackWithinAPageKeepsItsTextAndItsAddress() {
       live { base in
-        enum Past: CaseIterable { case loaded, reloaded, killed, released }
+        enum Past: CaseIterable {
+          case loaded, reloaded, opened, clicked, killed, released, returned
+        }
         for past in Past.allCases {
           let stage = try TestStage(base: base) {
             if past == .released { $0.maxActiveWebViews = 1 }
@@ -316,6 +318,16 @@
           case .reloaded:
             stage.web.evaluateJavaScript("location.reload()", completionHandler: nil)
             try await stage.until("reload") { stage.host.count("commit /p/home/a/part") == 1 }
+          case .opened:
+            // Without text in it, a link to the open page loads it again.
+            XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a/part")))
+          case .clicked:
+            // A link to the page's own address does so too.
+            try await stage.js("out.href = location.href; out.click(); return 0")
+            try await stage.until("reload") { stage.host.count("commit /p/home/a/part") == 1 }
+          case .returned:
+            try await stage.follow("/p/home/b")
+            try await stage.back(to: "/p/home/a/part")
           case .killed:
             stage.killWebProcess()
             try await stage.until("Retry") { stage.retryTabs.contains("home") }
@@ -356,6 +368,95 @@
           }
           try await stage.back(to: "/p/home")
         }
+      }
+    }
+
+    /// The server can answer a reload with another page, for example to sign in. Back from there leaves it.
+    @MainActor
+    func testAReloadThatEndsOnAnotherPageIsNoBackWithinAPage() {
+      let isSignedOut = TestFlag()
+      live(site: {
+        try LoopbackServer { path in
+          isSignedOut.value && path == "/p/home/a/part"
+            ? .init(status: 302, headers: ["Location": "/p/home/login"])
+            : .init(body: TestSite.page(String(path.dropFirst(3))))
+        }
+      }) { base in
+        let stage = try TestStage(base: base)
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/home/a")
+        try await stage.js("history.pushState(null, '', '/p/home/a/part'); return 0")
+        try await stage.until("the part") { stage.web.url?.path == "/p/home/a/part" }
+        isSignedOut.set(true)
+        stage.web.evaluateJavaScript("location.reload()", completionHandler: nil)
+        try await stage.ready("/p/home/login")
+        try await stage.type("name")
+        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+        stage.runtime.goBack(from: "home")
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/login")))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try await stage.ready("/p/home/login")
+        let text = await stage.typed
+        XCTAssertEqual(text, "name")
+        try await stage.back(to: "/p/home/a")
+      }
+    }
+
+    /// WebKit had dropped the page behind Back, so it loads again. The shell knows the new page before its
+    /// load ends, so text that is typed early keeps the tab too.
+    @MainActor
+    func testTextTypedWhileThePageBehindBackLoadsKeepsTheTab() {
+      live { base in
+        let stage = try TestStage(base: base) { $0.maxActiveWebViews = 1 }
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/home/a?picture")
+        try await stage.follow("/p/home/b")
+        stage.killWebProcess()  // A new process has no page in memory.
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        stage.runtime.recover("home")
+        try await stage.ready("/p/home/b")
+        stage.runtime.goBack(from: "home")
+        try await stage.until("the page") { stage.host.count("commit /p/home/a") == 2 }
+        try await stage.until("its script") {
+          await stage.peek("location.pathname + (window.p && p.ready)", seconds: 3) == "/p/home/atrue"
+        }
+        XCTAssertTrue(stage.web.isLoading)  // The picture is still on its way.
+        try await stage.type("unsaved")
+        try await stage.follow("/p/home/c")
+        stage.selectTab("guide")
+        try await stage.ready("/p/guide")
+        XCTAssertEqual(stage.runtime.activeViewCount, 2)
+        stage.selectTab("home")
+        stage.runtime.goBack(from: "home")
+        try await stage.until("Back") { await stage.peek("location.pathname") == "/p/home/a" }
+        let text = await stage.typed
+        XCTAssertEqual(text, "unsaved")
+      }
+    }
+
+    /// A jump within the page can be over before the shell answers WebKit's question about it. Then the
+    /// page is not on its way to another one.
+    @MainActor
+    func testAJumpWithinThePageLeavesTheAddressRight() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        for number in 1...20 {
+          stage.web.evaluateJavaScript("location.hash = '\(number)'", completionHandler: nil)
+          usleep(5_000)  // The app is busy, so its answer comes after the jump.
+          try await stage.until("the jump") { stage.web.url?.fragment == "\(number)" }
+          try await stage.js("history.pushState(null, '', '/p/home/\(number)'); return 0")
+          try await stage.until("the entry") {
+            stage.web.backForwardList.currentItem?.url.path == "/p/home/\(number)"
+          }
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/\(number)#end")))
+          XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"), "\(number)")
+          try await stage.until("the end") { await stage.peek("location.hash") == "#end" }
+        }
+        XCTAssertEqual(stage.host.count("commit"), 1)
       }
     }
 

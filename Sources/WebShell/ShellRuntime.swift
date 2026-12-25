@@ -489,7 +489,7 @@
 
       let id = host.destinationID
       if let transition {
-        host.noteEntries(of: transition.epoch, after: previous, kind: transition.kind)
+        host.noteEntries(of: transition.epoch, after: previous, isBack: transition.kind == .back)
         coordinator.noteHistory(host.documentsInHistory, for: id)
       }
       if let transition, transition.id == host.restoredTransitionID {
@@ -529,10 +529,17 @@
       coordinator.documentFinished(for: id)
       if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty {
         let isDoubtful = isDoubtful(host)
-        host.noteEntries(of: epoch, after: epoch, kind: nil)
-        coordinator.noteHistory(host.documentsInHistory, for: id)
+        noteHistory(of: epoch, on: host)
         if isDoubtful { repairScripts(on: host, epoch: epoch) }
       }
+    }
+
+    /// The current entry holds the document with this epoch. On the way to another page, WebKit's history
+    /// can name that one already.
+    private func noteHistory(of epoch: String, on host: WebViewHost) {
+      guard !host.isLeavingPage else { return }
+      host.noteEntries(of: epoch, after: epoch, isBack: false)
+      coordinator.noteHistory(host.documentsInHistory, for: host.destinationID)
     }
 
     /// The page on screen did not report under the name of its session, or its scripts can come from two
@@ -581,6 +588,12 @@
       let isResumed = coordinator.documentReported(
         report, for: host.destinationID, naming: host.documentEpoch)
       if isResumed { documentResumed(on: host) }
+      // WebKit had dropped the page behind Back, so the entry holds a new one.
+      if case .new(let epoch) = report, !host.showsUnknownDocument,
+        epoch == coordinator.session(for: host.destinationID)?.epoch
+      {
+        noteHistory(of: epoch, on: host)
+      }
       // Before the commit the page is not on screen yet, and `didCommit` does this.
       if case .back = report, coordinator.provisionalTransition(for: host.destinationID) == nil,
         isDoubtful(host)

@@ -274,7 +274,8 @@
 
   /// The pages of the live tests. `?old` connects with a message, as pages for 0.1.0 do; the others
   /// use `request`. `?late=ms` starts its script late, and the server answers `?slow` after three
-  /// seconds and `?never` after a minute. `p.type` edits as a user does.
+  /// seconds and `?never` after a minute. `?picture` has a picture that takes three seconds. `p.type`
+  /// edits as a user does.
   enum TestSite {
     static func page(_ title: String) -> String {
       """
@@ -344,7 +345,8 @@
         if name.hasPrefix("/p/") {
           let delay = path.hasSuffix("?slow") ? 3.0 : path.hasSuffix("?never") ? 60 : 0
           if delay > 0 { isAnsweringSlowly.set(true) }
-          return .init(body: page(String(name.dropFirst(3))), delay: delay)
+          let picture = path.hasSuffix("?picture") ? "<img src='/p/picture?slow'>" : ""
+          return .init(body: page(String(name.dropFirst(3))) + picture, delay: delay)
         }
         return .init(status: 404, body: "missing")
       }
