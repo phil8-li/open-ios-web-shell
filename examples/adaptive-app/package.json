@@ -13,7 +13,7 @@
     "stress": "node tests/run.mjs --stress"
   },
   "dependencies": {
-    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/0000000000000000000000000000000000000000",
-    "@phil8-li/open-ios-web-shell": "https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/0000000000000000000000000000000000000000"
+    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/b04d0f4884ffd5b347573ae1c07748378b5bc932",
+    "@phil8-li/open-ios-web-shell": "https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/6f41cf3a2fbf8b9b6cc974935adb589233198feb"
   }
 }
