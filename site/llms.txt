@@ -1,6 +1,6 @@
 # Open iOS Web Shell
 
-> Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript helpers validate messages between your web pages and the app.
+> Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
 
 ## Start here
 
@@ -11,10 +11,10 @@
 
 ## Facts
 
-1–5 native tabs · 2 protocol versions (v1 and v2) · 45 Node tests · 70 XCTest methods
+1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 239 XCTest methods
 
-- WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Authentication, message injection and persistent storage belong to the app.
-- @phil8-li/open-ios-web-shell: TypeScript helpers, Node.js 24+ for tests. The browser demo is not an iOS runtime.
+- WebShell: Swift 6, iOS 16+, UIKit and WKWebView. One trusted origin. Drafts can live in files. Sign-in, accounts and permissions belong to the app.
+- @phil8-li/open-ios-web-shell: page client at `./client`, message checks at the root entry, Node.js 24+ for tests. It is installed from GitHub, not from the npm registry. The browser demo is not an iOS runtime.
 
 ```sh
 git clone https://github.com/phil8-li/open-ios-web-shell.git
@@ -26,7 +26,10 @@ npm run typecheck && npm test
 ## Source and verification
 
 - [Browser demo](https://phil8-li.github.io/open-ios-web-shell/)
-- [Code and API examples](https://github.com/phil8-li/open-ios-web-shell#readme)
+- [Quick start](https://github.com/phil8-li/open-ios-web-shell#readme)
+- [API in Swift and TypeScript](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/API.md)
+- [Limits and error codes](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/LIMITS.md)
+- [Upgrade, turn off, go back](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/MIGRATION.md)
 - [Architecture](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/ARCHITECTURE.md)
 - [Tests and device checks](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TESTING.md)
 - [Contributing](https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md)

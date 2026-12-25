@@ -1,0 +1,60 @@
+# Changelog
+
+There are no tags and no npm releases. A version is a commit on `main`.
+
+## 0.2.0
+
+Text of a page survives Back, a released tab, a killed web process and, with file storage, a restart of the app. Pages can ask the app for something and get one answer. Code for 0.1.0 compiles without a change, and its pages work, with three exceptions: a repeated `action` without `seq`, a message over 1,114,112 bytes and a link with `download` are refused now. [How to upgrade and go back](docs/MIGRATION.md)
+
+### Added
+
+- **A page client:** `@phil8-li/open-ios-web-shell/client` with `createShellClient`, `ShellRequestError` and `textMetrics`. It connects the page, sends requests and saves drafts. [Guide](docs/CLIENT.md)
+- **Requests with one answer.** `RequestProvider` lets a page call methods of the app. A request can be cancelled and has 13 error codes. [Guide](docs/REQUESTS.md)
+- **Drafts of pages.** `ShellDraftOptions`, `DraftPersistence` and `FileDraftStorage`. Each draft has a revision, so a late save becomes a conflict and overwrites nothing. A limit refuses text and never deletes it. [Guide](docs/DRAFTS.md)
+- On `WebShellController`: `storedDrafts`, `draft(for:key:)`, `clearDraft(for:key:)`, `removeAllDrafts()` and `metrics`.
+- **Released tabs return** with their history and scroll position. A tab whose draft has all its text can be released. [Rules](docs/WEBVIEWS.md)
+- `draft.load` says in `stored` whether the text is on the disk or only in memory.
+- `NavigationProvider.didRefuseNavigation` with `NavigationRefusal` reports each refused load of a page, also a link of your own site that asks for a new window.
+- `NavigationProvider.didLosePage` says that the system ended the process of a page, and if text was lost with it. It comes before the page loads again.
+- `ShellOptions`: `drafts`, `requestProvider`, `websiteDataStore`, `recoversAutomatically`, `texts`. `Destination.symbolName`, `ShellDeepLink.keepsPage`, `NavigationPolicy.subframe`, `TextMetrics`.
+- Version 2 pages get a `rejected` message when the app did not act on one of their messages.
+- The commands `test:smoke`, `test:regression`, `test:integration`, `test:performance`, `test:stress`, `test:soak` and `test:compatibility`. `stress.mjs` has `--self-test` and `--minutes`.
+- Swift tests that run the shell with a real `WKWebView` on macOS, and [simulator tests](docs/COMPATIBILITY.md#what-was-tested) for the example app.
+- `Example/serve.mjs`. The example saves its notes, shares text, asks before it opens another site, and has a symbol for each tab. Its controls are at least 44 points high, and its text follows the text size of the user.
+- Pages for the [API](docs/API.md), [limits and errors](docs/LIMITS.md), [examples](docs/EXAMPLES.md), [migration](docs/MIGRATION.md), [compatibility](docs/COMPATIBILITY.md), [performance](docs/PERFORMANCE.md) and [troubleshooting](docs/TROUBLESHOOTING.md). A test checks their samples, links and names.
+
+### Changed
+
+- **A version 2 `action` without `seq` that repeats the last `revision` and `id` is refused.** Send `seq`.
+- A page message over 1,114,112 bytes is refused.
+- A link with `download` keeps the page and is reported. It replaced the page before.
+- **The `viewport` message counts only what covers the web view.** `width` and `height` are the size of the web view, and `top`, `right`, `bottom` and `left` are the part of the safe area inside it. The web view lies between the title bar and the tab bar, so these four are 0. In 0.1.0 a page that used them as padding had an empty band of 44 points at the top.
+- A tab stays in memory while a page behind Back holds text that no draft has. Text sent with a form (POST) does not count.
+- `requests` and `drafts` are capability names of the shell now. The page sees them only if the app has the provider.
+- A shared tab without a bridge returns to its last page, not to its first one.
+- A page that connects while the app is not active is told so.
+- The TypeScript model does what the Swift state machine does: loads can start while the app is inactive, the background ends only an unfinished recovery and Back, a new page clears focus and selection, and a process that ends during a load recovers to that address.
+- `dist/index.js` is 0.3% larger with gzip.
+
+### Fixed
+
+- After Back, the app refused all messages of a page. It keeps its bridge now.
+- In a shared web view, Back wrote the address of the page to the tab that the user left.
+- Text in a frame of the page did not keep its tab in memory.
+- A deep link to the open page reloaded it and lost typed text.
+- A deep link right after Back returned `true` and could leave the user on the page before.
+- When a link failed, the app refused the drafts of the page behind Retry, so text that was typed just before the link was lost.
+- A load that WebKit dropped without a report, for example after `window.stop()`, left the tab waiting for ever.
+- In quick navigations, a page could rarely start without its bridge and stay so. The shell keeps scripts in place while a load can commit, and loads a page that still has none, or the one of another load, again, once. Such a page never takes the session or the text of the other one. `metrics` counts both in `missingScripts` and `scriptRepairs`.
+- A draft over the message limit ended with `failed` and was sent again. It is `refused` with `limit: "entry-bytes"` now, like each draft that is too long.
+- A restored page with text could be released as if it were empty.
+- A shared page with unsaved text was replaced when it did not answer a tab change in time.
+- Retry after a killed web process lost the history and the scroll position. A scroll in the last 200 to 400 ms is still lost.
+- `recoveryState` named the wrong tab in a shared web view, and an older draft hid that newer text was lost. `getRecoveryState` of the model has the same correction.
+- A page that connected after the timeout stayed a web page for the app.
+- Frames with `srcdoc`, `about:blank` and `blob:` did not load.
+- The counter `staleEpochAccepts` of the model could not rise.
+
+## 0.1.0
+
+The first version: native tabs for a web app, one trusted origin, separate or shared web views, a bridge in versions 1 and 2, Retry, drafts of the app in memory, and TypeScript helpers with a model for tests.

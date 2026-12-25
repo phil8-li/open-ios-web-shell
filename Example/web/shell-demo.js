@@ -60,7 +60,7 @@
     return bytes;
   }
 
-  // Track epochs that already completed a handshake or were retired by pagehide/bfcache.
+  // Track epochs that already completed a handshake or were retired when their page ended.
   const handshakedEpochs = new Set();
   const retiredEpochs = new Set();
   let handshakeTimer = null;
@@ -151,9 +151,9 @@
           linkItem("./guide.html#back-check", "Open Guide #back-check", " (same-origin fragment)"),
           linkItem("./notes.html?from=deeplink#templates", "Deep-link preview: Notes #templates"),
           linkItem("./tasks.html?filter=open", "Deep-link preview: Open tasks"),
-          linkItem("./guide.html#popup-target", "Same-origin popup (target=\"_blank\")", null, { blank: true }),
-          linkItem("https://foreign.example", "Blocked external link (https://foreign.example)"),
-          linkItem("https://foreign.example/popup", "Blocked external popup (target=\"_blank\")", null, { blank: true }),
+          linkItem("./guide.html#popup-target", "Link of this site that asks for a new window", null, { blank: true }),
+          linkItem("https://foreign.example", "Blocked external link"),
+          linkItem("https://foreign.example/popup", "Blocked external link that asks for a new window", null, { blank: true }),
         ]),
       ]));
       wrap.appendChild(el("section", { className: "card", id: "viewport-section" }, [
@@ -204,17 +204,33 @@
         ]),
       ]));
     } else if (tab === "notes") {
-      wrap.appendChild(el("section", { className: "card", id: "latest" }, [
+      const notesSection = el("section", { className: "card", id: "latest" }, [
         el("h1", { textContent: "Draft editor" }),
-        el("p", { className: "muted", textContent: "Edit a separate note per tab. In shared-WebView mode, drafts stay in the bounded in-memory map (max 5 tabs; lost on real process restart)." }),
-        el("label", { for: "notes-draft", textContent: "Draft (notes — in page memory)" }),
-        el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", placeholder: "Capture field notes…", textContent: drafts.has("notes") ? getDraft("notes") : "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
-        el("p", { className: "muted", "data-draft-status": "", role: "status", textContent: "Max 65,536 UTF-8 bytes (page memory only)." }),
+        el("p", { className: "muted", textContent: "Each tab has its own note. In the app, this editor saves its draft with the page client, so the text survives a killed page and an app restart." }),
+        el("div", { className: "card", "data-draft-restore": "", hidden: true, role: "region", "aria-label": "Saved draft" }, [
+          el("p", { "data-draft-restore-text": "" }),
+          el("div", { className: "row" }, [
+            el("button", { type: "button", className: "primary", "data-draft-apply": "", textContent: "Use saved draft" }),
+            el("button", { type: "button", "data-draft-dismiss": "", textContent: "Keep current text" }),
+          ]),
+        ]),
+        el("div", { className: "card", "data-draft-conflict": "", hidden: true, role: "alert" }, [
+          el("p", { "data-draft-conflict-text": "" }),
+          el("div", { className: "row" }, [
+            el("button", { type: "button", className: "primary", "data-conflict-keep-saved": "", textContent: "Use saved draft" }),
+            el("button", { type: "button", "data-conflict-overwrite": "", textContent: "Replace saved draft" }),
+          ]),
+        ]),
+        el("label", { for: "notes-draft", textContent: "Draft (notes)" }),
+        el("textarea", { id: "notes-draft", "data-draft": "", "data-draft-tab": "notes", rows: "7", placeholder: "Capture offline field notes…", textContent: drafts.has("notes") ? getDraft("notes") : "Sample log:\n- North creek gauge: 1.4 m\n- Canopy visibility: high" }),
+        el("p", { className: "muted", "data-draft-status": "", role: "status", "aria-live": "polite", textContent: "Max 65,536 UTF-8 bytes (in page memory only, without the page client)." }),
         el("div", { className: "row" }, [
           el("button", { type: "button", "data-action": "open-sheet", "data-sheet-id": "note-info", textContent: "Note info sheet" }),
-          el("button", { type: "button", "data-action": "clear-drafts", textContent: "Clear in-memory drafts" }),
+          el("button", { type: "button", "data-share-note": "", hidden: true, textContent: "Share note" }),
+          el("button", { type: "button", "data-action": "clear-drafts", "data-clear-saved-draft": "", textContent: "Clear draft" }),
         ]),
-      ]));
+      ]);
+      wrap.appendChild(notesSection);
       wrap.appendChild(el("section", { className: "card", id: "templates" }, [
         el("h2", { textContent: "Deep-link anchor: Templates" }),
         el("ul", { className: "links" }, [
@@ -223,20 +239,27 @@
           linkItem("./#draft-section", "Back to Home draft"),
         ]),
       ]));
+      import("./notes-client.js")
+        .then((mod) => {
+          if (mod && typeof mod.attachNotesClient === "function") {
+            mod.attachNotesClient(notesSection, { tab: "notes", coversPage: false });
+          }
+        })
+        .catch(() => {});
     } else if (tab === "tasks") {
       const items = [
-        "Type a draft on Home, switch across all 5 tabs, and return.",
-        "Follow a same-origin link and a #fragment anchor.",
-        "Tap https://foreign.example and confirm it is blocked.",
+        "Type a draft on Home, open all 5 tabs, and return.",
+        "Follow a link to another page and a link within a page.",
+        "Tap the external link on Home and confirm that it is blocked.",
         "Start and cancel a swipe-back gesture without losing focus.",
-        "Confirm web tab bar stays visible until native v2 confirms chrome takeover.",
+        "Confirm that the web tab bar stays until the app shows its own.",
         "Trigger Retry after stopping and restarting the local server.",
       ];
       const list = el("ul", { className: "task-list" }, items.map((labelText, idx) => {
         const key = `task-${idx}`;
         const cb = el("input", { type: "checkbox", "data-task": key });
         cb.checked = checkedTasks.has(key);
-        return el("li", null, [el("label", null, [cb, labelText])]);
+        return el("li", null, [el("label", null, [cb, el("span", { textContent: labelText })])]);
       }));
       wrap.appendChild(el("section", { className: "card", id: "checklist" }, [
         el("h1", { textContent: "Verification checklist" }),
@@ -256,7 +279,7 @@
     } else {
       wrap.appendChild(el("section", { className: "card" }, [
         el("h1", { textContent: "Bridge & chrome diagnostics" }),
-        el("p", { className: "muted", textContent: "The bottom web tab bar hides only after a native v2 handshake grants chrome and delivers { type: \"chrome\", status: \"confirmed\" } on the active committed epoch." }),
+        el("p", { className: "muted", textContent: "The web tab bar at the bottom hides only after the app says that its own tab bar is on screen." }),
         el("dl", { className: "kv" }, [
           kvItem("Active tab", "activeTab", "settings"),
           kvItem("Epoch", "epoch", "none"),
@@ -719,6 +742,7 @@
     document.addEventListener("input", (event) => {
       const target = event.target;
       if (!(target instanceof HTMLTextAreaElement) || !target.hasAttribute("data-draft")) return;
+      if (target.dataset.clientManaged === "true") return;
       const tab = target.dataset.draftTab || state.activeTab;
       const result = saveDraftDetailed(tab, target.value);
       const panel = target.closest(".shared-panel") || document;
@@ -799,6 +823,7 @@
       } else if (action === "clear-drafts") {
         drafts.clear();
         for (const editor of document.querySelectorAll("textarea[data-draft]")) {
+          if (editor.dataset.clientManaged === "true") continue;
           editor.value = "";
         }
         pushLog("CLEARED in-memory drafts");
@@ -811,19 +836,15 @@
     handleNativeMessage(event.detail);
   });
 
-  // Drop active native peer and stop polling when entering bfcache or unloading so a
-  // restored document never retains chromeConfirmed on a retired epoch.
-  window.addEventListener("pagehide", () => {
-    retireNativeSession("pagehide");
+  // A page that can come back with Back keeps its session: the app knows its epoch again, and sends
+  // lifecycle, viewport and chrome anew.
+  window.addEventListener("pagehide", (event) => {
+    if (!event.persisted) retireNativeSession("pagehide");
   });
 
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted) return;
-    if (window.__webShellBridge && typeof window.__webShellBridge.epoch === "string") {
-      retiredEpochs.add(window.__webShellBridge.epoch);
-    }
-    retireNativeSession("bfcache-stale-epoch");
-    pushLog("BFCACHE restore: retired prior epoch, staying in plain web mode");
+    pushLog(`BACK: same page, same session (${state.mode})`);
     updateUI();
   });
 

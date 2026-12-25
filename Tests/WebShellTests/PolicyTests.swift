@@ -464,4 +464,41 @@ final class PolicyTests: XCTestCase {
       NavigationPolicy.deepLinkDestination(
         for: URL(string: "https://example.org/other")!, config: withoutRoot))
   }
+
+  func testEmbeddedFramesMayLoadWhatATrustedPageWrites() throws {
+    let config = try ShellConfig(
+      origin: "https://example.org",
+      destinations: [Destination(id: "home", title: "Home", path: "/")])
+    let allowed = [
+      "https://example.org/frame", "about:srcdoc", "about:srcdoc#part", "ABOUT:blank",
+      "about:blank?x", "about:srcdoc%23part", "about:blank%3Fx#part", "blob:https://example.org/6f0b6a34-0000",
+    ]
+    let refused = [
+      "https://foreign.example/", "about:config", "about:srcdocs", "about:srcdoc%2Fx", "blob:null/6f0b6a34",
+      "blob:https://foreign.example/6f0b6a34", "blob:https://example.org@foreign.example/x",
+      "data:text/html,x", "javascript:alert(1)", "file:///etc/hosts", "mailto:a@example.org",
+    ]
+    for raw in allowed {
+      XCTAssertTrue(NavigationPolicy.subframe(url: URL(string: raw), config: config).isAllowed, raw)
+    }
+    for raw in refused {
+      XCTAssertEqual(
+        NavigationPolicy.subframe(url: URL(string: raw), config: config),
+        .cancel(.untrustedOrigin), raw)
+    }
+    XCTAssertEqual(NavigationPolicy.subframe(url: nil, config: config), .cancel(.missingURL))
+    // The main frame keeps the strict rule.
+    XCTAssertFalse(
+      NavigationPolicy.action(
+        url: URL(string: "about:srcdoc"), targetFrameIsNil: false, config: config
+      ).isAllowed)
+  }
+
+  func testDestinationSymbolIsOptional() throws {
+    let json = #"[{"id":"a","title":"A","path":"/"},{"id":"b","title":"B","path":"/b","symbolName":"gear"}]"#
+    let tabs = try JSONDecoder().decode([Destination].self, from: Data(json.utf8))
+    XCTAssertEqual(tabs[0], Destination(id: "a", title: "A", path: "/"))
+    XCTAssertEqual(tabs[1], Destination(id: "b", title: "B", path: "/b", symbolName: "gear"))
+    XCTAssertEqual(ShellTexts().retry, "Page unavailable. Retry")
+  }
 }

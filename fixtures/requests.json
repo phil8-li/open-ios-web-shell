@@ -1,0 +1,473 @@
+{
+ "about": "One per-tab document of tab \"notes\" (tabs: home, notes), epoch \"e1\", capabilities navigation, requests and drafts, draft limit 32 bytes, memory only, clock fixed. Apply the steps in order. A reply matches when it contains every field shown; an error also has a non-empty message.",
+ "steps": [
+  {
+   "name": "hello",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-1",
+    "method": "shell.hello"
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "version": 2,
+     "lifecycle": "active",
+     "visible": true,
+     "methods": [
+      "echo"
+     ],
+     "limits": {
+      "messageBytes": 1114112,
+      "draftBytes": 32,
+      "concurrentRequests": 16
+     }
+    }
+   }
+  },
+  {
+   "name": "nothing stored yet",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-2",
+    "method": "draft.load",
+    "params": {
+     "key": "chat-42"
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "found": false,
+     "revision": 0
+    }
+   }
+  },
+  {
+   "name": "first save",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-3",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-42",
+     "text": "hello",
+     "base": 0
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "saved",
+     "revision": 1,
+     "stored": "memory"
+    }
+   }
+  },
+  {
+   "name": "a late save of other text",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-4",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-42",
+     "text": "late",
+     "base": 0
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "conflict",
+     "revision": 1,
+     "current": {
+      "text": "hello",
+      "revision": 1,
+      "savedAt": "2026-12-23T00:00:00Z",
+      "stored": "memory"
+     }
+    }
+   }
+  },
+  {
+   "name": "the same text again is not a conflict",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-5",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-42",
+     "text": "hello",
+     "base": 0
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "saved",
+     "revision": 1,
+     "stored": "memory"
+    }
+   }
+  },
+  {
+   "name": "next save",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-6",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-42",
+     "text": "hello world",
+     "base": 1,
+     "clean": true
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "saved",
+     "revision": 2,
+     "stored": "memory"
+    }
+   }
+  },
+  {
+   "name": "load",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-7",
+    "method": "draft.load",
+    "params": {
+     "key": "chat-42"
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "found": true,
+     "text": "hello world",
+     "revision": 2,
+     "savedAt": "2026-12-23T00:00:00Z",
+     "stored": "memory"
+    }
+   }
+  },
+  {
+   "name": "33 bytes, 11 characters",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-8",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-42",
+     "text": "草草草草草草草草草草草",
+     "base": 2
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "refused",
+     "revision": 2,
+     "limit": "entry-bytes",
+     "size": 33,
+     "max": 32
+    }
+   }
+  },
+  {
+   "name": "the stored text did not change",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-9",
+    "method": "draft.load",
+    "params": {
+     "key": "chat-42"
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "found": true,
+     "text": "hello world",
+     "revision": 2,
+     "savedAt": "2026-12-23T00:00:00Z",
+     "stored": "memory"
+    }
+   }
+  },
+  {
+   "name": "another document has its own draft",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-10",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-43",
+     "text": "second",
+     "base": 0
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "saved",
+     "revision": 1,
+     "stored": "memory"
+    }
+   }
+  },
+  {
+   "name": "sent",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-11",
+    "method": "draft.remove",
+    "params": {
+     "key": "chat-42"
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "revision": 3
+    }
+   }
+  },
+  {
+   "name": "a late save cannot bring it back",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-12",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-42",
+     "text": "hello world!",
+     "base": 2
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "conflict",
+     "revision": 3,
+     "current": null
+    }
+   }
+  },
+  {
+   "name": "load after remove",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-13",
+    "method": "draft.load",
+    "params": {
+     "key": "chat-42"
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "found": false,
+     "revision": 3
+    }
+   }
+  },
+  {
+   "name": "a new text after remove",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-14",
+    "method": "draft.save",
+    "params": {
+     "key": "chat-42",
+     "text": "next",
+     "base": 3
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "status": "saved",
+     "revision": 4,
+     "stored": "memory"
+    }
+   }
+  },
+  {
+   "name": "a tab of another web view",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-15",
+    "method": "draft.save",
+    "params": {
+     "key": "",
+     "tab": "home",
+     "text": "x",
+     "base": 0
+    }
+   },
+   "reply": {
+    "ok": false,
+    "error": {
+     "code": "invalid"
+    }
+   }
+  },
+  {
+   "name": "no base",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-16",
+    "method": "draft.save",
+    "params": {
+     "key": "",
+     "text": "x"
+    }
+   },
+   "reply": {
+    "ok": false,
+    "error": {
+     "code": "invalid"
+    }
+   }
+  },
+  {
+   "name": "an old document",
+   "request": {
+    "version": 2,
+    "epoch": "e0",
+    "type": "request",
+    "id": "c-17",
+    "method": "draft.load",
+    "params": {
+     "key": ""
+    }
+   },
+   "reply": {
+    "ok": false,
+    "error": {
+     "code": "stale-document"
+    }
+   }
+  },
+  {
+   "name": "a reserved name that does not exist",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-18",
+    "method": "draft.export",
+    "params": {}
+   },
+   "reply": {
+    "ok": false,
+    "error": {
+     "code": "unsupported"
+    }
+   }
+  },
+  {
+   "name": "a method the app does not have",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-19",
+    "method": "share",
+    "params": {}
+   },
+   "reply": {
+    "ok": false,
+    "error": {
+     "code": "unsupported"
+    }
+   }
+  },
+  {
+   "name": "a method of the app",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "id": "c-20",
+    "method": "echo",
+    "params": {
+     "n": 1
+    }
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "n": 1
+    }
+   }
+  },
+  {
+   "name": "no id",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "request",
+    "method": "echo",
+    "params": {}
+   },
+   "reply": {
+    "ok": false,
+    "error": {
+     "code": "invalid"
+    }
+   }
+  },
+  {
+   "name": "cancel something that ended",
+   "request": {
+    "version": 2,
+    "epoch": "e1",
+    "type": "cancel",
+    "id": "c-20"
+   },
+   "reply": {
+    "ok": true,
+    "value": {
+     "cancelled": false
+    }
+   }
+  }
+ ]
+}

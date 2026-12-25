@@ -1,176 +1,125 @@
 # Architecture
 
-## Source of truth
+How the parts fit together, who owns what, and what must always be true. Names are explained in the [API](API.md).
 
-Start in `Sources/WebShell/`, `Example/App/`, and `src/index.ts`:
+## Data flow
 
-- [WebOrigin.swift](../Sources/WebShell/WebOrigin.swift) — Canonical HTTPS (and debug-only loopback HTTP) origin parsing, non-loopback FQDN/TLD validation, raw authority credential/backslash rejection, and effective-port comparison.
-- [ShellConfig.swift](../Sources/WebShell/ShellConfig.swift) — Trusted primary origin, optional `allowedOrigins` allowlist, and 1–5 destination configuration (`webOrigin`, `permits(_:)`, `Invalid: LocalizedError`).
-- [NavigationPolicy.swift](../Sources/WebShell/NavigationPolicy.swift) — Platform-neutral navigation action, redirect chain, popup (`target="_blank"`), deep-link resolution, main-frame/subframe response, same-document fragment/back-forward detection, cancellation-error filtering, and retry-URL policy.
-- [BridgeProtocol.swift](../Sources/WebShell/BridgeProtocol.swift) — Platform-neutral v1/v2 version negotiation, JSON-safe bootstrap script generation, `BridgeFrameInfo` validation, and `BridgeSession` (epoch, monotonic `seq`, duplicate handshake rejection, `"navigated"` ack, opt-in v2 `"chrome"` takeover confirmation, `"lifecycle"` payloads, timeout fallback, payload-free `BridgeDiagnostics`).
-- [ShellCoordinator.swift](../Sources/WebShell/ShellCoordinator.swift) — Platform-neutral transition state machine (`begin`, `ready`, `commit`, `cancel`), provisional-vs-committed epoch isolation, single-step back gesture tracking, native-confirmed chrome takeover gating, recovery and mid-recovery interruption handling, `ShellDraftStore` (`saveWithResult`, 65,536 UTF-8 byte cap, 5-entry cap, empty-ID rejection), `ShellRecoveryState` (recoverable process vs. unrecoverable memory distinction), `ProvisionalNavigationTracker`, `ShellRect.keyboardOverlap`, `ShellViewport`, observer/view accounting, and deterministic replay harness (`ShellReplayEvent` / `ShellReplayReport`).
-- [Providers.swift](../Sources/WebShell/Providers.swift) — Opt-in `ShellOptions`, `BridgeProvider`, `ThemeProvider` (`ShellTheme`), `NavigationProvider` (`NavigationContext`, `didRequestExternalURL`), `HapticProvider` (`HapticStyle`), and `SheetProvider` (`SheetDetent`).
-- [WebShell.swift](../Sources/WebShell/WebShell.swift) — iOS-only `WebShellController` (`UITabBarController` subclass) returned by `makeWebShell(_:)` and `makeWebShell(_:options:)`, supporting per-tab (default) and opt-in shared `WKWebView` modes, provisional bootstrap scripts staged in `didStartProvisionalNavigation` (falling back to the allowed main-frame action URL when `WKWebView.url` is `nil`), single-consumption main-frame response cancellation, `WKUIDelegate` popup/dialog handling, token-tracked observer teardown, `openDeepLink(_:)`, host-managed draft storage (`saveDraft`/`saveDraftResult`/`draft`/`clearDraft`), `recoveryState(for:)`, and memory-warning eviction of clean inactive hosts (tabs where a keyboard has appeared are treated as potentially holding a draft).
-- [src/index.ts](../src/index.ts) — Single-file TypeScript bridge validation, v1/v2 negotiation, capability and monotonic `seq` enforcement, handshake controller with timeout/web fallback, `"navigated"` acknowledgement, origin parity helpers, bounded warm tab state store (`setDetailed`, `peek`, `"json-entry"` default and `"utf8-draft"` parity mode), opt-in v2 `"chrome"` event, deterministic shell lifecycle controller with true per-tab committed session isolation (`saveDraftDetailed`, `getRecoveryState`, `evictCleanInactive`), replay engine, and injectable lifecycle test harness.
+```text
+ page in WKWebView                            app
+ ─────────────────                            ───────────────────────────────────────────────
+ ./client  ── request ─────────────────────►  WebViewHost ─► ShellRuntime ─► RequestCenter
+           ◄─ one answer ───────────────────                                   ├─► RequestProvider (your code)
+                                                                               └─► DraftBook ─► DraftWriter ─► DraftPersistence
+ ./client  ── navigated, action, haptic ───►  WebViewHost ─► ShellRuntime ─► ShellCoordinator ─► providers (your code)
+           ◄─ navigate, viewport, chrome …──
+ shell's script ── new, back, edited ──────►  WebViewHost ─► ShellRuntime ─► ShellCoordinator
+ (own content world)
 
-The offline demo (`Example/App/Demo.swift` + `Example/web/`) guards loopback HTTP under `#if DEBUG`, falls back to canonical HTTPS in Release, and serves 5 zero-account, zero-network offline destinations.
+ WebShellController (UITabBarController) ◄── ShellStage ── ShellRuntime
+```
 
-## Transition & lifecycle state diagrams
+1. A tab appears. `WebShellController` tells `ShellRuntime`, which asks `ShellCoordinator` what to do: show, load, or stay.
+2. A load begins with a new epoch. `WebViewHost` puts the bridge and the shell's script into the new page before the page's own scripts.
+3. WebKit commits the page. Until then the old page and its session stay valid, so a cancelled load changes nothing.
+4. The shell's script says which document is on screen. The page connects with `shell.hello` or, for version 1 and older pages, with `handshake`.
+5. From then on each message is checked: trusted main frame, then document, version, capability, number, visibility.
 
-Both modes separate **provisional** (in-flight) navigation from **committed** document state. A provisional navigation carries its own `(transitionId, provisionalEpoch)`. `begin` never mutates or invalidates the committed epoch, `commit` promotes only a matching `(transitionId, epoch)` atomically (dropping duplicates and stale epochs), and `cancel` discards only provisional state while keeping the committed epoch, focus, and drafts intact.
+## Files
 
-### 1. Shared WKWebView mode (`sharedWebView: true`)
+| File in `Sources/WebShell` | Job |
+| --- | --- |
+| `WebOrigin`, `ShellConfig`, `NavigationPolicy` | What may load. No state, no WebKit. |
+| `BridgeProtocol` | Versions, the start script, and `BridgeSession`: the state of one document |
+| `ShellCoordinator` | The state machine: tabs, loads, Back, text state, release. A value type without callbacks. |
+| `ShellRuntime` | Owns the web views and carries out what the coordinator says. Timers, recovery, release and return. |
+| `WebViewHost` | One `WKWebView` with its delegates and message handlers |
+| `DocumentScripts` | The shell's own script. Page code cannot see or call it. |
+| `WebShell` | `WebShellController`: tab bar, Retry, dialogs, keyboard. The only file with UIKit. |
+| `RequestTypes`, `RequestCenter` | Requests: checks, one answer, cancellation |
+| `DraftPersistence`, `DraftBook`, `DraftWriter`, `FileDraftStorage` | Drafts: the contract, revisions and limits in memory, one write at a time for each draft, files |
+| `Providers`, `TextMetrics` | The protocols and options of the app; sizes of a text |
+
+| File in `src` | Job |
+| --- | --- |
+| `client.ts` | The page client: connect, requests, drafts. Imports `index.ts`. |
+| `index.ts` | Message checks, handshake, URL rules, and the model of the coordinator for tests |
+
+`tsc` writes both to `dist/`, which is committed, because an install from GitHub has no build step.
+
+## Who owns what
+
+| Thing | Owner |
+| --- | --- |
+| Which page may load, sign-in, accounts, permissions | The app |
+| Text on screen | The page, until a save has an answer |
+| Text after `memory` | The app process |
+| Text after `disk` | The storage that the app chose, and its folder for each account |
+| When a draft is sent or deleted | The user, through the page or the app. Never the shell. |
+| Web views, their processes and history | The shell |
+| The epoch | `BridgeProvider.makeEpoch()`, or a random UUID |
+
+## Life of a page
 
 ```mermaid
 stateDiagram-v2
-    [*] --> ColdStart
-    ColdStart --> Provisional : begin(tab, t1, e1)
-    Provisional --> Ready : ready(t1, e1)
-    Provisional --> Committed : cancel(t1, e1) [restore committed script & epoch]
-    Provisional --> ColdStart : fail / cancel (no prior commit)
-    Ready --> Committed : commit(t1, e1) [promote e1; drop dup/stale]
-    Ready --> Committed : cancel(t1, e1) [discard provisional only]
-
-    state Committed {
-        [*] --> HandshakePending
-        HandshakePending --> NativeActive : handshake accepted (v1/v2)
-        HandshakePending --> WebFallback : timeout / unsupported / aborted
-        NativeActive --> ChromeConfirmed : v2 + "chrome" + chrome:confirmed
-        ChromeConfirmed --> NativeActive : chrome:released / epoch rotate
-        NativeActive --> BackGesture : beginBackGesture()
-        ChromeConfirmed --> BackGesture : beginBackGesture()
-        BackGesture --> BackGesture : reject concurrent back (<= 1 step)
-        BackGesture --> Committed : cancelBackGesture() [keep focus & epoch]
-        BackGesture --> NativeActive : commitBackGesture() [pop <= 1]
-    }
-
-    Committed --> PendingAck : native tab switch (navigate + seq)
-    PendingAck --> Committed : navigated ack (matching tab & seq)
-    PendingAck --> Provisional : ack timeout [load destination URL]
-    Committed --> Committed : web navigate [sync tab, no echo]
-
-    Committed --> Terminated : WebContentProcessDidTerminate\n[invalidate session, revoke chrome]
-    Provisional --> Terminated : WebContentProcessDidTerminate\n[revoke chrome, clear provisional]
-    PendingAck --> Terminated : WebContentProcessDidTerminate
-    Terminated --> Recovering : beginRecovery(tR, eR)\n[restore lastCommittedURL + draft]
-    Recovering --> Ready : ready(tR, eR)
-    Recovering --> Provisional : interrupted by tab switch / deep link\n[supersede tR; reject late tR callbacks]
-    Recovering --> Terminated : interrupted by 2nd termination\n[supersede tR; revoke chrome]
-    Recovering --> BackgroundPaused : interrupted by background
-    BackgroundPaused --> Recovering : foreground resume -> beginRecovery
+    [*] --> Empty
+    Empty --> Loading : the tab appears
+    Loading --> OnScreen : commit
+    Loading --> OnScreen : cancel, the old page stays
+    Loading --> Retry : failure, no old page
+    OnScreen --> Loading : link, deep link, reload
+    OnScreen --> Suspended : another page in the same tab
+    Suspended --> OnScreen : Back, same epoch and session
+    OnScreen --> Hidden : another tab
+    Hidden --> OnScreen : same page
+    Hidden --> Released : over the tab limit or memory warning, no unsaved text
+    Released --> Loading : the tab appears, with its history
+    OnScreen --> Retry : WebKit ended the process
+    Hidden --> Retry : WebKit ended the process
+    OnScreen --> Retry : a link failed, the page stays behind Retry and can save
+    Retry --> OnScreen : deep link to that page
+    Retry --> Loading : tap, or recoversAutomatically
 ```
 
-ASCII summary (for plain-text viewers):
+With `sharedWebView` there is one page. A tab change sends `navigate` and waits for `navigated`. Without an answer, the shell [loads the tab's address or keeps the page](WEBVIEWS.md#a-page-that-does-not-answer).
 
-```text
-[ColdStart] --begin(t1,e1)--> [Provisional] --ready--> [Ready] --commit--> [Committed (e1)]
-                                    |                     |                      |  ^
-                                    +---cancel------------+---(keep old e0)------+  |
-                                                                                    |
-  Inside [Committed]:                                                               |
-    HandshakePending --handshake(v1/v2)--> NativeActive --chrome:confirmed(v2)--> ChromeConfirmed
-           |                                    |  ^                                    |
-     timeout/abort                              |  +----chrome:released / reload--------+
-           v                                    |
-      WebFallback (web chrome visible)          +--beginBackGesture--> [BackGesture]
-                                                                         |--cancel--> keep focus/epoch
-                                                                         +--commit--> pop <= 1 level
+**Text state.** For each tab the coordinator knows one of four states: no text, `edited`, `saved` (a draft has it, but the page may hold more) and `covered` (the page said that the draft is all). An edit always leads to `edited`. Only no text and `covered` allow a release, for the page on screen and for each page behind Back.
 
-  Tab switch (shared mode):
-    Committed --navigate(tab,seq)--> PendingAck --navigated(tab,seq)--> Committed (no reload)
-                                         +--ack timeout--> begin(load URL) -> Provisional
-    Web-initiated navigate(tab): sync native selected tab without re-emitting navigate (no echo).
+## Invariants
 
-  Termination & recovery:
-    Any active state --WebContent terminated--> Terminated (session invalid, chrome = false)
-      --beginRecovery(tR,eR)--> Recovering --ready/commit--> Committed (eR, draft preserved)
-                                    |
-                                    +--interrupted (switch / deep link / bg / 2nd terminate)
-                                       -> tR superseded; late callbacks for tR/eR rejected.
-```
+Each one has tests. Do not change one without a reason that you write down.
 
-### 2. Per-Tab WKWebView mode (`sharedWebView: false`, default)
+1. An epoch names one document. A session accepts messages of its own document only. Only a document that the same web view suspended can resume its session. One that the shell forgot gets a new session under its own epoch, and connects again.
+2. A page that may hold unsaved text is never released, reloaded or replaced by the shell. Only a link, Back or a deep link to another address does that.
+3. Every message that asks for an answer gets one answer. After `cancelled` or `closed`, a late result of the app is dropped. A draft request that arrived gets its true result, also from the page behind Retry.
+4. `disk` appears only after the storage confirmed that text. `memory` appears only while the app holds it.
+5. A refused or conflicting save changes nothing, and no limit removes another draft.
+6. A revision of a draft is never used twice while the shell lives.
+7. A file that the shell could not read stays: after a failed `load` the storage is not written, and a page cannot change a stored draft that is over the limits.
+8. The shell never sends a stored draft and never repeats a request.
+9. No error, notice, counter or log contains the text of a draft, parameters or values.
+10. Each table has a limit. `teardown()` leaves no web view, timer or observer. No tab waits for ever for a load that WebKit did not begin.
+11. The trusted-origin rule runs before any code of the app, and frame data comes from WebKit, never from the message.
+12. A new option is off by default. Exported names, enum cases and messages of older versions stay.
 
-Each configured destination (1–5) has an independent slot lazily instantiated on first visit, with its own `WKWebView`, back/forward stack, `BridgeSession`, and `lastCommittedURL`. All tabs share one `WKWebsiteDataStore.nonPersistent()` store.
+## Why it is like this
 
-```mermaid
-stateDiagram-v2
-    [*] --> Unloaded : lazy slot (0 active views)
-    Unloaded --> Provisional : tab selected -> create host + begin(t1, e1)
-    Provisional --> Ready : ready(t1, e1)
-    Provisional --> ActiveCommitted : cancel(t1, e1) [prior commit preserved]
-    Ready --> ActiveCommitted : commit(t1, e1)
+| Decision | Instead of | Because |
+| --- | --- | --- |
+| A page from Back gets its old session | A new epoch | Pages that exist today keep working without new code |
+| Release a tab and load it again with its history | Move it to an empty page | In a trial the empty pages kept 280 MB in 5 processes, a release kept 77 MB in 1 |
+| New message types in version 2 | A version 3 | An old page would treat an app with only version 3 as unknown |
+| A save names the revision that it replaces | The last save wins | A late save of old text replaced newer text |
+| One file for each draft | A database, or one file for all | At most 1,000 small records, and one save writes one record |
+| `F_BARRIERFSYNC` | `F_FULLFSYNC` | It keeps the order on the disk and took 1.9 ms in place of 5.2 ms in a trial. A power cut can lose the newest save. |
+| UIKit behind `ShellStage` | One class | The tests run the real runtime with a real web view on macOS |
+| `didRefuseNavigation` | More calls of `didRequestExternalURL` | Apps open a browser there, so a redirect without a tap would leave the app |
 
-    ActiveCommitted --> InactiveCommitted : user selects another tab\n[gate UI-affecting msgs]
-    InactiveCommitted --> ActiveCommitted : user returns to tab\n[preserve history & draft]
-    InactiveCommitted --> Evicted : memory warning (clean inactive slot)
-    Evicted --> Provisional : tab selected again -> reload lastCommittedURL
+## Security
 
-    ActiveCommitted --> BackGesture : beginBackGesture()
-    BackGesture --> ActiveCommitted : cancelBackGesture() / commitBackGesture() (<= 1)
-
-    ActiveCommitted --> Terminated : WebContentProcessDidTerminate\n[invalidate slot session, revoke chrome]
-    InactiveCommitted --> Terminated : WebContentProcessDidTerminate
-    Terminated --> Recovering : beginRecovery(tR, eR)
-    Recovering --> Ready : ready(tR, eR)
-    Recovering --> InactiveCommitted : user switches away\n[tR superseded; late callback rejected]
-    Recovering --> Terminated : 2nd termination [tR superseded]
-```
-
-ASCII summary (per-tab mode):
-
-```text
-[Unloaded] --select tab--> [Provisional] --ready--> [Ready] --commit--> [ActiveCommitted]
-                                 |                     |                    |        ^
-                                 +-------cancel--------+--(keep old e0)-----+        |
-                                                                          select    return
-                                                                           other     to tab
-                                                                            tab      |
-                                                                             v       |
-                                                                        [InactiveCommitted]
-                                                                             |
-                                                             memory warning  | (clean only)
-                                                                             v
-                                                                         [Evicted] --select--> reload
-
-  Visibility gating:
-    Inactive/background tabs cannot hijack active navigation or dispatch UI-affecting
-    messages (navigate, menu, action, haptic, sheet).
-
-  Termination & recovery:
-    Active/Inactive --terminated--> Terminated (session invalid, chrome = false)
-      --beginRecovery(tR,eR)--> Recovering --ready/commit--> ActiveCommitted
-      --interrupted (tab switch / deep link / bg / 2nd termination)--> supersede tR
-```
-
-## Native-confirmed chrome takeover
-
-Web controls (such as a bottom web tab bar) remain visible by default across plain browsers, protocol v1, handshake timeout, fallback, and termination. A web page may hide its own navigation controls **only** when all of the following hold on the active committed epoch:
-
-1. Negotiated protocol version is `v2`.
-2. The `chrome` capability was negotiated and granted.
-3. Native explicitly sent `{ type: "chrome", status: "confirmed", version: 2, epoch, seq }` after handshake completion.
-
-Takeover immediately reverts to `false` (restoring web controls) on `chrome: "released"`, `invalidate()`, epoch rotation / new document load, handshake timeout, fallback, or WebContent process termination.
-
-## Parity rules (Swift and TypeScript)
-
-- **`isSameDocumentNavigation`:** When `!isReload && hasActiveSession` and scheme, host, effective port, path, and query match (case-insensitive scheme/host, normalized default ports): `#a -> #b` and `no-frag -> #b` return `true`; `#a -> no-frag` returns `true` only when `isBackForward == true` (so a plain link to the base page still loads); identical URL + fragment returns `false`.
-- **Deep links:** Must pass the trusted origin allowlist (`webOrigin` or `allowedOrigins`). Rejects paths containing `..`, `.`, `//`, `%2F`, `%5C`, or control characters before matching. Matches the longest destination path on a segment boundary (e.g. `/guide` matches `/guide`, `/guide/`, `/guide/x`, not `/guides`). Falls back to a configured root `/` destination if present, otherwise returns `nil` / `null`.
-- **Keyboard and viewport:** v2 `viewport` carries `keyboard` overlap against web view bounds (`0...16384`) and safe-area `top/right/bottom/left` (`0...1000`); `ShellViewport.effectiveBottomInset` exposes `max(safeArea.bottom, keyboard)`. When v2 + `viewport` is negotiated, native sends `viewport` only. Legacy `insets` (`bottom` = keyboard overlap clamped to `0...1000`) is sent only when `viewport` is unavailable, avoiding double safe-area padding on existing v1 pages.
-- **Origin authority hygiene:** Both Swift `WebOrigin` and TypeScript `isValidOrigin` reject raw authority credentials (`@`), backslashes (`\`), raw percent escapes (`%`) inside authorities (encoded path/query/hash remain valid), ASCII control characters, spaces, and empty ports.
-
-## Security boundary
-
-- **Host ownership:** The native app owns its trusted origin(s), message handler registration, bootstrap script injection, authentication, account storage, persistent drafts, permissions, and device operations (haptics, sheets, alerts).
-- **Zero generic bridge surface:** Neither Swift nor TypeScript exposes generic `eval`, `Function`, arbitrary script execution, auth-token/cookie access, authorization headers, or raw request/response body APIs. Structured v2 requests are strictly allowlisted opaque messages (`haptic`, `sheet`, `viewport`, `chrome`).
-- **Fail-closed frame and origin validation:** JavaScript checks are advisory and never establish native trust. Native `NavigationPolicy` always runs before any opt-in `NavigationProvider`. Inbound `WKScriptMessage` deliveries validate `isMainFrame`, request URL, and security origin (`BridgeFrameInfo`); non-main-frame and untrusted-origin messages are rejected as `.untrustedFrame`.
-- **Loopback restriction:** HTTP loopback (`localhost`, `127.0.0.1`, `[::1]`) requires explicit `allowLoopback: true` and must stay confined to `#if DEBUG` builds.
-- **Observer and view lifetime:** NotificationCenter observers (keyboard, `UIApplication` lifecycle) and KVO (`canGoBack`) are token-tracked and removed deterministically on `teardown()` and `deinit`. `WKUIDelegate` returns `nil` from `createWebViewWith` so unmanaged `WKWebView` instances cannot accumulate.
-- **Persistence:** `createWarmTabStateStore` is a bounded in-memory LRU (default `maxTabs: 5`, `maxEntryBytes: 65536`), never a persistence engine. Apps persisting snapshots must store only approved drafts, scope them to account and origin, clear on sign-out, and never store credentials or bridge epochs.
-
-## Composition
-
-[Open Design System](https://github.com/phil8-li/open-design-system) — Optional theme tokens must not become a requirement for a web host. Theme token values are validated to reject control characters and unsafe CSS constructs (`;`, `{`, `}`, `url(`, `expression(`).
-
-Treat the exported contract as the integration point. Keep optional adapters separate from the core. A breaking change needs a migration example and a way to read existing data.
+- The app is the trusted side. Checks in TypeScript help the page and protect nothing.
+- A page gets no general way to run code, read cookies or open files. It can send only the messages of the [bridge](API.md#capabilities) and call the methods that your `RequestProvider` lists.
+- Pages of all `allowedOrigins` can use the bridge. Frames inside a page cannot.
+- The policy covers pages and frames, not images, scripts and requests inside a page. Use a content security policy.
+- Loopback HTTP needs `allowLoopback: true`. Keep it inside `#if DEBUG`.
+- Theme values from the app are checked before the root entry gives them to a page.

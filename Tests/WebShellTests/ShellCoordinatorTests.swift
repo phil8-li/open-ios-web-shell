@@ -830,6 +830,31 @@ final class ShellCoordinatorTests: XCTestCase {
     XCTAssertEqual(viewport.effectiveBottomInset, 253)
   }
 
+  /// A page adds these values as padding. A bar that lies outside of the web view must not count.
+  func testOnlyTheSafeAreaThatCoversTheWebViewIsReported() {
+    let page = ShellRect(x: 0, y: 0, width: 402, height: 760)
+    let portrait = BridgeInsets(top: 44, right: 0, bottom: 83, left: 0)
+    func insets(_ web: ShellRect, _ safeArea: BridgeInsets, _ page: ShellRect) -> [Double] {
+      let covered = web.coveredInsets(in: page, safeArea: safeArea)
+      return [covered.top, covered.right, covered.bottom, covered.left]
+    }
+    // This is where the controller puts it: between the title bar and the tab bar.
+    let inside = ShellRect(x: 0, y: 44, width: 402, height: 633)
+    XCTAssertEqual(insets(inside, portrait, page), [0, 0, 0, 0])
+    XCTAssertEqual(insets(page, portrait, page), [44, 0, 83, 0], "It fills the page")
+    let lower = ShellRect(x: 0, y: 20, width: 402, height: 740)
+    XCTAssertEqual(insets(lower, portrait, page), [24, 0, 83, 0], "Partly under the title bar")
+
+    let wide = ShellRect(x: 0, y: 0, width: 874, height: 402)
+    let landscape = BridgeInsets(top: 32, right: 62, bottom: 53, left: 62)
+    XCTAssertEqual(
+      insets(ShellRect(x: 62, y: 32, width: 750, height: 317), landscape, wide), [0, 0, 0, 0])
+    XCTAssertEqual(insets(wide, landscape, wide), [32, 62, 53, 62])
+    XCTAssertEqual(
+      insets(ShellRect(x: 0, y: 0, width: 402, height: 30), portrait, page), [30, 0, 0, 0],
+      "Never more than the web view")
+  }
+
   func testRepeatedViewportAndInsetValuesAreSentOnce() throws {
     var shell = try connectedShell(.perTab)
     let safeArea = BridgeInsets(top: 59, right: 0, bottom: 34, left: 0)

@@ -46,10 +46,18 @@
   box-sizing: border-box;
 }
 
+/* iOS only: 1rem follows the text size of the user (Dynamic Type). On a Mac this font has 13px. */
+@supports (font: -apple-system-body) and (-webkit-touch-callout: none) {
+  html {
+    font: -apple-system-body;
+  }
+}
+
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   line-height: 1.5;
+  overflow-wrap: anywhere; /* long words such as #popup-target, with large text */
   background: var(--bg);
   color: var(--text);
   padding-top: var(--webshell-top);
@@ -63,6 +71,9 @@ body[data-chrome-taken-over="true"] {
 }
 
 .skip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   position: absolute;
   left: -9999px;
 }
@@ -96,7 +107,7 @@ header.topbar {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
-  font-size: 0.78rem;
+  font-size: 0.85rem;
 }
 
 .badge {
@@ -184,6 +195,7 @@ button,
 .btn-link {
   font: inherit;
   font-size: 0.9rem;
+  min-height: 44px;
   padding: 0.45rem 0.8rem;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -191,7 +203,11 @@ button,
   color: var(--text);
   cursor: pointer;
   text-decoration: none;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+}
+button[hidden] {
+  display: none;
 }
 button.primary {
   background: var(--accent);
@@ -209,12 +225,17 @@ input:focus-visible {
 a {
   color: var(--accent);
 }
+/* A finger needs 44px, also for a link in a list. */
+main a:not(.btn-link) {
+  display: inline-block;
+  min-height: 44px;
+  padding-block: 0.65rem;
+}
 
 ul.links {
   margin: 0.25rem 0 0;
   padding-left: 1.2rem;
   display: grid;
-  gap: 0.35rem;
 }
 
 .task-list {
@@ -222,19 +243,52 @@ ul.links {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 0.45rem;
 }
 .task-list label {
   display: flex;
-  gap: 0.55rem;
-  align-items: flex-start;
+  align-items: center;
   font-weight: 400;
   margin: 0;
+}
+/* The box is small, but the control that takes the tap is not. */
+.task-list input {
+  appearance: none;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: max(44px, 2.3rem);
+  height: 44px;
+  margin: 0 0 0 -0.6rem;
+}
+.task-list input::before {
+  content: "";
+  display: grid;
+  place-items: center;
+  width: 1.3rem;
+  height: 1.3rem;
+  border: 2px solid var(--muted);
+  border-radius: 5px;
+  font-size: 1rem;
+  line-height: 1;
+}
+.task-list input:checked::before {
+  content: "✓";
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+@media (forced-colors: active) {
+  .task-list input {
+    appearance: auto;
+  }
+  .task-list input::before {
+    content: none;
+  }
 }
 
 .kv {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
   gap: 0.5rem;
   margin: 0.5rem 0 0;
 }
@@ -246,7 +300,7 @@ ul.links {
 }
 .kv dt {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.85rem;
 }
 .kv dd {
   margin: 0;
@@ -260,11 +314,16 @@ ul.links {
   background: var(--surface-alt);
   border-radius: 8px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.8rem;
+  font-size: 0.85rem;
   max-height: 11rem;
   overflow-y: auto;
 }
 
+.shared-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
 .shared-panel[hidden] {
   display: none;
 }
@@ -285,9 +344,12 @@ nav.web-tabs[hidden] {
   display: none;
 }
 nav.web-tabs a {
-  text-align: center;
+  display: grid;
+  place-items: center;
+  min-height: 44px;
   padding: 0.65rem 0.25rem;
-  font-size: 0.8rem;
+  overflow-wrap: normal;
+  font-size: min(0.8rem, 3.6vw);
   text-decoration: none;
   color: var(--muted);
   border-top: 2px solid transparent;

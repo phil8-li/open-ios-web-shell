@@ -1,0 +1,954 @@
+#if canImport(WebKit)
+  import Foundation
+  import WebKit
+
+  /// The content controller keeps its handlers alive, so it gets this instead of the host.
+  @MainActor
+  final class WeakScriptMessageProxy: NSObject, WKScriptMessageHandler,
+    WKScriptMessageHandlerWithReply
+  {
+    weak var target: WebViewHost?
+
+    override init() {
+      super.init()
+    }
+
+    func userContentController(
+      _ userContentController: WKUserContentController,
+      didReceive message: WKScriptMessage
+    ) {
+      target?.receive(message)
+    }
+
+    func userContentController(
+      _ userContentController: WKUserContentController,
+      didReceive message: WKScriptMessage,
+      replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
+    ) {
+      guard let target else { return replyHandler(nil, "The app closed this page.") }
+      target.receiveRequest(message) { replyHandler($0, nil) }
+    }
+  }
+
+  @MainActor private final class ProcessAnswer { var hasCome = false }
+
+  /// One web view and its WebKit callbacks. It reports what happened; the runtime decides.
+  @MainActor
+  final class WebViewHost: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let web: WKWebView
+    /// The tab whose page holds this web view. `nil` until the first one attaches it.
+    var shownID: String?
+    private weak var runtime: ShellRuntime?
+    private let fixedDestinationID: String?
+    private let handlerName: String?
+    private let proxy: WeakScriptMessageProxy
+
+    /// Epoch of the document whose requests the request center holds. Empty without a document.
+    var documentEpoch = ""
+    /// Where the last trusted request of that document came from.
+    var requestFrame: BridgeFrameInfo?
+    /// Notices WebKit has not confirmed. A page that floods the app gets no more than this.
+    private var openNotices = 0
+    private static let maximumOpenNotices = 64
+    /// The load that a saved session started, until it commits.
+    private(set) var restoredTransitionID: UInt64?
+    private var restoreTask: Task<Void, Never>?
+    /// The page before a form's answer, while the shell steps back to it without loading it.
+    private var steppingTo: URL?
+    private var stepTask: Task<Void, Never>?
+    /// The document's address when WebKit began to leave it, or `nil` if a swipe was faster.
+    private(set) var committedURL: URL?
+    /// The load that WebKit is about to start sends a form with POST.
+    private var isSendingForm = false
+    /// The load that asks WebKit for the page on screen again, and not for an address.
+    private var reloadedID: UInt64?
+    /// The user took Back away again before WebKit asked for it.
+    private var ignoresBackUntil: DispatchTime?
+    /// Ends when WebKit begins a load that the page or the user asked for.
+    private var actionTask: Task<Void, Never>?
+    /// The web process has a page, so WebKit can reload it, also behind Retry.
+    private var hasPage = false
+    /// The web process ended and nothing has loaded since. Reload then starts a new one.
+    private var isProcessGone = false
+
+    /// The page is still in the web view, but the tab shows Retry in front of it.
+    var isBehindRetry = false
+    /// The epoch of the document that each entry of WebKit's history belongs to.
+    private let entries = NSMapTable<WKBackForwardListItem, NSString>.weakToStrongObjects()
+    /// Documents that ran the scripts of a later load, so their reports name the document of that load.
+    private var misnamed: Set<String> = []
+    /// How often WebKit began nothing, so that the shell asked again by address. Such a load has lost
+    /// the scroll position.
+    private(set) var repeatedLoads = 0
+    /// Ends when WebKit begins the load that the shell asked for.
+    private var startTask: Task<Void, Never>?
+
+    /// How many documents have their scripts in the content controller. The last one counts.
+    private var installedHandshakes = 0
+    private static let maximumInstalledHandshakes = 16
+    private var latestHandshake: BridgeHandshake?
+    /// The epoch that the shell's own script reported last, when a document began or came back.
+    var reportedEpoch = ""
+    /// Looks at a page from memory whose load WebKit never ends.
+    private var lookTask: Task<Void, Never>?
+    /// The document that was loaded again because its scripts were missing. It gets no third try.
+    var repairedEpoch = ""
+    private var tracker = ProvisionalNavigationTracker()
+    /// Monotonic identity per live `WKNavigation`, weakly keyed so deallocated navigations
+    /// are reclaimed automatically without `ObjectIdentifier` reuse collisions.
+    private let navigationIDs = NSMapTable<WKNavigation, NSNumber>.weakToStrongObjects()
+    /// Weak set of retired `WKNavigation` instances retained across `loseDocument()` and
+    /// arbitrary load counts until WebKit deallocates them.
+    private let retiredNavigations = NSHashTable<WKNavigation>.weakObjects()
+    private weak var requestedNavigation: WKNavigation?
+    private weak var startedNavigation: WKNavigation?
+    private var nextNavigationID: UInt64 = 0
+
+    private var handshakeGeneration = TimeoutGeneration()
+    private var ackGeneration = TimeoutGeneration()
+    private var handshakeTask: Task<Void, Never>?
+    private var ackTask: Task<Void, Never>?
+    private var backTask: Task<Void, Never>?
+    private var backGestureID: UInt64?
+    private var backNavigation: WKNavigation?
+    /// The dialog that is open now, so a late answer to an older one changes nothing.
+    private var openQuestion: UInt64?
+    private var questionCount: UInt64 = 0
+
+    init(runtime: ShellRuntime, fixedDestinationID: String?, handlerName: String?) {
+      self.runtime = runtime
+      self.fixedDestinationID = fixedDestinationID
+      self.handlerName = handlerName
+      let proxy = WeakScriptMessageProxy()
+      self.proxy = proxy
+      let settings = WKWebViewConfiguration()
+      settings.websiteDataStore = runtime.storage
+      let scripts = settings.userContentController
+      scripts.add(proxy, contentWorld: .defaultClient, name: DocumentScripts.handlerName)
+      if let handlerName {
+        scripts.add(proxy, name: handlerName)
+        scripts.addScriptMessageHandler(
+          proxy, contentWorld: .page, name: Self.requestHandlerName(handlerName))
+      }
+      web = WKWebView(frame: .zero, configuration: settings)
+      super.init()
+      proxy.target = self
+      web.navigationDelegate = self
+      web.uiDelegate = self
+      web.allowsBackForwardNavigationGestures = true
+      runtime.stage?.style(web)
+    }
+
+    private static func requestHandlerName(_ handlerName: String) -> String {
+      handlerName + "Request"
+    }
+
+    /// The tab this web view serves now. A shared web view always serves the active tab.
+    var destinationID: String {
+      fixedDestinationID ?? runtime?.coordinator.activeDestinationID ?? ""
+    }
+
+    func teardown() {
+      loseDocument()
+      web.stopLoading()
+      web.navigationDelegate = nil
+      web.uiDelegate = nil
+      web.configuration.userContentController.removeAllUserScripts()
+      web.configuration.userContentController.removeAllScriptMessageHandlers()
+      proxy.target = nil
+      web.removeFromSuperview()
+      shownID = nil
+      runtime = nil
+    }
+
+    // MARK: Bootstrap script
+
+    /// Installs the next document's scripts. The committed page already ran its own.
+    ///
+    /// WebKit can only remove all scripts at once, and the web process hears of that before it hears
+    /// of the new ones. A load that commits in between makes a page without a bridge. So while a load
+    /// can commit, the new scripts go on top of the old ones and win, because they run last.
+    func stage(_ handshake: BridgeHandshake?) {
+      guard let handshake else { return }
+      latestHandshake = handshake
+      if !canCommitAnyTime || installedHandshakes >= Self.maximumInstalledHandshakes {
+        removeScripts()
+      }
+      install(handshake)
+    }
+
+    /// Leaves only the scripts of the last document, when no load can commit.
+    func removeOldScripts() {
+      guard installedHandshakes > 1, !canCommitAnyTime, let latestHandshake else { return }
+      removeScripts()
+      install(latestHandshake)
+    }
+
+    /// WebKit asks the app before a load can commit. This is `false` while no answer allows one.
+    private var canCommitAnyTime: Bool {
+      web.isLoading || isLeavingPage || tracker.requested != nil || tracker.restoring != nil
+    }
+
+    private func removeScripts() {
+      web.configuration.userContentController.removeAllUserScripts()
+      installedHandshakes = 0
+    }
+
+    private func install(_ handshake: BridgeHandshake) {
+      let controller = web.configuration.userContentController
+      installedHandshakes += 1
+      controller.addUserScript(
+        WKUserScript(
+          source: DocumentScripts.makeScript(epoch: handshake.epoch),
+          injectionTime: .atDocumentStart,
+          // An editor can live in a frame. Only this script runs there, never the bridge.
+          forMainFrameOnly: false,
+          in: .defaultClient
+        )
+      )
+      guard let handlerName else { return }
+      controller.addUserScript(
+        WKUserScript(
+          source: BridgeProtocol.makeBootstrapScript(
+            handshake: handshake, handlerName: handlerName),
+          injectionTime: .atDocumentStart,
+          forMainFrameOnly: true
+        )
+      )
+    }
+
+    private func navigationToken(_ navigation: WKNavigation?) -> UInt64? {
+      guard let navigation else { return nil }
+      if let existing = navigationIDs.object(forKey: navigation) {
+        return existing.uint64Value
+      }
+      nextNavigationID += 1
+      navigationIDs.setObject(NSNumber(value: nextNavigationID), forKey: navigation)
+      return nextNavigationID
+    }
+
+    /// The document is gone or unusable. The web view itself can still load another.
+    func loseDocument() {
+      startTask?.cancel()
+      actionTask?.cancel()
+      lookTask?.cancel()
+      cancelTimers()
+      cancelRestore()
+      cancelDialog()
+      if let prev = requestedNavigation {
+        retiredNavigations.add(prev)
+        requestedNavigation = nil
+      }
+      if let prev = startedNavigation {
+        retiredNavigations.add(prev)
+        startedNavigation = nil
+      }
+      tracker.resetForLostDocument()
+    }
+
+    // MARK: Loading
+
+    /// The address of the page on screen. `web.url` names the next page as soon as a load is asked
+    /// for. The history entry does so only when Back or Forward has left the page.
+    var documentURL: URL? {
+      isLeavingPage ? committedURL : web.backForwardList.currentItem?.url ?? web.url
+    }
+
+    /// Back or another load may take the page on screen away at any moment.
+    var isLeavingPage: Bool { backNavigation != nil || tracker.isLeavingPage }
+
+    /// Returns `false` if WebKit did not accept the request.
+    func load(_ transition: ShellTransition) -> Bool {
+      cancelRestore()
+      var navigation: WKNavigation?
+      // Loading the current URL again could be treated as a jump within the page, and would add a
+      // second history entry. Reload always means the page on screen, also while another one loads.
+      if let current = web.backForwardList.currentItem, documentURL == transition.url {
+        // Back would win against a reload. WebKit also puts its history right after a stop only.
+        if web.isLoading { web.stopLoading() }
+        // A new process has nothing to reload until a page is on screen, but it knows the history.
+        navigation = hasPage || isProcessGone ? web.reload() : web.go(to: current)
+      }
+      isProcessGone = false
+      reloadedID = navigation == nil ? nil : transition.id
+      return begin(navigation ?? web.load(URLRequest(url: transition.url)), for: transition)
+    }
+
+    /// WebKit can take a request and begin nothing: a reload without a page, an entry of the history
+    /// in a new process of WebKit 18, or an address that is only a jump within the page. It reports
+    /// nothing then, and the tab would wait for ever.
+    private func startAgain(_ transition: ShellTransition, isLastTry: Bool) {
+      guard let runtime, runtime.isCurrent(transition) else { return }
+      repeatedLoads += 1
+      guard !isLastTry else { return runtime.fail(transition, on: self) }
+      let isReload = reloadedID != transition.id && hasPage && documentURL == transition.url
+      reloadedID = isReload ? transition.id : nil
+      let navigation = isReload ? web.reload() : web.load(URLRequest(url: transition.url))
+      if !begin(navigation, for: transition, isLastTry: true) { runtime.cancel(transition, on: self) }
+    }
+
+    /// Calls `body` once if `isWaiting` is still `true` a second after the web process answered. A
+    /// process that starts or hangs begins its load later: after it was killed, the next one can need
+    /// more than a second on a busy device.
+    private func whenNothingBegins(
+      while isWaiting: @escaping @MainActor (WebViewHost) -> Bool,
+      then body: @escaping @MainActor (WebViewHost) -> Void
+    ) -> Task<Void, Never> {
+      let answer = ProcessAnswer()
+      return Task { @MainActor [weak self] in
+        for _ in 1...60 {
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+          guard !Task.isCancelled, let self, isWaiting(self) else { return }
+          guard !answer.hasCome else { return body(self) }
+          self.ask(answer)
+        }
+        // No answer in a minute. Do not wait for ever.
+        if !Task.isCancelled, let self, isWaiting(self) { body(self) }
+      }
+    }
+
+    /// The user stays at the page that Back or a link is about to leave.
+    func stay() {
+      // WebKit asks before it goes back. A stop before that question would come too early.
+      if backNavigation != nil, tracker.nextActionURL == nil {
+        ignoresBackUntil = .now() + .seconds(1)
+        stopLoading()
+      } else {
+        stopLoading()
+        clearDroppedLoad()
+      }
+    }
+
+    /// After WebKit dropped a load that it had asked for, `web.url` stays at that address and
+    /// `isLoading` stays `true`. A change of the history that changes nothing ends that.
+    private func clearDroppedLoad() {
+      guard hasPage, web.isLoading else { return }
+      web.evaluateJavaScript(
+        "history.replaceState(history.state, '')", in: nil, in: .defaultClient,
+        completionHandler: { _ in })
+    }
+
+    /// An error is no answer: it can come from WebKit itself, when there is no process.
+    private func ask(_ answer: ProcessAnswer) {
+      web.evaluateJavaScript("1") { _, error in
+        if error == nil { answer.hasCome = true }
+      }
+    }
+
+    // MARK: History
+
+    /// Notes which document each entry belongs to, when a new one is on screen. `previous` made the
+    /// entries that nobody noted, for example with `pushState`. After Back the entry can belong to a
+    /// document from memory, which says so itself.
+    func noteEntries(of epoch: String, after previous: String, isBack: Bool) {
+      let list = web.backForwardList
+      for item in list.backList + list.forwardList where entries.object(forKey: item) == nil {
+        entries.setObject(previous as NSString, forKey: item)
+      }
+      if let current = list.currentItem, !isBack || entries.object(forKey: current) == nil {
+        entries.setObject(epoch as NSString, forKey: current)
+      }
+    }
+
+    /// The document on screen came from a load that the shell had replaced. A reload keeps the entry of
+    /// the document before it, so the entry can have the name of that one.
+    func noteUnknownDocument() {
+      guard let current = web.backForwardList.currentItem else { return }
+      entries.setObject("", forKey: current)
+    }
+
+    /// The document of this entry came from a load that the shell had replaced already, so its scripts
+    /// can come from two different loads.
+    var showsUnknownDocument: Bool {
+      web.backForwardList.currentItem.flatMap { entries.object(forKey: $0) } == ""
+    }
+
+    /// Which document a report is about, when it names `epoch` and the document on screen is not known
+    /// by that name. `shown` is the epoch of the session on screen.
+    ///
+    /// A replaced load can commit after the scripts of the next load came, and then it reports under
+    /// the epoch of that next document. Two entries of the history cannot be one document unless they
+    /// were noted so. So a page of unknown origin that takes the name of another entry is not that one.
+    func documentEpoch(named epoch: String, shown: String) -> String {
+      let list = web.backForwardList
+      guard let current = list.currentItem, !shown.isEmpty,
+        let entry = entries.object(forKey: current) as String?, entry != epoch
+      else { return epoch }
+      if misnamed.contains(entry) { return entry }
+      guard entry.isEmpty,
+        (list.backList + list.forwardList).contains(where: {
+          entries.object(forKey: $0) as String? == epoch
+        })
+      else { return epoch }
+      misnamed.insert(shown)
+      entries.setObject(shown as NSString, forKey: current)
+      return shown
+    }
+
+    /// The documents that Back or Forward can reach. WebKit drops an entry without a word when the page
+    /// replaces it, and when the user goes back and then somewhere else.
+    var documentsInHistory: Set<String> {
+      let list = web.backForwardList
+      let items = list.backList + list.forwardList + [list.currentItem].compactMap { $0 }
+      return Set(items.compactMap { entries.object(forKey: $0) as String? })
+    }
+
+    /// The entry of a form's answer would send the form again when the user goes back to it. So go
+    /// one page back first, and stop before that page loads. The address then replaces the entry.
+    private func loadAddressInPlace(_ transition: ShellTransition) {
+      guard let previous = web.backForwardList.backItem, transition.kind == .recovery,
+        runtime?.isCurrent(transition) == true
+      else { return loadAddress(transition) }
+      cancelRestore()
+      steppingTo = previous.url
+      if let step = web.go(to: previous) { retiredNavigations.add(step) }
+      stepTask = whenNothingBegins(while: { $0.steppingTo == previous.url }) {
+        // WebKit did not ask, so the page returns with one entry too many.
+        $0.loadAddress(transition)
+      }
+    }
+
+    private func loadAddress(_ transition: ShellTransition) {
+      guard let runtime, runtime.isCurrent(transition) else { return }
+      cancelRestore()
+      if !begin(web.load(URLRequest(url: transition.url)), for: transition) {
+        runtime.cancel(transition, on: self)
+      }
+    }
+
+    private func begin(
+      _ navigation: WKNavigation?, for transition: ShellTransition, isLastTry: Bool = false
+    ) -> Bool {
+      guard let navigation, let token = navigationToken(navigation) else { return false }
+      if let prev = requestedNavigation, prev !== navigation {
+        retiredNavigations.add(prev)
+      }
+      requestedNavigation = navigation
+      tracker.recordRequested(token: token, transition: transition)
+      startTask?.cancel()
+      startTask = whenNothingBegins(while: { $0.tracker.requested?.token == token }) {
+        $0.startAgain(transition, isLastTry: isLastTry)
+      }
+      return true
+    }
+
+    /// Gives a new web view the history of the one that was released. WebKit then loads the last
+    /// page and scrolls to its old position.
+    func restore(_ transition: ShellTransition, from state: Any) {
+      cancelRestore()
+      tracker.recordRestoring(transition)
+      restoredTransitionID = transition.id
+      web.interactionState = state
+      restoreTask = whenNothingBegins(while: { $0.tracker.restoring == transition }) {
+        // WebKit did not accept the state, so only the address comes back.
+        $0.restoreDidNotStart()
+      }
+    }
+
+    private func restoreDidNotStart() {
+      restoredTransitionID = nil
+      restoreTask = nil
+      guard let transition = tracker.takeRestoring() else { return }
+      repeatedLoads += 1
+      loadAddress(transition)
+    }
+
+    private func cancelRestore() {
+      restoreTask?.cancel()
+      restoreTask = nil
+      restoredTransitionID = nil
+      stepTask?.cancel()
+      stepTask = nil
+      steppingTo = nil
+    }
+
+    func stopLoading() {
+      startTask?.cancel()
+      actionTask?.cancel()
+      cancelRestore()
+      if let back = backNavigation {
+        retiredNavigations.add(back)
+        settleBack()
+      }
+      if let prev = requestedNavigation {
+        retiredNavigations.add(prev)
+        requestedNavigation = nil
+      }
+      if let prev = startedNavigation {
+        retiredNavigations.add(prev)
+        startedNavigation = nil
+      }
+      tracker.stopLoading()
+      web.stopLoading()
+    }
+
+    func dispatch(
+      _ payload: [String: Any], completion: (@MainActor @Sendable () -> Void)? = nil
+    ) {
+      guard let safeJSON = BridgeProtocol.jsonString(for: payload) else { return }
+      let script =
+        "window.dispatchEvent(new CustomEvent('webshell:message', { detail: \(safeJSON) }));"
+      guard let completion else {
+        web.evaluateJavaScript(script, completionHandler: nil)
+        return
+      }
+      web.evaluateJavaScript(script) { _, _ in completion() }
+    }
+
+    func dispatchNotice(_ payload: [String: Any]) {
+      guard openNotices < Self.maximumOpenNotices else { return }
+      openNotices += 1
+      let epoch = documentEpoch
+      dispatch(payload) { [weak self] in
+        guard let self, self.documentEpoch == epoch else { return }
+        self.openNotices = max(0, self.openNotices - 1)
+      }
+    }
+
+    /// Runs `body` if an HTML page lacks the scripts for this epoch. A PDF or an image has none by
+    /// design, and a page that gives no answer is not judged.
+    func whenScriptsAreMissing(epoch: String, then body: @escaping @MainActor @Sendable () -> Void) {
+      let script =
+        "JSON.stringify([document.contentType, String((window.__webShellBridge || {}).epoch)])"
+      web.evaluateJavaScript(script) { [weak self] value, _ in
+        guard let self, let data = (value as? String)?.data(using: .utf8),
+          let answer = try? JSONDecoder().decode([String].self, from: data), answer.count == 2,
+          ["text/html", "application/xhtml+xml"].contains(answer[0]),
+          self.reportedEpoch != epoch || (self.handlerName != nil && answer[1] != epoch)
+        else { return }
+        body()
+      }
+    }
+
+    /// WebKit can commit Back, and then end that load with a cancellation or not at all.
+    func lookLater() {
+      lookTask?.cancel()
+      lookTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if !Task.isCancelled { self?.loadEnded() }
+      }
+    }
+
+    /// The load of the page on screen ended, also if WebKit cancelled the rest of it.
+    private func loadEnded() {
+      lookTask?.cancel()
+      runtime?.didFinish(on: self)
+      // `isLoading` changes after this callback.
+      Task { @MainActor [weak self] in self?.removeOldScripts() }
+    }
+
+    /// Runs `completion` when the page has time to run a script. A page that hangs never does.
+    func whenResponsive(_ completion: @escaping @MainActor @Sendable () -> Void) {
+      web.evaluateJavaScript("1") { _, _ in completion() }
+    }
+
+    /// Returns the epoch of the document that is no longer on screen, if it changed.
+    func documentDidChange(to epoch: String) -> String? {
+      guard epoch != documentEpoch else { return nil }
+      let previous = documentEpoch
+      documentEpoch = epoch
+      requestFrame = nil
+      openNotices = 0
+      return previous.isEmpty ? nil : previous
+    }
+
+    func receive(_ message: WKScriptMessage) {
+      if message.name == DocumentScripts.handlerName, message.world == .defaultClient {
+        runtime?.receiveReport(message, on: self)
+      } else {
+        runtime?.receive(message, on: self)
+      }
+    }
+
+    func receiveRequest(
+      _ message: WKScriptMessage, reply: @escaping @MainActor ([String: Any]) -> Void
+    ) {
+      guard let runtime else {
+        let error = ["code": ShellRequestError.Code.closed.rawValue,
+          "message": "The app closed this page."]
+        return reply(["ok": false, "error": error])
+      }
+      runtime.receiveRequest(message, on: self, reply: reply)
+    }
+
+    // MARK: Timers
+
+    func cancelHandshake() {
+      handshakeGeneration.advance()
+      handshakeTask?.cancel()
+      handshakeTask = nil
+    }
+
+    func cancelAck() {
+      ackGeneration.advance()
+      ackTask?.cancel()
+      ackTask = nil
+    }
+
+    func cancelTimers() {
+      cancelHandshake()
+      cancelAck()
+      settleBack()
+    }
+
+    /// Goes back one page. The coordinator refuses another gesture until a load begins. Going
+    /// back within a document begins none and has no callback, so allow one after half a second.
+    func goBack(gestureID: UInt64) {
+      settleBack()
+      ignoresBackUntil = nil
+      committedURL = documentURL
+      backGestureID = gestureID
+      backNavigation = web.goBack()
+      guard backNavigation != nil else {
+        settleBack()
+        return
+      }
+      backTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        guard !Task.isCancelled else { return }
+        self?.settleBack()
+      }
+    }
+
+    private func settleBack() {
+      backTask?.cancel()
+      backTask = nil
+      backNavigation = nil
+      guard let gestureID = backGestureID else { return }
+      backGestureID = nil
+      runtime?.settleBack(gestureID)
+    }
+
+    func scheduleHandshakeTimeout(epoch: String, nanoseconds: UInt64) {
+      cancelHandshake()
+      let generation = handshakeGeneration.value
+      handshakeTask = Task { @MainActor [weak self] in
+        if nanoseconds > 0 { try? await Task.sleep(nanoseconds: nanoseconds) }
+        guard !Task.isCancelled, let self, self.handshakeGeneration.value == generation
+        else { return }
+        self.runtime?.handshakeTimedOut(on: self, epoch: epoch)
+      }
+    }
+
+    func scheduleAckTimeout(for request: PendingNavigationRequest, nanoseconds: UInt64) {
+      cancelAck()
+      let generation = ackGeneration.value
+      ackTask = Task { @MainActor [weak self] in
+        if nanoseconds > 0 { try? await Task.sleep(nanoseconds: nanoseconds) }
+        guard !Task.isCancelled, let self, self.ackGeneration.value == generation else { return }
+        self.runtime?.ackTimedOut(request, on: self)
+      }
+    }
+
+    /// Replaces the acknowledgement timer while the shell waits for a busy page. The result
+    /// tells whether this is still the timer that counts.
+    @discardableResult
+    func scheduleAck(nanoseconds: UInt64, then body: @escaping @MainActor () -> Void) -> UInt64 {
+      cancelAck()
+      let generation = ackGeneration.value
+      ackTask = Task { @MainActor [weak self] in
+        if nanoseconds > 0 { try? await Task.sleep(nanoseconds: nanoseconds) }
+        guard !Task.isCancelled, let self, self.ackGeneration.value == generation else { return }
+        body()
+      }
+      return generation
+    }
+
+    func isCurrentAck(_ generation: UInt64) -> Bool { ackGeneration.value == generation }
+
+    // MARK: WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
+      -> WKNavigationActionPolicy
+    {
+      guard let runtime else { return .cancel }
+      guard let targetFrame = action.targetFrame else {
+        // A link that wants a new window. Cancelling means createWebViewWith is not called too.
+        runtime.openPopup(
+          action.request, isUserTap: action.navigationType == .linkActivated, from: self)
+        return .cancel
+      }
+      // WebKit 18 can give another type than `backForward` after the process ended.
+      if targetFrame.isMainFrame, let steppingTo, action.request.url == steppingTo {
+        guard let transition = runtime.coordinator.provisionalTransition(for: destinationID)
+        else { return .cancel }
+        // The history stands at that page now.
+        cancelRestore()
+        Task { @MainActor [weak self] in self?.loadAddress(transition) }
+        return .cancel
+      }
+      if targetFrame.isMainFrame, action.navigationType == .backForward,
+        let limit = ignoresBackUntil
+      {
+        ignoresBackUntil = nil
+        if .now() < limit { return .cancel }
+      }
+      if targetFrame.isMainFrame, action.navigationType == .reload,
+        let load = tracker.requested?.transition, load.id == reloadedID, action.request.url != load.url
+      {
+        // Back was faster than the reload, and WebKit would load the wrong page again.
+        Task { @MainActor [weak self] in self?.loadAddress(load) }
+        return .cancel
+      }
+      let refusal = runtime.refusal(of: action, isMainFrame: targetFrame.isMainFrame, on: self)
+      if let refusal {
+        // WebKit reports nothing for a request cancelled before it starts.
+        if targetFrame.isMainFrame, action.navigationType == .backForward { settleBack() }
+        if targetFrame.isMainFrame,
+          let cancelled = tracker.cancelMainFrameAction(url: action.request.url)
+        {
+          if let prev = requestedNavigation {
+            retiredNavigations.add(prev)
+            requestedNavigation = nil
+          }
+          runtime.cancel(cancelled, on: self)
+        }
+        if targetFrame.isMainFrame {
+          runtime.refused(
+            action.request.url, because: refusal,
+            // A redirect of a followed link arrives here too, after its load has started.
+            isUserTap: action.navigationType == .linkActivated && tracker.started == nil, on: self)
+        }
+        return .cancel
+      }
+      if targetFrame.isMainFrame, (action.request.httpMethod ?? "GET").uppercased() != "GET",
+        let transition = tracker.shellLoad(of: action.request.url)
+      {
+        // Reload and a restored history send a form again. The shell only returns to an address.
+        // Forget this load first, so that its cancellation cannot end the next one.
+        _ = tracker.cancelMainFrameAction(url: action.request.url)
+        if let prev = requestedNavigation {
+          retiredNavigations.add(prev)
+          requestedNavigation = nil
+        }
+        Task { @MainActor [weak self] in self?.loadAddressInPlace(transition) }
+        return .cancel
+      }
+      if targetFrame.isMainFrame {
+        // Back and Forward have already moved the history here. Only `goBack` read it before.
+        if action.navigationType != .backForward {
+          committedURL = documentURL
+        } else if backNavigation == nil {
+          committedURL = nil
+        }
+        let kind: ShellTransitionKind
+        switch action.navigationType {
+        case .backForward: kind = .back
+        case .reload: kind = .reload
+        default: kind = .link
+        }
+        let isSameDocument: Bool
+        if let url = action.request.url {
+          isSameDocument = NavigationPolicy.isSameDocumentNavigation(
+            from: webView.url,
+            to: url,
+            isReload: action.navigationType == .reload,
+            hasActiveSession: runtime.coordinator.session(for: destinationID)?.isActive ?? false,
+            isBackForward: action.navigationType == .backForward
+          )
+        } else {
+          isSameDocument = false
+        }
+        tracker.recordAllowedMainFrameAction(
+          url: action.request.url, kind: kind, isSameDocument: isSameDocument)
+        isSendingForm = kind == .link
+          && (action.request.httpMethod ?? "GET").uppercased() == "POST"
+        actionTask?.cancel()
+        if !isSameDocument, let url = action.request.url {
+          actionTask = whenNothingBegins(while: { $0.tracker.nextActionURL == url }) {
+            $0.tracker.forgetAction()
+            $0.clearDroppedLoad()
+          }
+        }
+      }
+      return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
+      -> WKNavigationResponsePolicy
+    {
+      guard let runtime else { return .cancel }
+      let statusCode = (response.response as? HTTPURLResponse)?.statusCode
+      let url = response.response.url
+      let decision = NavigationPolicy.response(
+        url: url,
+        statusCode: statusCode,
+        canShowMIME: response.canShowMIMEType,
+        isMainFrame: response.isForMainFrame,
+        config: runtime.config
+      )
+      guard response.isForMainFrame else {
+        // A document that the page wrote itself has no server, so only its address counts.
+        let isOwnDocument = url.map { !runtime.config.permits($0) } == true
+          && NavigationPolicy.subframe(url: url, config: runtime.config).isAllowed
+        return decision.isAllowed || (isOwnDocument && response.canShowMIMEType) ? .allow : .cancel
+      }
+      if decision.isAllowed {
+        if let started = tracker.started { runtime.markReady(started.transition) }
+        return .allow
+      }
+      // Keeps the current page and anything typed into it. A tab without one shows Retry.
+      // Clear and retire the active load once so WebKit's subsequent error-102 callback does
+      // not double-cancel and inflate metrics.rejectedStaleCallbacks.
+      let cancelled = tracker.cancelStartedForDisallowedResponse()
+      if let cancelled {
+        if let prev = startedNavigation {
+          retiredNavigations.add(prev)
+          startedNavigation = nil
+        }
+        runtime.cancel(cancelled, on: self)
+      }
+      if cancelled != nil, case .cancel(let reason) = decision {
+        runtime.refused(
+          url, because: NavigationRefusal.Reason(reason, url: url), isUserTap: false, on: self)
+      }
+      return .cancel
+    }
+
+    // WebKit calls this only when a new document is loading, never for a jump within the page.
+    // The response policy above waits for this process, so the script is in place by then.
+    func webView(
+      _ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!
+    ) {
+      guard let runtime, let navigation, !retiredNavigations.contains(navigation),
+        let token = navigationToken(navigation)
+      else { return }
+      switch tracker.resolveProvisionalStart(token: token, webViewURL: webView.url) {
+      case .ignore:
+        return
+      case .promoteRequested(let transition):
+        requestedNavigation = nil
+        if let prev = startedNavigation, prev !== navigation {
+          retiredNavigations.add(prev)
+        }
+        let active = runtime.isCurrent(transition) ? transition : nil
+        startedNavigation = active == nil ? nil : navigation
+        tracker.markStarted(token: token, transition: active)
+      case .beginPageLoad(let url, let kind):
+        if let prev = requestedNavigation, prev !== navigation {
+          retiredNavigations.add(prev)
+          requestedNavigation = nil
+        }
+        if let prev = startedNavigation, prev !== navigation {
+          retiredNavigations.add(prev)
+        }
+        let transition = runtime.beginPageLoad(url, kind: kind, on: self)
+        if isSendingForm, let transition { runtime.noteFormSent(transition) }
+        isSendingForm = false
+        startedNavigation = transition == nil ? nil : navigation
+        tracker.markStarted(token: token, transition: transition)
+      }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+      if let navigation {
+        if navigation === startedNavigation { startedNavigation = nil }
+        if navigation === requestedNavigation { requestedNavigation = nil }
+      }
+      let result = tracker.commit(navigationToken(navigation))
+      if result.isDuplicate { return }
+      lookTask?.cancel()
+      committedURL = web.url
+      hasPage = true
+      cancelDialog()
+      runtime?.didCommit(result.transition, on: self)
+      // A page that nobody asked for did not answer the restore, so its timer goes on.
+      if result.transition != nil { cancelRestore() }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      loadEnded()
+    }
+
+    func webView(
+      _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+      withError error: Error
+    ) {
+      loadFailed(navigation, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+      loadFailed(navigation, error: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      hasPage = false
+      isProcessGone = true
+      runtime?.contentProcessTerminated(on: self)
+    }
+
+    private func loadFailed(_ navigation: WKNavigation?, error: Error) {
+      if let navigation, navigation === backNavigation { settleBack() }
+      if let navigation {
+        if navigation === startedNavigation { startedNavigation = nil }
+        if navigation === requestedNavigation { requestedNavigation = nil }
+        if retiredNavigations.contains(navigation) { return }
+      }
+      let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
+      // The history can name the next page already.
+      let isLeaving = isLeavingPage
+      let outcome = tracker.fail(navigationToken(navigation))
+      if let transition = outcome.transition {
+        if isIgnorable {
+          runtime?.cancel(transition, on: self)
+        } else {
+          runtime?.fail(transition, on: self)
+        }
+      } else if !isIgnorable, outcome.isCommitted {
+        runtime?.documentFailed(on: self)
+      } else if outcome.isCommitted, !isLeaving {
+        loadEnded()
+      }
+    }
+
+    // MARK: WKUIDelegate
+
+    /// Never creates a window, so a page cannot add web views.
+    func webView(
+      _ webView: WKWebView,
+      createWebViewWith configuration: WKWebViewConfiguration,
+      for navigationAction: WKNavigationAction,
+      windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+      runtime?.openPopup(
+        navigationAction.request, isUserTap: navigationAction.navigationType == .linkActivated,
+        from: self)
+      return nil
+    }
+
+    func webView(
+      _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo
+    ) async {
+      _ = await ask(message, frame: frame, offersCancel: false)
+    }
+
+    func webView(
+      _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo
+    ) async -> Bool {
+      await ask(message, frame: frame, offersCancel: true)
+    }
+
+    /// Shows one dialog for the visible, trusted page. Anything else is answered at once.
+    private func ask(_ message: String, frame: WKFrameInfo, offersCancel: Bool) async -> Bool {
+      guard let runtime, let stage = runtime.stage, let shownID, frame.isMainFrame,
+        let url = frame.request.url, runtime.config.permits(url),
+        runtime.coordinator.canCauseVisibleEffects(destinationID), stage.isOnScreen(shownID),
+        openQuestion == nil
+      else { return false }
+      questionCount += 1
+      let question = questionCount
+      openQuestion = question
+      defer { if openQuestion == question { openQuestion = nil } }
+      return await stage.ask(
+        String(message.prefix(2000)), title: url.host(), offersCancel: offersCancel, for: shownID)
+    }
+
+    private func cancelDialog() {
+      guard openQuestion != nil else { return }
+      openQuestion = nil
+      runtime?.stage?.cancelQuestion()
+    }
+  }
+#endif

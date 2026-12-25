@@ -119,6 +119,11 @@ public enum BridgeProtocol: Sendable {
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers[handlerName]) {
               window.webkit.messageHandlers[handlerName].postMessage(message);
             }
+          },
+          request: function(message) {
+            var handlers = window.webkit && window.webkit.messageHandlers;
+            var handler = handlers && handlers[handlerName + "Request"];
+            return handler ? handler.postMessage(message) : Promise.reject(new Error("No app is connected."));
           }
         });
         Object.defineProperty(window, "__webShellBridge", {
@@ -129,6 +134,40 @@ public enum BridgeProtocol: Sendable {
         });
       })();
       """
+  }
+
+  /// The largest message a page may send, in UTF-8 bytes.
+  static let maximumMessageBytes = 1_114_112
+
+  /// Adds up strings and keys as UTF-8, and 8 bytes for anything else. It stops at the limit, so
+  /// a huge message costs no more than one at the limit.
+  static func isTooLarge(_ message: Any, limit: Int = maximumMessageBytes) -> Bool {
+    var size = 0
+    var rest = [message]
+    while let item = rest.popLast() {
+      if let text = item as? String {
+        // UTF-16 length is known without reading the text, and UTF-8 is never shorter.
+        guard text.utf16.count <= limit - size else { return true }
+        size += text.utf8.count
+      } else if let object = item as? [String: Any] {
+        size += 8
+        for (key, value) in object {
+          guard key.utf16.count <= limit - size else { return true }
+          size += key.utf8.count
+          guard size <= limit else { return true }
+          rest.append(value)
+        }
+      } else if let list = item as? [Any] {
+        // Each item needs a character and a comma, so a longer list is too large as JSON.
+        guard list.count <= (limit - size) / 2 else { return true }
+        size += 8
+        rest.append(contentsOf: list)
+      } else {
+        size += 8
+      }
+      if size > limit { return true }
+    }
+    return false
   }
 
   static func jsonString(for object: Any) -> String? {
@@ -222,6 +261,16 @@ public struct BridgeInsets: Equatable, Sendable {
   }
 }
 
+/// Why the app did not act on a page message, as the page reads it in a `"rejected"` notice.
+enum MessageRefusal: String, Equatable, Sendable {
+  case inactive, hidden, duplicate, invalid
+  case staleSequence = "stale-sequence"
+  case missingCapability = "missing-capability"
+  case unknownDestination = "unknown-destination"
+  case unsupportedVersion = "unsupported-version"
+  case tooLarge = "too-large"
+}
+
 /// A separate clock per task kind; repeated epochs and v1 requests may compare equal.
 struct TimeoutGeneration: Sendable {
   private(set) var value: UInt64 = 0
@@ -251,6 +300,15 @@ public struct BridgeSession: Equatable, Sendable {
   public private(set) var didFallbackToWeb: Bool
   /// `true` only after native confirmed, over v2, that it shows the navigation controls.
   public private(set) var chromeTakeoverConfirmed: Bool
+
+  /// Both sides share no version. Unlike a timeout, this is final for the document.
+  private var didRefuseVersion = false
+  private struct UnnumberedAction: Equatable, Sendable {
+    let revision: Int
+    let id: String
+  }
+  /// The last version 2 action that came without a `seq`, to recognize its repeat.
+  private var lastUnnumberedAction: UnnumberedAction?
 
   /// The largest integer a JavaScript number holds exactly.
   static let safeIntegers = 0...9_007_199_254_740_991
@@ -301,6 +359,22 @@ public struct BridgeSession: Equatable, Sendable {
     self.didCompleteHandshake = false
     self.didFallbackToWeb = false
     self.chromeTakeoverConfirmed = false
+    self.didRefuseVersion = false
+    self.lastUnnumberedAction = nil
+  }
+
+  /// The user came back to this document. Its version and sequence numbers continue, and native
+  /// confirms again what it shows.
+  mutating func resume() {
+    pendingNavigation = nil
+    chromeTakeoverConfirmed = false
+  }
+
+  /// A document that is still alive, but whose session is gone, connects again. The page has seen
+  /// messages up to `sequence` at most, so the next one has a higher number.
+  mutating func beginAgain(epoch: String, after sequence: Int) {
+    beginDocumentLoad(epoch: epoch)
+    outboundSequence = sequence
   }
 
   /// Invalidates the active document session immediately (e.g. on navigation failure or WebContent
@@ -315,6 +389,8 @@ public struct BridgeSession: Equatable, Sendable {
     self.didCompleteHandshake = false
     self.didFallbackToWeb = false
     self.chromeTakeoverConfirmed = false
+    self.didRefuseVersion = false
+    self.lastUnnumberedAction = nil
   }
 
   /// Call only when this document's handshake timer expired.
@@ -473,6 +549,17 @@ public struct BridgeSession: Equatable, Sendable {
     return payload
   }
 
+  /// Tells the page that native did not act on one of its messages. It has no `seq`, so pages
+  /// that do not know it read nothing.
+  func makeRejectedPayload(of type: String, reason: MessageRefusal, ref: Int?) -> [String: Any]? {
+    guard isActive, didCompleteHandshake, negotiatedVersion == .v2 else { return nil }
+    var payload: [String: Any] = [
+      "type": "rejected", "epoch": epoch, "version": 2, "of": type, "reason": reason.rawValue,
+    ]
+    if let ref { payload["ref"] = ref }
+    return payload
+  }
+
   public mutating func receive(
     version: Int,
     epoch incomingEpoch: String,
@@ -506,7 +593,10 @@ public struct BridgeSession: Equatable, Sendable {
     actionID: String? = nil,
     config: ShellConfig
   ) -> BridgeMessageOutcome {
-    guard !didFallbackToWeb else { return .rejected(.fallbackActive) }
+    // The page's script may start after the timeout. Its first handshake then still connects.
+    guard !didFallbackToWeb || canStillConnect(type, incomingEpoch) else {
+      return .rejected(.fallbackActive)
+    }
     guard !epoch.isEmpty, incomingEpoch == epoch else { return .rejected(.staleEpoch) }
 
     if type == "handshake" {
@@ -520,11 +610,13 @@ public struct BridgeSession: Equatable, Sendable {
         webVersions: parsedOffered
       ) else {
         didFallbackToWeb = true
+        didRefuseVersion = true
         pendingNavigation = nil
         return .rejected(.unsupportedVersion)
       }
       negotiatedVersion = negotiated
       didCompleteHandshake = true
+      didFallbackToWeb = false
       return .accepted(.handshake(negotiatedVersion: negotiated))
     }
 
@@ -583,6 +675,11 @@ public struct BridgeSession: Equatable, Sendable {
       guard let revision, Self.safeIntegers.contains(revision),
         let actionID, !actionID.isEmpty, actionID.utf16.count <= 256
       else { return .rejected(.invalidPayload) }
+      if parsedVersion == .v2, seq == nil {
+        let action = UnnumberedAction(revision: revision, id: actionID)
+        guard action != lastUnnumberedAction else { return .rejected(.staleSequence) }
+        lastUnnumberedAction = action
+      }
       message = .action(revision: revision, id: actionID, seq: seq)
     default:
       return .rejected(.invalidPayload)
@@ -592,6 +689,10 @@ public struct BridgeSession: Equatable, Sendable {
       lastSequence = seq
     }
     return .accepted(message)
+  }
+
+  private func canStillConnect(_ type: String, _ incomingEpoch: String) -> Bool {
+    type == "handshake" && incomingEpoch == epoch && !didCompleteHandshake && !didRefuseVersion
   }
 
   private mutating func rejectInvalidPayload() -> BridgeMessageOutcome {
@@ -736,7 +837,7 @@ public struct BridgeSession: Equatable, Sendable {
     return delivery
   }
 
-  private static func strictInt(_ value: Any?) -> Int? {
+  static func strictInt(_ value: Any?) -> Int? {
     guard let value else { return nil }
     // Avoid boxing native Swift values. NSNumber(1) also casts to Bool, so check
     // exact dynamic types first, and keep the CFBoolean distinction for JSON/WebKit.
