@@ -951,10 +951,12 @@
           // Give WebKit time to record this position, as in the single-Retry control below.
           try await Task.sleep(nanoseconds: 500_000_000)
           let count = stage.coordinator.metrics.begunTransitions
-          var recovery: ShellTransition?
+          let observed = Flag()
           stage.host.onDecide = {
-            guard recovery == nil else { return }
-            recovery = stage.coordinator.provisionalTransition(for: "home")
+            guard !observed.isSet else { return }
+            observed.isSet = true
+            let recovery = stage.coordinator.provisionalTransition(for: "home")
+            XCTAssertEqual(recovery?.kind, .recovery)
             XCTAssertFalse(stage.runtime.recover("home"))
             XCTAssertEqual(stage.coordinator.provisionalTransition(for: "home"), recovery)
           }
@@ -967,7 +969,7 @@
           }
           try await stage.until("recovered") { stage.host.count("commit /p/home") == 2 }
           try await stage.ready("/p/home")
-          XCTAssertEqual(recovery?.kind, .recovery)
+          XCTAssertTrue(observed.isSet)
           XCTAssertEqual(stage.coordinator.metrics.begunTransitions, count + 1)
           XCTAssertEqual(stage.repeatedLoads, 0)
           try await stage.until("restored") { await stage.peek("Math.round(scrollY)") == "1500" }

@@ -1055,11 +1055,12 @@
       let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
       // The history can name the next page already.
       let isLeaving = isLeavingPage
-      let hasNewAction = tracker.nextActionURL != nil
+      let nextAction = tracker.nextActionURL
       let outcome = tracker.fail(navigationRecord(navigation)?.token)
       if let transition = outcome.transition {
         if isIgnorable {
-          // A later action or Back already took this load away. Never replay a policy refusal.
+          // Before provisional start the pending action can belong to this very load.
+          let hasNewAction = nextAction != nil && nextAction != transition.url
           let canReopen = !hasNewAction && backNavigation == nil && protects(transition)
             && (error as NSError).code == NSURLErrorCancelled
           runtime?.cancel(transition, on: self)
