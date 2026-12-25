@@ -31,7 +31,7 @@ for (const file of files) {
   const size = statSync(source(file)).size
   assert(size > 0, `Empty: ${file}`)
   bytes += size
-  if (/\.(?:woff2|jpg)$/.test(file)) continue
+  if (/\.(?:woff2|jpg|ico)$/.test(file)) continue
   const text = read(file)
   assert.doesNotMatch(text, /\/(?:home|Users|usr\/local|google)\/|@users\.noreply\.|phils-\w+-skills|jet[s]ki|cloud[c]ode|design[ ]layer|\bas[t]ra\b|mid[d]ay|google[3]|\bgo[/]|\b(?:gemini|gpt|lyria)-\d/i, file)
   if (!file.endsWith('.html')) continue

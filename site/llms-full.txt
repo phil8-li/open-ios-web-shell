@@ -1,0 +1,242 @@
+# Open iOS Web Shell — Complete Documentation
+
+> Canonical single-file documentation combining Overview (`index.md`), Setup Runbook (`setup.md`), and Comparison & FAQ (`compare/index.md`).
+
+- Site: https://phil8-li.github.io/open-ios-web-shell/
+- Repository: https://github.com/phil8-li/open-ios-web-shell
+- Package: `@phil8-li/open-ios-web-shell` (MIT)
+- Index: https://phil8-li.github.io/open-ios-web-shell/llms.txt
+
+---
+
+# Open iOS Web Shell
+
+> Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
+
+1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 239 XCTest methods
+
+## Who is it for?
+
+Choose Open iOS Web Shell when you own a web app on one origin and want native iPhone tabs without rewriting its screens. Build your own WKWebView container if your app needs a custom navigation stack or several trusted origins. Open a browser tab for an outside site that needs no native controls.
+
+## Try the browser demo
+
+[Open the simulator](https://phil8-li.github.io/open-ios-web-shell/#demo). It runs the shipped TypeScript bridge. The phone, process termination and native effects are simulations, not UIKit or WKWebView.
+
+1. Edit the field journal draft, switch to Guide and return. Block a foreign redirect. The selected page should stay on the trusted origin.
+2. Simulate web process termination and tap Retry. The demo restores the permitted URL and the draft from page memory. A real app must manage its own storage.
+3. Switch the web and native versions. With a v1 peer, both sides use v1. Withhold a handshake reply to see the fallback to ordinary web navigation.
+4. Send a stale epoch or replay a sequence. Watch the reader counters for rejected messages. Try an inset burst to see the reader combine updates.
+
+The footer lets you compare per-tab and shared views, vary the keyboard inset and preview a haptic request. The accent swatch applies to the whole page.
+
+## How the native shell works
+
+### Keep separate histories
+
+Each tab has its own WKWebView by default. A note can stay open in one tab while you read a guide in another. All tabs share a nonpersistent website data store.
+
+### Check navigation
+
+Swift checks the scheme, host and effective port against one trusted origin. A route provider can narrow the policy. It cannot authorize a different origin.
+
+### Handle late messages
+
+Give each document a fresh identifier (epoch). Check the tab, capabilities and sequence number before changing views. Ignore a reply from a previous document.
+
+### Recover after a failed load
+
+The native shell offers Retry and keeps the history of the tab. In a shared view, if the page does not answer a tab change, the shell loads the address of the tab, unless the page holds unsaved text.
+
+### Keep drafts
+
+A page can save text in the app, in memory or in files. Each draft has a revision, so a late save cannot replace newer text. A stored draft is never sent by itself.
+
+### Ask the app
+
+A page can call the methods that your app lists, and gets one value or one error code for each request.
+
+## Get started
+
+Use Git, Node.js 24+ and npm to run the TypeScript checks from source:
+
+```sh
+git clone https://github.com/phil8-li/open-ios-web-shell.git
+cd open-ios-web-shell
+npm ci
+npm run typecheck && npm test
+```
+
+The Swift package is named WebShell. Use Swift 6 and Xcode 16+ on macOS for the iOS example. The TypeScript package is @phil8-li/open-ios-web-shell. JavaScript checks never establish native trust.
+
+- [Step-by-step setup](https://phil8-li.github.io/open-ios-web-shell/setup.md)
+- [Compare approaches and read the FAQ](https://phil8-li.github.io/open-ios-web-shell/compare/index.md)
+- [Agent index](https://phil8-li.github.io/open-ios-web-shell/llms.txt)
+
+## Contribute
+
+[Report a bug or suggest a change](https://github.com/phil8-li/open-ios-web-shell/issues) with a short example and steps to reproduce. For a patch, include tests and note what you checked on a device.
+
+- [Browser demo](https://phil8-li.github.io/open-ios-web-shell/)
+- [Quick start](https://github.com/phil8-li/open-ios-web-shell#readme)
+- [API in Swift and TypeScript](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/API.md)
+- [Limits and error codes](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/LIMITS.md)
+- [Upgrade, turn off, go back](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/MIGRATION.md)
+- [Architecture](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/ARCHITECTURE.md)
+- [Tests and device checks](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TESTING.md)
+- [Contributing](https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md)
+- [MIT license](https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE)
+
+---
+
+# Set up Open iOS Web Shell
+
+Open iOS Web Shell by Haoyang (Phil) Li (phil8-li) is an open-source MIT project. The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
+
+Use public source and synthetic data. If the checkout already exists, start in its root and skip the clone and cd commands. Stop on the first failed command and report the error. Ask before changing another project or using credentials.
+
+## 1. Check prerequisites
+
+Run `git --version`, `node --version` and `npm --version`. Use Node.js 24 or later. The bridge tests work without Xcode. For native checks use macOS with Swift 6, Xcode 16+, an installed iOS Simulator runtime and XcodeGen.
+
+## 2. Clone and verify the TypeScript bridge
+
+```sh
+git clone https://github.com/phil8-li/open-ios-web-shell.git
+cd open-ios-web-shell
+npm ci
+npm run typecheck && npm test
+```
+
+The type check prints no error. The test script compiles the package to dist/ and runs 93 Node tests. Expect zero failures. To check duplicate handling, run from the same directory:
+
+```sh
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict'
+import { createNavigationEventReader, createTabGuard } from '@phil8-li/open-ios-web-shell'
+const read = createNavigationEventReader('demo', createTabGuard(['home', 'guide']), {
+  version: 2, requireSeq: true, capabilities: ['navigation']
+})
+const message = { type: 'navigate', version: 2, epoch: 'demo', seq: 1, tab: 'guide' }
+assert.equal(read(message)?.tab, 'guide')
+assert.equal(read(message), null)
+JS
+```
+
+Success is silent. The fixed document identifier is a test fixture only. Supply a fresh unpredictable identifier for each real document.
+
+## 3. Optional: test an installed consumer
+
+This creates a local tarball and installs it in a new temporary npm project. It does not require a registry release of Open iOS Web Shell.
+
+```sh
+work=$(mktemp -d)
+tarball=$(npm pack --silent --pack-destination "$work")
+mkdir "$work/consumer"
+(
+  set -e
+  cd "$work/consumer"
+  npm init -y
+  npm install --no-audit --no-fund "$work/$tarball"
+  node --input-type=module -e "import { createShellClient } from '@phil8-li/open-ios-web-shell/client'; console.log(await createShellClient().ready)"
+)
+```
+
+The last line should print `web`: the consumer imported the page client, and it works without an app.
+
+## 4. Run the native example on macOS
+
+In the repository root:
+
+```sh
+swift test
+node Example/serve.mjs --port 8080
+```
+
+Leave that terminal running. From another terminal at the repository root:
+
+```sh
+cd Example && xcodegen generate && open Demo.xcodeproj
+```
+
+Run Demo in Debug on an iPhone simulator. Type a note in Notes until it says that it is saved, stop the app and start it again. The note should be back. The external link in Home should ask before it opens Safari. Stop the server, open another tab, restart the server and tap Retry. The example uses loopback HTTP and its bridge in Debug only.
+
+## 5. Add it to your own project
+
+In the web project:
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/a8d1f220c3e38207010468ff3c1fd1dbb6b69721
+```
+
+In the Swift package list of the app, or as a package with this revision in Xcode:
+
+```swift
+.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "a8d1f220c3e38207010468ff3c1fd1dbb6b69721")
+```
+
+Then follow the [quick start](https://github.com/phil8-li/open-ios-web-shell#quick-start) with your own HTTPS origin. Check keyboard input, focus and web process recovery on a real phone.
+
+Do not edit the draft folder of the app, and do not delete it in an upgrade or a rollback.
+
+## Troubleshooting
+
+- Dependency failure: verify Node.js 24+, network access and the checked-in lockfile. Run npm ci from the root, not Example/.
+- Missing package export: run npm run build in the checkout, then repeat the smoke test.
+- Blank example: check that the server shows the Home page at http://127.0.0.1:8080/ and that Demo uses Debug. Do not weaken release network policy.
+- Notes are not saved: start the server with `node Example/serve.mjs`, not with another one, and switch the bridge on.
+- More: [Troubleshooting](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TROUBLESHOOTING.md)
+- No Apple tools: record native checks as unverified. The browser demo and Node tests cannot validate WebKit behavior.
+
+- [Browser demo](https://phil8-li.github.io/open-ios-web-shell/)
+- [Quick start](https://github.com/phil8-li/open-ios-web-shell#readme)
+- [API in Swift and TypeScript](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/API.md)
+- [Limits and error codes](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/LIMITS.md)
+- [Upgrade, turn off, go back](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/MIGRATION.md)
+- [Architecture](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/ARCHITECTURE.md)
+- [Tests and device checks](https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/TESTING.md)
+- [Contributing](https://github.com/phil8-li/open-ios-web-shell/blob/main/CONTRIBUTING.md)
+- [MIT license](https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE)
+
+---
+
+# Compare Open iOS Web Shell with other iPhone web views
+
+Choose Open iOS Web Shell when you own a web app on one origin and want native iPhone tabs without rewriting its screens.
+
+Build your own WKWebView container if your app needs a custom navigation stack or several trusted origins. Open a browser tab for an outside site that needs no native controls.
+
+## Side by side
+
+| Decision | Open iOS Web Shell | Custom WKWebView | Browser tab |
+| --- | --- | --- | --- |
+| Tab history | Separate by default, shared view optional | You choose how many views to manage | The browser manages history |
+| Navigation policy | One trusted origin, optional route restrictions | You implement delegate checks | The browser handles links |
+| Native messages | Optional versioned bridge with validation helpers | You define and validate the protocol | No app-owned WebKit handler |
+| Failed loads | Retry in the shell | You build the error screen | Browser reload controls |
+| Unfinished text | Drafts in memory or files, if the page saves them | You build the storage | The page uses browser storage |
+| What you ship | A Swift app and your web pages | A Swift or Objective-C app and your web pages | A web address |
+
+## Frequently asked questions
+
+### Do I need a JavaScript bridge?
+
+No. The five-tab example loads ordinary web pages. Supply a BridgeProvider when you need messages between the app and the page.
+
+### Should I share one web view?
+
+Start with separate views for independent back stacks. Share one if your web router can handle tab changes and restore state. Test focus, drafts and memory use on an iPhone before deciding.
+
+### Can a TypeScript check make a page trusted?
+
+No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities.
+
+### What happens to an unfinished note?
+
+A tab keeps an open page in memory. If iOS ends its process, text that the page did not save is lost. With the page client, the app keeps the draft in memory or in files, and the page gets it back. Use one folder for each account, and remove the drafts on sign-out.
+
+### Does the browser demo run iOS?
+
+No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone.
+
+[Comparison page](https://phil8-li.github.io/open-ios-web-shell/compare/) · [Home](https://phil8-li.github.io/open-ios-web-shell/) · [Setup](https://phil8-li.github.io/open-ios-web-shell/setup.md) · [Agent index](https://phil8-li.github.io/open-ios-web-shell/llms.txt) · [Source](https://github.com/phil8-li/open-ios-web-shell)
