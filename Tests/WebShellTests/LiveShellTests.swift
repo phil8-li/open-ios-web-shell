@@ -14,6 +14,8 @@
     @MainActor
     private final class EndingDelegate: NSObject, WKNavigationDelegate {
       private(set) var count = 0
+      private(set) var finished: WKNavigation?
+      var onFinish: (@MainActor () -> Void)?
       private let end: EndOfLoad
       private let host: WebViewHost
 
@@ -30,12 +32,45 @@
 
       func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
         count += 1
+        finished = navigation
+        defer { onFinish?() }
         switch end {
         case .finished: host.webView(web, didFinish: navigation)
         case .cancelled: host.webView(web, didFail: navigation, withError: URLError(.cancelled))
         case .none: break
         }
       }
+    }
+
+    /// Observe the shell's isolated document-start report, without changing how it is delivered.
+    @MainActor
+    private final class StartObserver: NSObject, WKScriptMessageHandler {
+      weak var host: WebViewHost?
+      var onStart: (@MainActor () -> Void)?
+
+      func userContentController(
+        _ controller: WKUserContentController, didReceive message: WKScriptMessage
+      ) {
+        host?.receive(message)
+        if message.frameInfo.isMainFrame, let report = DocumentScripts.report(from: message.body),
+          case .new = report
+        {
+          onStart?()
+        }
+      }
+    }
+
+    /// Control: no policy, session, history management or automatic recovery.
+    @MainActor
+    private final class BareObserver: NSObject, WKNavigationDelegate {
+      var finished: [String] = []
+      var losses = 0
+
+      func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+        if let path = web.url?.path { finished.append(path) }
+      }
+
+      func webViewWebContentProcessDidTerminate(_ web: WKWebView) { losses += 1 }
     }
 
     // MARK: Text that a load could delete
@@ -296,6 +331,94 @@
       }
     }
 
+    @MainActor
+    func testBusyBackCannotReplaceADifferentDeepLinkOrFragment() {
+      live { base in
+        for link in ["/p/home/c", "/p/home/b#part"] {
+          let stage = try TestStage(base: base, tabs: ["home"])
+          defer { stage.runtime.teardown() }
+          try await stage.ready("/p/home")
+          try await stage.follow("/p/home/b")
+          let epoch = stage.coordinator.session(for: "home")?.epoch
+          let process = stage.webProcess
+          guard process > 1 else { throw LiveTestError(description: "no page process") }
+          let host = try XCTUnwrap(stage.web.navigationDelegate as? WebViewHost)
+          do {
+            XCTAssertEqual(kill(process, SIGSTOP), 0)
+            defer { kill(process, SIGCONT) }
+            stage.runtime.goBack(from: "home")
+            XCTAssertNotNil(stage.coordinator.pendingBackID)
+            XCTAssertTrue(stage.runtime.openDeepLink(stage.url(link)))
+            XCTAssertFalse(host.isLeavingPage)
+          }
+          try await stage.until("the last address") {
+            await stage.peek("location.pathname + location.hash", seconds: 2) == link
+          }
+          try await stage.ready(stage.url(link).path)
+          XCTAssertEqual(stage.host.count("commit"), link.contains("#") ? 2 : 3)
+          if link.contains("#") { XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, epoch) }
+          XCTAssertEqual(stage.retryCount, 0)
+        }
+      }
+    }
+
+    @MainActor
+    func testBareAndHostedViewsAfterDelayedBackAndProcessLoss() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        try await stage.follow("/p/home/b")
+        let settings = WKWebViewConfiguration()
+        settings.websiteDataStore = .nonPersistent()
+        let bare = WKWebView(frame: .zero, configuration: settings)
+        let observer = BareObserver()
+        bare.navigationDelegate = observer
+        stage.attach(bare, to: "control")
+        defer {
+          bare.navigationDelegate = nil
+          bare.stopLoading()
+          bare.removeFromSuperview()
+        }
+        for path in ["/p/home", "/p/home/b"] {
+          bare.load(URLRequest(url: stage.url(path)))
+          try await stage.until("control: \(path)") { observer.finished.last == path }
+        }
+        for view in [bare, stage.web] {
+          let process = stage.process(of: view)
+          guard process > 1 else { throw LiveTestError(description: "no page process") }
+          XCTAssertEqual(kill(process, SIGSTOP), 0)
+          defer { kill(process, SIGCONT) }
+          if view === bare {
+            XCTAssertNotNil(bare.goBack())
+            bare.load(URLRequest(url: stage.url("/p/home/c")))
+          } else {
+            stage.runtime.goBack(from: "home")
+            XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/c")))
+          }
+        }
+        // WebKit alone does not promise which request wins. Compare the actual committed pages.
+        try await stage.until("control settled") { observer.finished.count > 2 && !bare.isLoading }
+        let control = try XCTUnwrap(bare.url?.path)
+        XCTAssertTrue(["/p/home", "/p/home/c"].contains(control))
+        try await stage.ready("/p/home/c")
+        let process = stage.process(of: bare)
+        guard process > 1 else { throw LiveTestError(description: "no control process") }
+        XCTAssertEqual(kill(process, SIGKILL), 0)
+        try await stage.until("control lost") { observer.losses == 1 }
+        let previous = observer.finished.count
+        bare.reload()
+        try await stage.until("control reloaded") { observer.finished.count > previous }
+        XCTAssertEqual(observer.finished.last, control)
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        XCTAssertTrue(stage.runtime.recover("home"))
+        try await stage.ready("/p/home/c")
+        XCTAssertEqual(stage.host.count("commit /p/home/c"), 2)
+        XCTAssertEqual(stage.repeatedLoads, 0)
+      }
+    }
+
     /// Back within one document loads nothing, so WebKit never asks about it. The address of the page is
     /// known at once, also when a busy web process moves later.
     @MainActor
@@ -363,6 +486,24 @@
         shared.selectTab("guide")
         run("location.reload()", shared)
         try await shared.ready("/p/guide")
+      }
+    }
+
+    @MainActor
+    func testReloadCannotBringBackARefusedRedirect() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/refused")))
+        try await stage.until("redirect refused") {
+          !stage.host.refusals.isEmpty && stage.coordinator.provisionalTransition(for: "home") == nil
+        }
+        stage.web.evaluateJavaScript("location.reload()", completionHandler: nil)
+        try await stage.until("reloaded") { stage.host.count("commit /p/home") == 2 }
+        try await stage.ready("/p/home")
+        XCTAssertEqual(stage.host.refusals.map(\.reason), [.untrustedOrigin])
+        XCTAssertEqual(stage.coordinator.metrics.rejectedStaleCallbacks, 0)
       }
     }
 
@@ -696,6 +837,141 @@
         try await stage.ready("/p/home")
         XCTAssertEqual(stage.retryTabs, [])
         stage.runtime.teardown()
+      }
+    }
+
+    private enum Boundary: CaseIterable { case documentStart, hello, commit, finish, retry }
+
+    /// Kill from the callback itself. Never guess a page's phase from a sleep or its URL.
+    @MainActor
+    func testTerminationAtDocumentStartHelloCommitFinishAndBehindRetry() {
+      live { base in
+        for boundary in Boundary.allCases {
+          let stage = try TestStage(base: base, tabs: ["home"])
+          let start = StartObserver()
+          defer {
+            TestSite.isBroken.set(false)
+            stage.host.onHandshake = nil
+            stage.host.onCommit = nil
+            start.onStart = nil
+            stage.runtime.teardown()
+          }
+          try await stage.ready("/p/home")
+          let host = try XCTUnwrap(stage.web.navigationDelegate as? WebViewHost)
+          let end = EndingDelegate(host: host, end: .finished)
+          let fired = Flag()
+          let stop: @MainActor () -> Void = {
+            guard !fired.isSet else { return }
+            fired.isSet = true
+            stage.killWebProcess()
+          }
+          let target = boundary == .retry ? "/p/broken" : "/p/next"
+          switch boundary {
+          case .documentStart:
+            let scripts = stage.web.configuration.userContentController
+            scripts.removeScriptMessageHandler(
+              forName: DocumentScripts.handlerName, contentWorld: .defaultClient)
+            start.host = host
+            start.onStart = stop
+            scripts.add(start, contentWorld: .defaultClient, name: DocumentScripts.handlerName)
+          case .hello: stage.host.onHandshake = stop
+          case .commit: stage.host.onCommit = stop
+          case .finish:
+            end.onFinish = stop
+            stage.web.navigationDelegate = end
+          case .retry:
+            try await stage.type("unsaved")
+            try await stage.until("an edit") { stage.coordinator.textState(for: "home") == .edited }
+            TestSite.isBroken.set(true)
+          }
+          stage.web.evaluateJavaScript("location.href = '\(target)'", completionHandler: nil)
+          if boundary == .retry {
+            try await stage.until("failed link") { host.isBehindRetry && !stage.retryTabs.isEmpty }
+            TestSite.isBroken.set(false)
+            stop()
+          }
+          try await stage.until("loss at \(boundary)") { stage.host.losses.count == 1 }
+          end.onFinish = nil
+          stage.web.navigationDelegate = host
+          XCTAssertTrue(fired.isSet)
+          XCTAssertEqual(stage.host.losses.first?.recoveryURL, stage.url(target), "\(boundary)")
+          XCTAssertEqual(stage.host.losses.first?.reason,
+            boundary == .retry ? .unsavedWebContentLost : .processTerminated)
+          XCTAssertEqual(stage.retryTabs, ["home"])
+          XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
+          XCTAssertFalse(stage.coordinator.chromeTakeoverConfirmed)
+          XCTAssertEqual(host.documentEpoch, "")
+          XCTAssertEqual(host.reportedEpoch, "")
+          XCTAssertTrue(stage.runtime.recover("home"))
+          try await stage.ready(target)
+          XCTAssertEqual(stage.retryTabs, [])
+          XCTAssertEqual(stage.host.count("fallback"), 0)
+          XCTAssertTrue(stage.coordinator.session(for: "home")?.didCompleteHandshake == true)
+          XCTAssertEqual(stage.host.losses.count, 1)
+        }
+      }
+    }
+
+    @MainActor
+    func testLateNavigationCallbacksCannotFinishOrReplaceTheNextPage() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        let web = stage.web
+        let host = try XCTUnwrap(web.navigationDelegate as? WebViewHost)
+        let observer = EndingDelegate(host: host, end: .finished)
+        web.navigationDelegate = observer
+        try await stage.follow("/p/old")
+        let old = try XCTUnwrap(observer.finished)
+        web.navigationDelegate = host
+        try await stage.follow("/p/new")
+        let before = stage.coordinator
+        host.webView(web, didStartProvisionalNavigation: old)
+        host.webView(web, didFailProvisionalNavigation: old, withError: URLError(.cancelled))
+        host.webView(web, didCommit: old)
+        host.webView(web, didFinish: old)
+        host.webView(web, didFail: old, withError: URLError(.timedOut))
+        XCTAssertEqual(stage.coordinator, before)
+        XCTAssertEqual(stage.coordinator.metrics.rejectedStaleCallbacks, 0)
+        XCTAssertEqual(stage.retryCount, 0)
+        try await stage.ready("/p/new")
+      }
+    }
+
+    @MainActor
+    func testRetryAndAutomaticRecoveryStartOneLoadAndKeepScroll() {
+      live { base in
+        for automatic in [false, true] {
+          let stage = try TestStage(base: base, tabs: ["home"]) { $0.recoversAutomatically = automatic }
+          defer { stage.runtime.teardown() }
+          try await stage.ready("/p/home")
+          try await stage.js("scrollTo(0, 1500); return 0")
+          try await stage.until("scroll") { await stage.peek("scrollY") == "1500" }
+          // Give WebKit time to record this position, as in the single-Retry control below.
+          try await Task.sleep(nanoseconds: 500_000_000)
+          let count = stage.coordinator.metrics.begunTransitions
+          var recovery: ShellTransition?
+          stage.host.onDecide = {
+            guard recovery == nil else { return }
+            recovery = stage.coordinator.provisionalTransition(for: "home")
+            XCTAssertFalse(stage.runtime.recover("home"))
+            XCTAssertEqual(stage.coordinator.provisionalTransition(for: "home"), recovery)
+          }
+          defer { stage.host.onDecide = nil }
+          stage.killWebProcess()
+          if !automatic {
+            try await stage.until("Retry") { stage.retryTabs.contains("home") }
+            XCTAssertTrue(stage.runtime.recover("home"))
+            XCTAssertFalse(stage.runtime.recover("home"))
+          }
+          try await stage.until("recovered") { stage.host.count("commit /p/home") == 2 }
+          try await stage.ready("/p/home")
+          XCTAssertEqual(recovery?.kind, .recovery)
+          XCTAssertEqual(stage.coordinator.metrics.begunTransitions, count + 1)
+          XCTAssertEqual(stage.repeatedLoads, 0)
+          try await stage.until("restored") { await stage.peek("Math.round(scrollY)") == "1500" }
+        }
       }
     }
 
@@ -1419,6 +1695,100 @@
         stage.selectTab("home")
         try await stage.ready("/p/home-2")
         stage.runtime.teardown()
+      }
+    }
+
+    private struct InsetsOnly: BridgeProvider { let capabilities = ["insets"] }
+
+    @MainActor
+    func testKeyboardPublishesGeometryAndAnEditingTabStaysInMemory() {
+      live { base in
+        for viewport in [true, false] {
+          let stage = try TestStage(base: base) {
+            if !viewport { $0.bridgeProvider = InsetsOnly() }
+          }
+          defer { stage.runtime.teardown() }
+          try await stage.ready("/p/home")
+          let inset = viewport
+            ? "p.got.filter(m => m.type === 'viewport').at(-1)?.keyboard"
+            : "p.got.filter(m => m.type === 'insets').at(-1)?.bottom"
+          stage.showKeyboard(frame: CGRect(x: 0, y: 420, width: 390, height: 280))
+          try await stage.until("keyboard shown") { await stage.peek(inset) == "280" }
+          XCTAssertTrue(stage.coordinator.isEditing("home"))
+          stage.selectTab("guide")
+          try await stage.ready("/p/guide")
+          stage.runtime.evictCleanInactive(keeping: 1)
+          XCTAssertEqual(stage.runtime.activeViewCount, 2)
+          stage.runtime.keyboardChanged(to: nil)
+          XCTAssertFalse(stage.coordinator.isEditing("home"))
+          XCTAssertEqual(stage.coordinator.textState(for: "home"), .edited)
+          stage.selectTab("home")
+          try await stage.until("keyboard hidden") { await stage.peek(inset) == "0" }
+          XCTAssertEqual(stage.host.count("commit /p/home"), 1)
+        }
+      }
+    }
+
+    @MainActor
+    func testSamePathAfterBackAndRecoveryRejectsPreviousEpochs() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"], configure: self.drafts)
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        let first = try XCTUnwrap(stage.coordinator.session(for: "home")?.epoch)
+        try await stage.type("first page")
+        try await stage.follow("/p/next")
+        stage.host.nextEpoch = first
+        try await stage.follow("/p/home")
+        let second = try XCTUnwrap(stage.coordinator.session(for: "home")?.epoch)
+        XCTAssertNotEqual(first, second)
+        let empty = await stage.typed
+        XCTAssertEqual(empty, "")
+        try await stage.type("second page")
+        try await stage.back(to: "/p/next")
+        try await stage.back(to: "/p/home")
+        let original = await stage.typed
+        XCTAssertEqual(original, "first page")
+        XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, first)
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        stage.host.nextEpoch = first
+        XCTAssertTrue(stage.runtime.recover("home"))
+        try await stage.ready("/p/home")
+        let current = try XCTUnwrap(stage.coordinator.session(for: "home")?.epoch)
+        XCTAssertFalse([first, second].contains(current))
+        let prior = try XCTUnwrap(stage.coordinator.session(for: "home")?.stats().droppedStaleEpoch)
+        for old in [first, second] {
+          let reason = try await stage.js("""
+            p.send('haptic', { epoch: '\(old)', style: 'light' });
+            const result = await b.request({ version: 2, type: 'request', epoch: '\(old)',
+              id: 'old', method: 'draft.save', params: { key: 'note', text: 'stale', base: 0 } });
+            return result.error?.code;
+            """)
+          XCTAssertEqual(reason, "stale-document")
+        }
+        try await stage.js("p.send('haptic', { style: 'light' }); return 0")
+        try await stage.until("one current haptic") { stage.host.count("haptic") > 0 }
+        XCTAssertEqual(stage.host.count("haptic"), 1)
+        XCTAssertEqual(stage.coordinator.session(for: "home")?.stats().droppedStaleEpoch, prior + 2)
+        XCTAssertFalse(stage.runtime.recoveryState(for: "home").hasInMemoryDraft)
+        let found = await stage.peek("(await p.ask('draft.load', { key: 'note' })).value.found")
+        XCTAssertEqual(found, "false")
+
+        // The URL is not a session key. A new runtime must not inherit the first one's draft.
+        try await stage.type("first session")
+        let saved = await stage.peek("JSON.parse(await p.save(true)).ok")
+        XCTAssertEqual(saved, "true")
+        stage.runtime.teardown()
+        let fresh = try TestStage(base: base, tabs: ["home"], configure: self.drafts)
+        defer { fresh.runtime.teardown() }
+        try await fresh.ready("/p/home")
+        XCTAssertNotEqual(fresh.coordinator.session(for: "home")?.epoch, current)
+        let restored = await fresh.typed
+        XCTAssertEqual(restored, "")
+        try await fresh.js("p.send('haptic', { style: 'light' }); return 0")
+        try await fresh.until("fresh haptic") { fresh.host.count("haptic") == 1 }
+        XCTAssertEqual(stage.host.count("haptic"), 1)
       }
     }
 
