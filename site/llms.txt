@@ -1,6 +1,6 @@
 # Open iOS Web Shell
 
-> Open iOS Web Shell v0.2.0 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT project (active 0.x release). The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
+> Open iOS Web Shell v0.2.1 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT project (active 0.x release). The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
 
 ## Start here
 
@@ -11,24 +11,24 @@
 
 ## Facts
 
-v0.2.0 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 239 XCTest methods
+v0.2.1 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 258 XCTest methods
 
-- Release: `v0.2.0` (active 0.x release; page updated 2026-12-25; simulator and XCTest runs recorded at commit `60d1ab3` in docs/COMPATIBILITY.md; not yet tested on physical iPhone hardware).
+- Release: `v0.2.1` (active 0.x release; page updated 2026-12-25; XCTest and simulator runs recorded at commits `7658c09` and `c7a6cbf` in docs/COMPATIBILITY.md; not yet tested on physical iPhone hardware).
 - WebShell: Swift 6, iOS 16+, UIKit and WKWebView (core tests also compile on macOS 13+). One trusted origin. Drafts can live in files. Sign-in, accounts, permissions, and encryption belong to the app.
-- @phil8-li/open-ios-web-shell: version `0.2.0`, page client at `./client`, message checks at the root entry, zero runtime dependencies, Node.js 24+ for tests. Installed from GitHub, not from the npm registry. The browser demo is not an iOS runtime.
+- @phil8-li/open-ios-web-shell: version `0.2.1`, page client at `./client`, message checks at the root entry, zero runtime dependencies, Node.js 24+ for tests. Installed from GitHub, not from the npm registry. The browser demo is not an iOS runtime.
 
 ## Install
 
 SwiftPM (`Package.swift`, product `WebShell`):
 
 ```swift
-.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "6f41cf3a2fbf8b9b6cc974935adb589233198feb")
+.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "ab40b5c9cfab1a96342ecdeb57351d53f68658a5")
 ```
 
 Pinned npm tarball (web client):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/6f41cf3a2fbf8b9b6cc974935adb589233198feb
+npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/ab40b5c9cfab1a96342ecdeb57351d53f68658a5
 ```
 
 Clone and verify from source:

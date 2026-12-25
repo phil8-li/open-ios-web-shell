@@ -35,6 +35,7 @@
       static let maximumBytes = 524_288
       let state: Any
       let url: URL
+      let notes: [String]
     }
 
     private static let maximumAutomaticRecoveries = 3
@@ -51,6 +52,9 @@
     /// `true` while the request center handles a message that arrived just now.
     private var isReceivingRequest = false
     private var snapshots: [String: TabSnapshot] = [:]
+    /// A provider can repeat a name after WebKit lost its session. Keep recent names across losses.
+    private var recentEpochs: [String] = []
+    private static let maximumRecentEpochs = 64
     /// Start times of recoveries without a tap, for each tab.
     private var automaticRecoveries: [String: [UInt64]] = [:]
     private var backObservations: [String: NSKeyValueObservation] = [:]
@@ -108,6 +112,7 @@
       for host in hosts.values { host.teardown() }
       hosts.removeAll()
       snapshots.removeAll()
+      recentEpochs.removeAll()
       recoveryToResume = nil
       lossToRecover = nil
       coordinator.teardown()
@@ -141,13 +146,15 @@
       adoptStoredDrafts()
       if !options.sharedWebView {
         // A hidden page can change its own address.
-        for (id, host) in hosts { coordinator.noteCurrentURL(host.documentURL, for: id) }
+        for (id, host) in hosts { coordinator.noteShownURL(host.documentURL, for: id) }
       }
       for id in coordinator.evictCleanInactive(keeping: limit) {
         let key = coordinator.slotKey(for: id)
         backObservations.removeValue(forKey: key)?.invalidate()
         guard let host = hosts.removeValue(forKey: key) else { continue }
-        snapshots[id] = snapshot(of: host, url: coordinator.lastCommittedURL(for: id))
+        if host.web.backForwardList.currentItem != nil {
+          snapshots[id] = snapshot(of: host, url: coordinator.lastCommittedURL(for: id))
+        }
         if let epoch = host.documentDidChange(to: "") { center.endDocument(epoch: epoch) }
         host.teardown()
       }
@@ -157,7 +164,7 @@
     private func snapshot(of host: WebViewHost, url: URL?) -> TabSnapshot? {
       guard let url, let state = host.web.interactionState else { return nil }
       if let data = state as? Data, data.count > TabSnapshot.maximumBytes { return nil }
-      return TabSnapshot(state: state, url: url)
+      return TabSnapshot(state: state, url: url, notes: host.historyNotes)
     }
 
     /// Tells the request center when a document leaves the web view, so its open requests end. The page
@@ -176,8 +183,10 @@
     func tabWillAppear(_ id: String) {
       guard !coordinator.isTornDown else { return }
       noteActiveURL()
+      let isNew = id != coordinator.activeDestinationID
       guard let selection = coordinator.selectDestination(id) else { return }
       let host = self.host(for: id)
+      if isNew { host.noteUserRequest() }  // The tab can also appear again after a dialog.
       host.shownID = id
       stage?.attach(host.web, to: id)
       carryOut(selection)
@@ -244,7 +253,7 @@
     }
 
     private func noteActiveURL() {
-      coordinator.noteCurrentURL(activeHost?.documentURL, for: coordinator.activeDestinationID)
+      coordinator.noteShownURL(activeHost?.documentURL, for: coordinator.activeDestinationID)
     }
 
     func openDeepLink(_ url: URL) -> Bool {
@@ -258,17 +267,18 @@
       guard decision.isAllowed else { return false }
       noteActiveURL()
       let host = self.host(for: id)
-      coordinator.noteCurrentURL(host.documentURL, for: id)
-      let epoch = makeEpoch(for: id)
+      coordinator.noteShownURL(host.documentURL, for: id)
+      let epoch = makeEpoch()
       tick()
       guard let link = coordinator.openDeepLink(url, epoch: epoch, currentURL: host.documentURL)
       else { return false }
+      host.noteUserRequest()
       for interrupted in link.interrupted { stopLoading(interrupted) }
       host.cancelAck()
       if let transition = link.transition {
         start(transition, on: host)
       } else {
-        if link.keepsPage, host.isLeavingPage { host.stay() }
+        if host.isLeavingPage { host.stay() }
         showWeb(on: host)
         resumeIfNeeded(on: host)
         // The page did not answer the last tab change and may still make it.
@@ -364,11 +374,16 @@
       coordinator.setClock(nanoseconds: DispatchTime.now().uptimeNanoseconds)
     }
 
-    /// Uses the host's epoch unless it is empty or already in use for this web view.
-    private func makeEpoch(for destinationID: String) -> String {
-      let epoch = options.bridgeProvider?.makeEpoch() ?? ""
-      let isUnusable = epoch.isEmpty || coordinator.isEpochInUse(epoch, for: destinationID)
-      return isUnusable ? UUID().uuidString : epoch
+    /// Requests are keyed by epoch across all views, including a tab that is not on screen.
+    private func makeEpoch() -> String {
+      let proposed = options.bridgeProvider?.makeEpoch() ?? ""
+      let inUse = proposed.isEmpty || recentEpochs.contains(proposed)
+        || config.destinations.contains { coordinator.isEpochInUse(proposed, for: $0.id) }
+        || hosts.values.contains { $0.documentsInHistory.contains(proposed) }
+      let epoch = inUse ? UUID().uuidString : proposed
+      recentEpochs.append(epoch)
+      if recentEpochs.count > Self.maximumRecentEpochs { recentEpochs.removeFirst() }
+      return epoch
     }
 
     private func load(_ url: URL, kind: ShellTransitionKind, for destinationID: String) {
@@ -376,10 +391,21 @@
       start(transition, on: host(for: destinationID))
     }
 
+    func discardSnapshot(for destinationID: String) { snapshots[destinationID] = nil }
+
+    /// The page took this load away when it reloaded itself.
+    func openAgain(_ transition: ShellTransition) {
+      let id = transition.destinationID
+      guard !coordinator.isTornDown, id == coordinator.activeDestinationID,
+        coordinator.provisionalTransition(for: id) == nil
+      else { return }
+      load(transition.url, kind: transition.kind, for: id)
+    }
+
     private func begin(
       _ url: URL, kind: ShellTransitionKind, for destinationID: String
     ) -> ShellTransition? {
-      let epoch = makeEpoch(for: destinationID)
+      let epoch = makeEpoch()
       tick()
       return coordinator.begin(destinationID: destinationID, url: url, kind: kind, epoch: epoch)
     }
@@ -389,12 +415,12 @@
       if transition.destinationID == lossToRecover { lossToRecover = nil }
       showWeb(on: host)
       host.stage(coordinator.handshake(for: transition))
-      // Any other load makes the old history useless.
-      let snapshot = snapshots.removeValue(forKey: transition.destinationID)
-      if let snapshot, transition.kind == .recovery, snapshot.url == transition.url,
+      // A tab change or process loss can interrupt restoration before WebKit takes the history.
+      if transition.kind != .recovery { snapshots[transition.destinationID] = nil }
+      if let snapshot = snapshots[transition.destinationID], snapshot.url == transition.url,
         host.web.backForwardList.currentItem == nil
       {
-        host.restore(transition, from: snapshot.state)
+        host.restore(transition, from: snapshot.state, notes: snapshot.notes)
         return
       }
       if !host.load(transition) { cancel(transition, on: host) }
@@ -415,8 +441,12 @@
 
     @discardableResult
     func recover(_ destinationID: String) -> Bool {
+      // A tap can race automatic recovery. Do not replace it with a second recovery.
+      guard coordinator.provisionalTransition(for: destinationID)?.kind != .recovery else {
+        return false
+      }
       adoptStoredDrafts()
-      let epoch = makeEpoch(for: destinationID)
+      let epoch = makeEpoch()
       tick()
       guard let transition = coordinator.beginRecovery(for: destinationID, epoch: epoch)
       else { return false }
@@ -433,9 +463,10 @@
       _ url: URL?, kind: ShellTransitionKind, on host: WebViewHost
     ) -> ShellTransition? {
       // A page can change its own address before the user leaves it.
-      coordinator.noteCurrentURL(host.committedURL, for: host.destinationID)
+      coordinator.noteShownURL(host.committedURL, for: host.destinationID)
       guard let url, let transition = begin(url, kind: kind, for: host.destinationID)
       else { return nil }
+      snapshots[host.destinationID] = nil
       host.stage(coordinator.handshake(for: transition))
       return transition
     }
@@ -475,6 +506,7 @@
       }
 
       let id = host.destinationID
+      snapshots[id] = nil
       if let transition {
         host.noteEntries(of: transition.epoch, after: previous, isBack: transition.kind == .back)
         coordinator.noteHistory(host.documentsInHistory, for: id)
@@ -516,10 +548,16 @@
       coordinator.documentFinished(for: id)
       if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty {
         let isDoubtful = isDoubtful(host)
-        host.noteEntries(of: epoch, after: epoch, isBack: false)
-        coordinator.noteHistory(host.documentsInHistory, for: id)
+        noteHistory(of: epoch, on: host)
         if isDoubtful { repairScripts(on: host, epoch: epoch) }
       }
+    }
+
+    /// The current entry holds the document with this epoch.
+    private func noteHistory(of epoch: String, on host: WebViewHost) {
+      guard !host.isLeavingThroughHistory else { return }
+      host.noteEntries(of: epoch, after: epoch, isBack: false)
+      coordinator.noteHistory(host.documentsInHistory, for: host.destinationID)
     }
 
     /// The page on screen did not report under the name of its session, or its scripts can come from two
@@ -568,6 +606,12 @@
       let isResumed = coordinator.documentReported(
         report, for: host.destinationID, naming: host.documentEpoch)
       if isResumed { documentResumed(on: host) }
+      // WebKit had dropped the page behind Back, so the entry holds a new one.
+      if case .new(let epoch) = report, !host.showsUnknownDocument,
+        epoch == coordinator.session(for: host.destinationID)?.epoch
+      {
+        noteHistory(of: epoch, on: host)
+      }
       // Before the commit the page is not on screen yet, and `didCommit` does this.
       if case .back = report, coordinator.provisionalTransition(for: host.destinationID) == nil,
         isDoubtful(host)
@@ -631,7 +675,7 @@
 
     func contentProcessTerminated(on host: WebViewHost) {
       let id = host.destinationID
-      coordinator.noteCurrentURL(host.web.url, for: id)
+      coordinator.noteShownURL(host.documentURL, for: id)
       let knownLosses = coordinator.tabsWithLostText(for: id)
       coordinator.handleWebContentProcessTerminated(for: id)
       host.isBehindRetry = false
@@ -834,7 +878,12 @@
 
     func keyboardChanged(to frame: CGRect?) {
       keyboardFrame = frame
-      if frame == nil { coordinator.setEditing(false, for: coordinator.activeDestinationID) }
+      if frame == nil {
+        // The keyboard may have belonged to a tab that the user just left.
+        for tab in config.destinations where coordinator.isEditing(tab.id) {
+          coordinator.setEditing(false, for: tab.id)
+        }
+      }
       if let host = activeHost { publishGeometry(on: host) }
     }
 

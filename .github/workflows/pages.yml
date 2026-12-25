@@ -13,6 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,7 +22,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck && npm test
-      - run: git diff --exit-code -- dist && npm pack --dry-run
+      - run: test -z "$(git status --porcelain -- dist)" && npm pack --dry-run
       - run: node site/check.mjs
       - run: node site/aeo-gen.mjs --check && node site/aeo-audit.mjs
       - run: node site/stage.mjs _site
@@ -34,6 +35,7 @@ jobs:
     needs: build
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       pages: write
       id-token: write

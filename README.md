@@ -1,6 +1,6 @@
 # Open iOS Web Shell
 
-Open iOS Web Shell (`v0.2.0`, active 0.x release) puts your web app in a native iPhone tab bar, with Swift and WKWebView. Text that a page saves through the shell survives the end of its web process and, with file storage, the end of the app. MIT licensed, with no runtime dependencies, by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)).
+Open iOS Web Shell (`v0.2.1`, active 0.x release) puts your web app in a native iPhone tab bar, with Swift and WKWebView. Text that a page saves through the shell survives the end of its web process and, with file storage, the end of the app. MIT licensed, with no runtime dependencies, by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)).
 
 [Try the browser demo](https://phil8-li.github.io/open-ios-web-shell/) · [Setup guide](https://phil8-li.github.io/open-ios-web-shell/setup.md) · [Compare options](https://phil8-li.github.io/open-ios-web-shell/compare/) · [llms.txt](https://phil8-li.github.io/open-ios-web-shell/llms.txt)
 
@@ -25,13 +25,13 @@ The package is not on the npm registry. Install one commit from GitHub.
 In your app (Swift 6, iOS 16 or newer), add the package and its product `WebShell`:
 
 ```swift
-.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "6f41cf3a2fbf8b9b6cc974935adb589233198feb")
+.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "ab40b5c9cfab1a96342ecdeb57351d53f68658a5")
 ```
 
 In your web app:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/6f41cf3a2fbf8b9b6cc974935adb589233198feb
+npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/ab40b5c9cfab1a96342ecdeb57351d53f68658a5
 ```
 
 ## Quick start

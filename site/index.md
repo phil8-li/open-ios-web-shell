@@ -1,8 +1,8 @@
 # Open iOS Web Shell
 
-> Open iOS Web Shell v0.2.0 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT project (active 0.x release). The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
+> Open iOS Web Shell v0.2.1 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT project (active 0.x release). The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
 
-v0.2.0 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 239 XCTest methods
+v0.2.1 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 258 XCTest methods
 
 ## Who is it for?
 
@@ -47,9 +47,9 @@ A page can call the methods that your app lists, and gets one value or one error
 
 ## Compatibility and limitations
 
-- **Version & maturity:** `v0.2.0` (active 0.x release; protocol versions 1 & 2 and the 25 root exports remain stable, new options default to off).
+- **Version & maturity:** `v0.2.1` (active 0.x release; protocol versions 1 & 2 and the 25 root exports remain stable, new options default to off).
 - **Platforms:** iOS 16+ with Swift 6 for `WebShellController` (core Swift code also compiles on macOS 13+ for `swift test`); Node.js 24+ for development and TypeScript tests.
-- **What was tested (see docs/COMPATIBILITY.md; commit `60d1ab3`, 2026-12-25):** 93 Node tests, 239 Swift XCTest methods (including real `WKWebView`), and iOS 18.6 simulator UI tests pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
+- **What was tested (see docs/COMPATIBILITY.md; commits `7658c09` and `c7a6cbf`):** 93 Node tests (plus 100/100 stress seeds), 258 Swift XCTest methods (including real `WKWebView`), and 12/12 iOS 18 simulator UI tests (first run) pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
 - **Boundaries:** One trusted HTTPS origin per shell; does not filter subresources (use CSP); auth, accounts, request authorization, and draft encryption belong to the host app; up to 1 s of unsaved text can be lost on process kill.
 
 ## Get started
@@ -57,13 +57,13 @@ A page can call the methods that your app lists, and gets one value or one error
 Add the SwiftPM package product `WebShell` to your iOS app:
 
 ```swift
-.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "6f41cf3a2fbf8b9b6cc974935adb589233198feb")
+.package(url: "https://github.com/phil8-li/open-ios-web-shell.git", revision: "ab40b5c9cfab1a96342ecdeb57351d53f68658a5")
 ```
 
 Install the optional TypeScript client from GitHub (not published to the npm registry):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/6f41cf3a2fbf8b9b6cc974935adb589233198feb
+npm install https://codeload.github.com/phil8-li/open-ios-web-shell/tar.gz/ab40b5c9cfab1a96342ecdeb57351d53f68658a5
 ```
 
 Or clone and run the TypeScript checks from source with Git, Node.js 24+ and npm:
@@ -75,7 +75,7 @@ npm ci
 npm run typecheck && npm test
 ```
 
-The Swift package is named WebShell. Use Swift 6 and Xcode 16+ on macOS for the iOS example. The TypeScript package is @phil8-li/open-ios-web-shell (`v0.2.0`). JavaScript checks never establish native trust.
+The Swift package is named WebShell. Use Swift 6 and Xcode 16+ on macOS for the iOS example. The TypeScript package is @phil8-li/open-ios-web-shell (`v0.2.1`). JavaScript checks never establish native trust.
 
 - [Step-by-step setup](https://phil8-li.github.io/open-ios-web-shell/setup.md)
 - [Compare approaches and read the FAQ](https://phil8-li.github.io/open-ios-web-shell/compare/index.md)

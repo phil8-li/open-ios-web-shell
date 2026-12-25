@@ -40,6 +40,11 @@ Each column stands for itself. A pass in one does not prove another.
 
 | | Result | Where |
 | --- | --- | --- |
+| 0.2.1, Node tests and 100-seed walks | Passed, 93 of 93; 100 of 100 seeds (45,000 steps), 23 of 23 self-test faults, 5 of 5 compatibility pairs | Node 24.23.0 on Linux (`x64`) and GitHub `ubuntu-latest` (`7658c09`), plus 10-minute soak (28.75M switches, 0 errors) |
+| 0.2.1, `swift test` with real `WKWebView` | Passed, 258 of 258 | Commit `7658c09` on `macos-15` (run `51817644448`), including 76 `LiveShellTests` and `MinimalHostSampleTests` |
+| 0.2.1, `adaptive-app` (`Examples`) | Passed, 36 of 36 Swift + 17 of 17 Node + iOS Simulator build | Commit `7658c09` on `macos-15` (run `51817644407`), including `ComparisonTests` (bare `WKWebView` vs shell vs app) and `testTheFailedPathInTwoApps` |
+| 0.2.1, `DemoUITests` in a simulator, iOS 18 | Passed on first run, 12 of 12, 0 retries, 0 skipped | Commit `c7a6cbf` on `macos-15` (run `51810325014`), single-run without `-retry-tests-on-failure` |
+| 0.2.1, `DemoUITests` in a simulator, newest iOS (26) | Passed on first run, 11 of 12, 0 retries, 1 skipped | Commit `7658c09` on `macos-15` (run `51817644448`), single-run; `testACancelledSwipeKeepsThePageAndItsText` and `testThePageHearsOfTheKeyboard` passed; `testAFullSwipeGoesBack` skipped (see below) |
 | 0.2.0, Node tests | Passed | Node 22.24.0, 24.24.0 and 26.8.2 on macOS 27.2.1 |
 | 0.2.0, Swift tests, also with a real `WKWebView` | Passed, 239 of 239 | macOS 27.2.1, Swift 6.4.2, WebKit 22625.2.8. With a small replacement of XCTest, because `swift test` cannot start on that machine. |
 | 0.2.0, the real XCTest, `swift test` | Passed, 239 of 239 | Commit `60d1ab3`, the last one before the merge, on `macos-15`, with Xcode 16.4 and an older WebKit |

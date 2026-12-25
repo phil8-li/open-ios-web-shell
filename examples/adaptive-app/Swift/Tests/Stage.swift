@@ -129,13 +129,7 @@
       webs = [:]
       window.close()
     }
-    /// Kills the web process of this stage's own page, as the system does for memory. There is no public way to do
-    /// that, so only this helper reads the process number.
-    func killWebProcess() {
-      let id = (web.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
-      precondition(id > 1)
-      kill(id, SIGKILL)
-    }
+    func killWebProcess() { web.killProcess() }
     /// Text from an input method that the person has not confirmed yet, through the interface that macOS uses too.
     func compose(_ text: String) {
       window.makeFirstResponder(web)
@@ -159,21 +153,9 @@
 
     // MARK: Asking the page
 
-    /// Runs the body of an async function in the page. WebKit gives no answer for a page that is leaving, so this
-    /// stops after `seconds`.
     @discardableResult
     func js(_ body: String, _ arguments: [String: Any] = [:], seconds: Double = 20) async throws -> String {
-      let web = self.web
-      return try await withCheckedThrowingContinuation { continuation in
-        let answer = FirstAnswer(continuation)
-        web.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
-          answer.finish(result.map { "\($0)" })
-        }
-        Task { @MainActor in
-          try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
-          answer.finish(.failure(TestError("no answer from the page: \(body.prefix(70))")))
-        }
-      }
+      try await web.js(body, arguments, seconds: seconds)
     }
     func peek(_ expression: String) async -> String {
       guard !web.isLoading else { return "loading" }
@@ -270,6 +252,74 @@
     func untilKept() async throws { try await until("a kept copy") { await kept == Self.isKept } }
     func untilSaved() async throws { try await until("a saved note") { await kept == "Saved" } }
     static let isKept = "Not saved yet. A copy is kept on this device"
+  }
+
+  /// What everybody says about the page on screen after one step of a test.
+  struct Look: CustomStringConvertible {
+    var tab = "", shellTab = "", url = "", history = "", epoch = ""
+    /// Loads that the shell began, and those that brought a page.
+    var begun = 0, loads = 0
+    /// What the page says. The document has the time of its start as its name, so Back can bring the same one again.
+    var path = "?", pageEpoch = "?", document = "?", focus = "?"
+    /// How far the text is from the place where it should be, as a part of its height.
+    var scrollError: Double?
+
+    var description: String {
+      let scroll = scrollError.map { String(format: "%.3f", $0) } ?? "-"
+      return "tab \(tab), shell \(shellTab), WebKit \(url), history \(history), epoch \(epoch.prefix(8)), loads \(loads) of \(begun); "
+        + "page \(path), epoch \(pageEpoch.prefix(8)), document \(document), focus \(focus), scroll error \(scroll)"
+    }
+  }
+
+  extension Stage {
+    /// `place` is the part of the text that should be at the top.
+    func look(place: Double? = nil) async -> Look {
+      let list = web.backForwardList
+      var pages = list.backList.suffix(3).map { $0.url.path }
+      pages.append("[\(list.currentItem?.url.path ?? "-")]")
+      pages += list.forwardList.prefix(3).map { $0.url.path }
+      var look = Look(
+        tab: selected, shellTab: activeTab, url: web.url?.path ?? "-", history: pages.joined(separator: " "),
+        epoch: epoch, begun: metrics.begunTransitions, loads: metrics.committedTransitions)
+      let says = await peek(
+        """
+        (() => {
+          const field = document.getElementById("text")
+          return [location.pathname, window.__webShellBridge?.epoch, Math.round(performance.timeOrigin) % 1e8,
+            document.activeElement?.id || document.activeElement?.tagName, field?.scrollTop / field?.scrollHeight].join("|")
+        })()
+        """
+      ).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+      guard says.count == 5 else { return look }
+      (look.path, look.pageEpoch, look.document, look.focus) = (says[0], says[1], says[2], says[3])
+      if let place, let part = Double(says[4]) { look.scrollError = abs(part - place) }
+      return look
+    }
+  }
+
+  extension WKWebView {
+    /// Runs the body of an async function in the page. WebKit gives no answer for a page that is leaving, so this
+    /// stops after `seconds`.
+    @discardableResult
+    func js(_ body: String, _ arguments: [String: Any] = [:], seconds: Double = 20) async throws -> String {
+      try await withCheckedThrowingContinuation { continuation in
+        let answer = FirstAnswer(continuation)
+        callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+          answer.finish(result.map { "\($0)" })
+        }
+        Task { @MainActor in
+          try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+          answer.finish(.failure(TestError("no answer from the page: \(body.prefix(70))")))
+        }
+      }
+    }
+    /// Kills the web process of this page, as the system does for memory. There is no public way to do that, so only
+    /// this helper reads the process number.
+    func killProcess() {
+      let id = (value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+      precondition(id > 1)
+      kill(id, SIGKILL)
+    }
   }
 
   @MainActor

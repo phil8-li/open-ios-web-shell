@@ -29,7 +29,7 @@ This was macOS WebKit on a busy development machine, one run of commit `a8d1f22`
 
 WebKit ends the process of a released tab in its own time. That took from under a second to over 40 seconds here, so do not expect the memory at once.
 
-`sharedWebView: true` uses one web view for all tabs. It is fast and small, but the page must answer the `navigate` message and draw every tab itself.
+`sharedWebView: true` uses one web view for all tabs. It is fast and small, but the page must answer the `navigate` message and draw every tab itself. It should also put the tab into its address, for example with `history.replaceState`: after a reload it shows what that address names, and the shell does not send the last `navigate` again.
 
 ## When a hidden tab may be released
 
@@ -84,7 +84,7 @@ The tab shows Retry. The page that the user left is still in the web view behind
 
 A deep link to the hidden page shows it again. Retry goes to the link that failed.
 
-WebKit can also take a request and begin nothing, without a report. The shell first waits until the web process answers, because a new process can need seconds on a busy device. If nothing begins in the second after that, it asks again by address, and shows Retry if that begins nothing either. A load by address starts at the top of the page. After Back and a link in the same moment, the link wins.
+WebKit can also take a request and begin nothing, without a report. The shell first asks the web process two short questions with a script. The second one follows half a second after the first answer. A new process can need seconds on a busy device, and it can answer once before it begins the load. If both answers came and nothing began, or if no answer came in a minute, the shell opens the address again, and shows Retry if that begins nothing either. A load by address starts at the top of the page. After Back and a link in the same moment, the link wins, also when a busy web process hears of Back seconds later. A link, or a tab change that loads a page, also wins against a page that calls `location.reload()` in that moment. After three such reloads the page wins, so that this comes to an end.
 
 ## A page without the shell's scripts
 
@@ -105,6 +105,10 @@ A deep link to exactly the open address does not reload a page with text either.
 ## After the system ends a web process
 
 Retry loads the last address and keeps the history and the scroll position. WebKit records a scroll position with a delay: on macOS, a position 400 ms old returned 25 of 25 times, and one 200 ms old never did. If the last page was the answer to a form, the shell loads its address with GET, in place of the history entry that would send the form again. An older answer to a form, some pages back, is still up to WebKit: if the user goes back to it and it is no longer in memory, WebKit sends the form again. A server that answers a form with a redirect avoids this.
+
+A second Retry while the first one still loads does nothing. If the return of a released tab is interrupted, its history stays for the next try.
+
+This is the scroll position of the page. A text field that scrolls has one of its own, and it starts at the top. [How the example keeps the place in a long text](../examples/adaptive-app/web/place.js) after a rotation, and why it never moves the text of a person who scrolls or types.
 
 With `recoversAutomatically`, the visible tab loads again without a tap, at most 3 times in 60 seconds. Then Retry appears. In the background it waits until the app is active, and then does nothing if the user or a deep link has loaded the tab already.
 

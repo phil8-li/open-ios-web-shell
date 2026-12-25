@@ -60,9 +60,16 @@
       }
     }
     func showWeb(_ destinationID: String) { retryTabs.remove(destinationID) }
-    func showRetry(_ destinationID: String) { retryTabs.insert(destinationID) }
+    private(set) var retryCount = 0
+    func showRetry(_ destinationID: String) {
+      retryCount += 1
+      retryTabs.insert(destinationID)
+    }
+    /// What the app does when its Back button changes, for example nothing else for a while.
+    var onBackButton: (() -> Void)?
     func setCanGoBack(_ canGoBack: Bool, for destinationID: String) {
       self.canGoBack[destinationID] = canGoBack
+      onBackButton?()
     }
     func selectTab(_ destinationID: String) {
       selections.append(destinationID)
@@ -84,6 +91,10 @@
     ) async -> Bool {
       questions.append(message)
       return true
+    }
+    func showKeyboard(frame: CGRect) {
+      runtime.keyboardWillShow()
+      runtime.keyboardChanged(to: frame)
     }
     func cancelQuestion() {}
     func style(_ web: WKWebView) {}
@@ -149,8 +160,10 @@
 
     /// The process of this stage's own web view. There is no public way to read it, so only the tests
     /// do. 0 without a process.
-    var webProcess: Int32 {
-      (web.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
+    var webProcess: Int32 { process(of: web) }
+
+    func process(of view: WKWebView) -> Int32 {
+      (view.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value ?? 0
     }
 
     /// Kills the web process, as the system does for memory.
@@ -158,6 +171,11 @@
       let id = webProcess
       precondition(id > 1)
       kill(id, SIGKILL)
+    }
+
+    /// Asks the web process something and goes on. The flag is set when the answer comes.
+    func askProcess(_ answered: Flag) {
+      web.evaluateJavaScript("1") { _, error in answered.isSet = error == nil }
     }
 
     /// How often the shell asked again, because WebKit began nothing.
@@ -202,6 +220,10 @@
     }
   }
 
+  /// Something that a callback saw.
+  @MainActor
+  final class Flag { var isSet = false }
+
   struct LiveTestError: Error, CustomStringConvertible { let description: String }
 
   /// Records what the host app hears.
@@ -209,8 +231,12 @@
     private let lock = NSLock()
     private var log: [String] = []
     private var refused: [NavigationRefusal] = []
+    /// What the host app does in `shouldAllowNavigation`. Set it on the main thread.
+    var onDecide: (@MainActor () -> Void)?
     /// What the host app does in `didCommitNavigation`. Set it on the main thread.
     var onCommit: (@MainActor () -> Void)?
+    /// Called synchronously when the first shell.hello has connected the page.
+    var onHandshake: (@MainActor () -> Void)?
     /// The epoch of the next load, for a test that must know it before. Set it on the main thread.
     var nextEpoch: String?
     private var lost: [ShellRecoveryState] = []
@@ -233,7 +259,9 @@
 
     func didReceiveValidatedMessage(_ message: ValidatedBridgeMessage) {
       switch message {
-      case .handshake: add("handshake")
+      case .handshake:
+        add("handshake")
+        MainActor.assumeIsolated { onHandshake?() }
       case .navigate(let tab, _): add("navigate \(tab)")
       case .navigated(let tab, _): add("navigated \(tab)")
       case .menu: add("menu")
@@ -241,6 +269,10 @@
       }
     }
     func didFallbackToWeb(destinationID: String, epoch: String) { add("fallback") }
+    func shouldAllowNavigation(_ context: NavigationContext) -> Bool {
+      MainActor.assumeIsolated { onDecide?() }
+      return true
+    }
     func didCommitNavigation(_ context: NavigationContext) {
       add("commit \(context.url.path)")
       MainActor.assumeIsolated { onCommit?() }
@@ -259,7 +291,8 @@
 
   /// The pages of the live tests. `?old` connects with a message, as pages for 0.1.0 do; the others
   /// use `request`. `?late=ms` starts its script late, and the server answers `?slow` after three
-  /// seconds. `p.type` edits as a user does.
+  /// seconds and `?never` after a minute. `?picture` has a picture that takes three seconds. `p.type`
+  /// edits as a user does.
   enum TestSite {
     static func page(_ title: String) -> String {
       """
@@ -317,7 +350,7 @@
     static func start() throws -> LoopbackServer {
       try LoopbackServer { path in
         let name = path.split(separator: "?").first.map(String.init) ?? "/"
-        if name == "/hop" {
+        if name == "/hop" || name == "/p/home/refused" {
           return .init(status: 302, headers: ["Location": "https://foreign.example/"])
         }
         if name == "/p/broken", isBroken.value {
@@ -327,9 +360,10 @@
           return .init(body: page("half"), breaksAfter: isBroken.value ? 1 : 0)
         }
         if name.hasPrefix("/p/") {
-          let isSlow = path.hasSuffix("?slow")
-          if isSlow { isAnsweringSlowly.set(true) }
-          return .init(body: page(String(name.dropFirst(3))), delay: isSlow ? 3 : 0)
+          let delay = path.hasSuffix("?slow") ? 3.0 : path.hasSuffix("?never") ? 60 : 0
+          if delay > 0 { isAnsweringSlowly.set(true) }
+          let picture = path.hasSuffix("?picture") ? "<img src='/p/picture?slow'>" : ""
+          return .init(body: page(String(name.dropFirst(3))) + picture, delay: delay)
         }
         return .init(status: 404, body: "missing")
       }

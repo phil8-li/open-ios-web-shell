@@ -78,7 +78,7 @@
         "Swift",
         "TypeScript"
       ],
-      "version": "0.2.0",
+      "version": "0.2.1",
       "runtimePlatform": "iOS 16+, macOS 13+ (tests), Web / Node.js 24+",
       "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
     },
@@ -93,7 +93,7 @@
       },
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "iOS 16+, macOS 13+ (Swift tests), Web / Node.js 24+",
-      "softwareVersion": "0.2.0",
+      "softwareVersion": "0.2.1",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
       "offers": {
@@ -166,7 +166,7 @@
       <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Open iOS Web Shell</div>
       <h1 id="title" tabindex="-1">Give your web app native iPhone tabs</h1>
       <p>Wrap your site in Swift and WKWebView, restrict navigation to one origin and check each message with a TypeScript bridge.</p>
-      <p class="visually-hidden">Open iOS Web Shell v0.2.0 is an MIT-licensed open-source iOS library by Phil Li (Haoyang Li, phil8-li).</p>
+      <p class="visually-hidden">Open iOS Web Shell v0.2.1 is an MIT-licensed open-source iOS library by Phil Li (Haoyang Li, phil8-li).</p>
       <div class="actions"><a class="btn btn-primary" href="#demo">Try the simulator <span aria-hidden="true">↓</span></a>
         <a class="btn btn-secondary" href="https://github.com/phil8-li/open-ios-web-shell"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
     </div>
@@ -224,20 +224,20 @@
   </section>
   <section class="wrap section" id="facts" aria-labelledby="facts-heading">
     <div class="section-head"><h2 id="facts-heading">What’s in the repository</h2>
-      <p>Release v0.2.0 · MIT license · Zero runtime dependencies · Active 0.x release with stable v1/v2 bridge messages and 25 root exports.</p></div>
-    <dl class="facts"><div><dt>1–5</dt><dd>Native tabs per shell</dd></div><div><dt>2</dt><dd>Bridge versions</dd></div><div><dt>93</dt><dd>Node tests</dd></div><div><dt>239</dt><dd>XCTest methods</dd></div></dl>
+      <p>Release v0.2.1 · MIT license · Zero runtime dependencies · Active 0.x release with stable v1/v2 bridge messages and 25 root exports.</p></div>
+    <dl class="facts"><div><dt>1–5</dt><dd>Native tabs per shell</dd></div><div><dt>2</dt><dd>Bridge versions</dd></div><div><dt>93</dt><dd>Node tests</dd></div><div><dt>258</dt><dd>XCTest methods</dd></div></dl>
   </section>
   <section class="wrap section" id="compatibility" aria-labelledby="compat-heading">
     <div class="section-head"><h2 id="compat-heading">Compatibility and honest limits</h2>
-      <p>Test results for v0.2.0 from <a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a> (simulator and XCTest runs at commit <code>60d1ab3</code>, 2026-12-25). Each environment stands for itself; a pass in Node or a simulator does not prove hardware behavior.</p></div>
+      <p>Test results for v0.2.1 from <a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a> (XCTest and iOS 26 simulator runs at commit <code>7658c09</code>; iOS 18 simulator run at commit <code>c7a6cbf</code>). Each environment stands for itself; a pass in Node or a simulator does not prove hardware behavior.</p></div>
     <div class="compat-wrap" tabindex="0" role="region" aria-labelledby="compat-heading">
       <table class="compat-table">
         <thead><tr><th scope="col">Surface</th><th scope="col">Requirement</th><th scope="col">What was tested</th></tr></thead>
         <tbody>
-          <tr><th scope="row">iOS App Shell (<code>WebShellController</code>)</th><td>iOS 16+, Swift 6</td><td>239/239 XCTest methods (including real WKWebView) and 10/10 iOS 18.6 simulator UI tests</td></tr>
+          <tr><th scope="row">iOS App Shell (<code>WebShellController</code>)</th><td>iOS 16+, Swift 6</td><td>258/258 XCTest methods (including real WKWebView), 12/12 iOS 18 simulator UI tests (first run), and 11/12 (+1 skipped swipe) on iOS 26</td></tr>
           <tr><th scope="row">Core Swift package (<code>WebShell</code>)</th><td>macOS 13+, Swift 6</td><td>Compiles and runs non-UIKit tests via <code>swift test</code> on macOS</td></tr>
           <tr><th scope="row">Page client (<code>./client</code>)</th><td>ES modules, <code>EventTarget</code>, <code>AbortController</code>, <code>TextEncoder</code></td><td>Verified in Chromium and Node; <code>textMetrics</code> also requires <code>Intl.Segmenter</code></td></tr>
-          <tr><th scope="row">Node bridge &amp; model tests</th><td>Node.js 24+ (also tested on 22 &amp; 26)</td><td>93/93 Node tests pass with zero runtime dependencies</td></tr>
+          <tr><th scope="row">Node bridge &amp; model tests</th><td>Node.js 24+ (also tested on 22 &amp; 26)</td><td>93/93 Node tests, 100/100 stress seeds (45,000 steps), and 5/5 compatibility pairs pass with zero runtime dependencies</td></tr>
           <tr><th scope="row">Not verified / unsupported</th><td>Physical iPhone, Safari/Firefox standalone, Mac Catalyst, multi-window iPad, visionOS</td><td>Physical iPhone (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back) not yet hardware-tested; Catalyst, iPad windows, and visionOS unsupported</td></tr>
         </tbody>
       </table>
@@ -254,7 +254,7 @@
       </article>
       <article>
         <h3>Documentation and maturity</h3>
-        <p><strong>v0.2.0 (active 0.x):</strong> The 25 root exports and protocol v1/v2 messages stay compatible, new options default to off, and newer versions read older draft files.</p>
+        <p><strong>v0.2.1 (active 0.x):</strong> The 25 root exports and protocol v1/v2 messages stay compatible, new options default to off, and newer versions read older draft files.</p>
         <ul class="doc-links">
           <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/API.md">API reference</a></li>
           <li><a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/docs/COMPATIBILITY.md">Compatibility details</a></li>
@@ -271,11 +271,11 @@
   <section class="wrap section" id="start" aria-labelledby="start-heading">
     <div class="section-head"><h2 id="start-heading">Get started with the shell</h2></div>
     <div class="paths">
-      <article><h3>Add the SwiftPM package</h3><p>Add product <code>WebShell</code> to <code>Package.swift</code> or Xcode for iOS 16+ and Swift 6 (v0.2.0 pinned revision).</p>
-        <div class="path-cmd no-prompt"><code>.package(url: "https://github.com/<wbr>phil8-li/<wbr><span>open-ios-web-shell.git"</span>, revision: "6f41cf3a2fbf8b9b6cc974935adb589233198feb")</code><button data-copy aria-label="Copy SwiftPM dependency snippet"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
+      <article><h3>Add the SwiftPM package</h3><p>Add product <code>WebShell</code> to <code>Package.swift</code> or Xcode for iOS 16+ and Swift 6 (v0.2.1 pinned revision).</p>
+        <div class="path-cmd no-prompt"><code>.package(url: "https://github.com/<wbr>phil8-li/<wbr><span>open-ios-web-shell.git"</span>, revision: "ab40b5c9cfab1a96342ecdeb57351d53f68658a5")</code><button data-copy aria-label="Copy SwiftPM dependency snippet"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
       </article>
-      <article><h3>Install the web client</h3><p>Install <code>@phil8-li/open-ios-web-shell@0.2.0</code> from the pinned GitHub tarball (not published to the npm registry).</p>
-        <div class="path-cmd"><code>npm install https://codeload.github.com/<wbr>phil8-li/<wbr>open-ios-web-shell/<wbr>tar.gz/<wbr>6f41cf3a2fbf8b9b6cc974935adb589233198feb</code><button data-copy aria-label="Copy pinned npm install command"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
+      <article><h3>Install the web client</h3><p>Install <code>@phil8-li/open-ios-web-shell@0.2.1</code> from the pinned GitHub tarball (not published to the npm registry).</p>
+        <div class="path-cmd"><code>npm install https://codeload.github.com/<wbr>phil8-li/<wbr>open-ios-web-shell/<wbr>tar.gz/<wbr>ab40b5c9cfab1a96342ecdeb57351d53f68658a5</code><button data-copy aria-label="Copy pinned npm install command"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>
       </article>
       <article><h3>Clone the example</h3><p>Get the Swift package, TypeScript bridge and five-tab app. For the iPhone simulator, use macOS, Xcode 16+ and XcodeGen.</p>
         <div class="path-cmd"><code>git clone https://github.com/<wbr>phil8-li/<wbr><span>open-ios-web-shell.git</span></code><code>cd open-ios-web-shell</code><button data-copy aria-label="Copy clone commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div>

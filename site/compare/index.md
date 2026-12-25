@@ -39,7 +39,7 @@ No. It illustrates tab and message behavior. Use the Xcode example for UIKit and
 
 ### How do I install Open iOS Web Shell in Xcode and a web project?
 
-Open iOS Web Shell v0.2.0 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL.
+Open iOS Web Shell v0.2.1 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL.
 
 ### Which iOS, Swift, and Node.js versions are supported?
 

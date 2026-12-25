@@ -11,10 +11,10 @@ What each command runs and proves. Results of the last version are in [Compatibi
 | `npm run test:integration` | `swift test` | The state machine, requests, drafts, files, and the runtime with real pages in a real `WKWebView` on macOS |
 | `npm run test:compatibility` | `compatibility.mjs --strict` | [Five pairs](COMPATIBILITY.md#page-and-app) of old and new page and app. It needs the full Git history. |
 | `npm run test:performance` | `bench.mjs` | Times of the TypeScript part next to an older commit. It passes or fails nothing. |
-| `npm run test:stress` | `stress.mjs` | 1,000 replays, interrupted recoveries, and a limit for memory growth. A ledger outside the model looks for lost drafts and accepted messages of old pages. |
+| `npm run test:stress` | `stress.mjs` | [Walks with 100 seeds](#walks-with-100-seeds) through the model, the page client and a long text. Then 1,000 replays, interrupted recoveries, and a limit for memory growth. |
 | `npm run test:soak` | `stress.mjs --minutes 10` | The same for ten real minutes |
 
-`node stress.mjs --self-test` takes the checks out of the model and passes only if the stress test sees it.
+`node stress.mjs --self-test` puts 23 faults into the built files, one after the other, and passes only if the stress test sees each of them.
 
 ```sh
 npm ci
@@ -22,11 +22,29 @@ npm run typecheck
 npm test
 npm run test:compatibility
 node stress.mjs --self-test
+npm run test:stress
 npm pack --dry-run
 test -z "$(git status --porcelain -- dist)"
 ```
 
 The last line is silent when `dist/` in Git is what the source builds.
+
+## Walks with 100 seeds
+
+Each seed makes three walks: 200 steps through the model, 200 through the page client with an app that answers late, twice or never, and 50 through a long text that a person scrolls. The walk keeps its own books and compares them after each step. It does not trust the counters of the library.
+
+| What happens at random | What must hold |
+| --- | --- |
+| A callback or a message of a page that is gone, half an identity, a sequence that came twice, another frame or site | It is refused, and nothing changes |
+| A load or Back that the person takes back | The page, its tab, its text and its history are as before |
+| The web process ends: before a load is ready, after that, before the connection, during Back, in the background, and again during Retry | The address and each draft come back. The dead page can do nothing. |
+| A lost answer, a text of another page, a page that is hidden, left and shown again | One save at a time. `disk` means exactly this text. A text of another page is never replaced without a question. |
+| The keyboard, a rotation, another text size, and a person who scrolls or types at that moment | Only the size changes. The person goes first. |
+| A second session on the same address | No draft, callback, listener or timer of the first one |
+
+The result names the number of seeds that passed on their first run, and the shortest one that failed with its last steps. Run it again with the command it prints, for example `node stress.mjs --seed 20261230 --seeds 1`. `--seeds` and `--steps` make the walks longer.
+
+These walks run the TypeScript, not WebKit. The Swift tests have the same subjects with real pages.
 
 ## Which file tests what
 
@@ -37,14 +55,17 @@ The last line is silent when `dist/` in Git is what the source builds.
 | `ShellCoordinatorTests`, `DocumentTests`, `ModelEventsTests` | The state machine, also on random events and next to TypeScript |
 | `RequestCenterTests`, `DraftBookTests`, `DraftStorageTests`, `TextMetricsTests` | Requests and drafts, with storage that throws, hangs or answers late |
 | `LiveShellTests`, `PageClientTests` | Real pages in a real web view, also with the shipped `dist/client.js` |
+| `MinimalHostSampleTests` | The [host with one page](EXAMPLES.md#custom-wkwebview-host-without-uikit) from the examples, with public names only |
 
 Files in `fixtures/` are read by both languages. After a change of the state machine, make the event lists again with `node fixtures/generate-model-events.mjs`, and examine the difference.
+
+`examples/adaptive-app` has tests of its own, in the job `adaptive-app`. They do what a person does in a whole app, and they do the same steps in WebKit alone, in the shell without its bridge, and in the app, so a failure says which of the three did it. A failure prints the seed and each step. [Its commands](../examples/adaptive-app/README.md#run-it)
 
 ## What a test here cannot prove
 
 | Subject | Where it is tested |
 | --- | --- |
-| Tab bar, place of the page between the bars, Back, swipe back, rotation, a restart of the app, automatic accessibility audit, controls of at least 44 points | `Example/DemoUITests` in the job `simulator`. [Results](COMPATIBILITY.md#what-was-tested). It runs on iOS 18 and on the newest iOS of the build server. |
+| Tab bar, place of the page between the bars, Back, swipe back, a swipe that is let go too early, rotation, what the page hears of the keyboard, a restart of the app, automatic accessibility audit, controls of at least 44 points | `Example/DemoUITests` in the job `simulator`. [Results](COMPATIBILITY.md#what-was-tested). It runs on iOS 18 and on the newest iOS of the build server. |
 | Software keyboard, input methods, dictation, paste, VoiceOver, Dynamic Type, Reduce Motion, split view, real suspension and memory pressure, frame rate, energy, a signed build | Only on a phone, with the list below |
 
 Times from Node.js or from WebKit on macOS say nothing about a phone.
@@ -54,8 +75,10 @@ To run the simulator tests yourself, start `node Example/serve.mjs --port 8080`,
 ```sh
 cd Example
 xcodegen generate
-xcodebuild test -project Demo.xcodeproj -scheme Demo -destination "platform=iOS Simulator,name=iPhone 16" -retry-tests-on-failure CODE_SIGNING_ALLOWED=NO
+xcodebuild test -project Demo.xcodeproj -scheme Demo -destination "platform=iOS Simulator,name=iPhone 16" CODE_SIGNING_ALLOWED=NO
 ```
+
+Each test runs once there, so a failure stays a failure. The job lists the first result of each test, and why one was skipped, in its summary.
 
 To check only that the example compiles, use `build` with `-destination "generic/platform=iOS Simulator"` in place of `test`.
 

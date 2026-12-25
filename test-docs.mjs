@@ -124,6 +124,11 @@ test("commands, files and versions in the documentation are those of the reposit
       assert.ok(existsSync(join(root, path)), `${file}: node ${path}`)
     }
   }
+  const sample = "Tests/WebShellTests/MinimalHostSampleTests.swift"
+  if (existsSync(join(root, sample))) {
+    const code = read(sample).split("// DOC:MINIMAL_HOST:START\n")[1].split("// DOC:MINIMAL_HOST:END")[0].replace(/^ {2}/gm, "").trim()
+    assert.ok(read("docs/EXAMPLES.md").includes(code), `docs/EXAMPLES.md: the host differs from ${sample}`)
+  }
   const testing = read("docs/TESTING.md")
   for (const file of list("Tests/WebShellTests", /Tests\.swift$/)) {
     const name = file.split(/[\\/]/).at(-1).replace(".swift", "")

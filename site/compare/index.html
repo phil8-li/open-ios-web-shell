@@ -85,7 +85,7 @@
         "Swift",
         "TypeScript"
       ],
-      "version": "0.2.0",
+      "version": "0.2.1",
       "runtimePlatform": "iOS 16+, macOS 13+ (tests), Web / Node.js 24+",
       "image": "https://phil8-li.github.io/open-ios-web-shell/og.jpg"
     },
@@ -100,7 +100,7 @@
       },
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "iOS 16+, macOS 13+ (Swift tests), Web / Node.js 24+",
-      "softwareVersion": "0.2.0",
+      "softwareVersion": "0.2.1",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
       "offers": {
@@ -209,7 +209,7 @@
           "name": "How do I install Open iOS Web Shell in Xcode and a web project?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Open iOS Web Shell v0.2.0 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL."
+            "text": "Open iOS Web Shell v0.2.1 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL."
           }
         },
         {
@@ -277,7 +277,7 @@
     <article><h3>Can a TypeScript check make a page trusted?</h3><p>No. Swift enforces navigation policy. The host must verify the frame and origin before acting on messages. Authentication and subresource policy are separate responsibilities.</p></article>
     <article><h3>What happens to an unfinished note?</h3><p>A tab keeps an open page in memory. If iOS ends its process, text that the page did not save is lost. With the page client, the app keeps the draft in memory or in files, and the page gets it back. Use one folder for each account, and remove the drafts on sign-out.</p></article>
     <article><h3>Does the browser demo run iOS?</h3><p>No. It illustrates tab and message behavior. Use the Xcode example for UIKit and WKWebView, then check keyboard input and process recovery on a real iPhone.</p></article>
-    <article><h3>How do I install Open iOS Web Shell in Xcode and a web project?</h3><p>Open iOS Web Shell v0.2.0 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL.</p></article>
+    <article><h3>How do I install Open iOS Web Shell in Xcode and a web project?</h3><p>Open iOS Web Shell v0.2.1 is installed from GitHub rather than the npm registry and has zero runtime dependencies. Add the WebShell SwiftPM product with a pinned revision in Package.swift, and install the optional TypeScript client from the matching pinned codeload.github.com tarball URL.</p></article>
     <article><h3>Which iOS, Swift, and Node.js versions are supported?</h3><p>WebShellController targets iOS 16+ with Swift 6, and core Swift code also compiles on macOS 13+ so XCTest runs without UIKit. Development and Node tests require Node.js 24+ (also tested on 22 and 26). Mac Catalyst, multi-window iPad scenes, and visionOS are not supported.</p></article>
     <article><h3>How are website data, cookies, and draft files stored?</h3><p>All tabs share a nonpersistent WKWebsiteDataStore by default unless you supply a custom websiteDataStore. File drafts via FileDraftStorage default to 65,536 UTF-8 bytes per entry and 1,048,576 bytes across 100 entries; the package relies on iOS file protection and does not add separate encryption.</p></article>
     <article><h3>How does draft revision conflict protection work?</h3><p>Each saved draft carries a monotonic revision number so a stale save cannot overwrite newer text. The page client reports disk status only after storage confirms the write, and stored drafts are never auto-submitted without user action.</p></article>

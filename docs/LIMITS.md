@@ -12,6 +12,9 @@ Every limit, and for each failure what the app and the page should do. How the p
 | App methods that ignore a cancellation and still run | 64 | New requests get `busy` |
 | Request `id`, `method`, draft `key` | 1 to 64, 1 to 128, 0 to 256 UTF-16 units | `invalid` |
 | Pages in WebKit's history that keep their session | 16 for one web view | An older page that returns from memory [connects again](WEBVIEWS.md#back-and-forward) |
+| Epochs of `makeEpoch` that the shell remembers | The last 64 | A repeated one of these, or one of a page in the history, is replaced by a new UUID |
+| Pages in the history that reported under the name of a later load | 64 for one web view | Names that the history no longer has go first |
+| A page that reloads itself while the user opens another one | 3 times | Then the reload wins |
 | A load that WebKit takes and does not begin | 1 to 2 s after the web process answers, at most about a minute, twice | The shell asks once more, then Retry appears |
 | History of a released tab | 512 KiB | Only the address returns |
 | Load of the stored drafts | 2 s | The storage stays off until the shell is made again. Drafts work in memory. |

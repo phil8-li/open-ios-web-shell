@@ -1,20 +1,26 @@
 // Node 24+. Standalone deterministic stress & 5-batch memory/observer benchmark.
 // Intentionally excluded from short CI `npm test`; invoke via `npm run stress`.
 // Usage:
-//   node stress.mjs
+//   node stress.mjs                                     # 100 seeds with 200 steps in each walk, then the fixed runs
+//   node stress.mjs --seed 20261230 --seeds 1           # one seed again
+//   node stress.mjs --seeds 1000 --steps 500
 //   node stress.mjs --module /path/to/dist/index.js --seed 20261222 --batches 5
 //   node stress.mjs --self-test
 //   node stress.mjs --minutes 10
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
+import { runSeeds } from "./stress-seeds.mjs"
 
 const { values } = parseArgs({
   options: {
     module: { type: "string" },
     seed: { type: "string", default: "20261222" },
+    seeds: { type: "string", default: "100" },
+    steps: { type: "string", default: "200" },
+    client: { type: "string" },
     batches: { type: "string", default: "5" },
     minutes: { type: "string" },
     "self-test": { type: "boolean", default: false },
@@ -24,6 +30,13 @@ const { values } = parseArgs({
 
 const modulePath = resolve(values.module ?? process.env.WEBSHELL_MODULE ?? "./dist/index.js")
 const seed = (Number.parseInt(values.seed, 10) || 20261222) >>> 0
+for (const name of ["seeds", "steps"]) {
+  if (!/^[1-9]\d{0,8}$/.test(values[name])) { console.error(`--${name} needs a whole number from 1`); process.exit(2) }
+}
+const seedCount = Number(values.seeds)
+const stepCount = Number(values.steps)
+const clientPath = resolve(values.client ?? join(dirname(modulePath), "client.js"))
+const placePath = resolve(import.meta.dirname, "examples/adaptive-app/web/place.js")
 const batchCount = Math.max(2, Number.parseInt(values.batches, 10) || 5)
 const soakMinutes = values.minutes !== undefined ? Number.parseFloat(values.minutes) : null
 
@@ -635,6 +648,31 @@ function runSuite(api, runSeed) {
   }
 }
 
+/** One fault for each promise: its name, the walk that must see it, and what changes in the built file. */
+const FAULTS = [
+  ["late-callback: the number of a load is enough", "model", [["slot.pending.transitionId === id && slot.pending.epoch === document", "slot.pending.transitionId === id"]]],
+  ["late-callback: any load that is open will do", "model", [["slot.pending.transitionId === id && slot.pending.epoch === document", "true"]]],
+  ["late-message: an old epoch is accepted", "model", [["message.epoch !== current", "false"], ["incoming !== epoch) {", "false) {"]]],
+  ["late-message: a sequence can come twice", "model", [["parsed.seq <= lastSeq", "false"]]],
+  ["cancel: the tab changes all the same", "model", [["function cancelTransition(id, document) {\n        const slot = findPendingSlot(id, document);\n        if (!slot)\n            return false;", "function cancelTransition(id, document) {\n        const slot = findPendingSlot(id, document);\n        if (!slot)\n            return false;\n        activeTab = slot.pending.tab;"]]],
+  ["cancel: the address of the page changes", "model", [["function cancelTransition(id, document) {\n        const slot = findPendingSlot(id, document);\n        if (!slot)\n            return false;", "function cancelTransition(id, document) {\n        const slot = findPendingSlot(id, document);\n        if (!slot)\n            return false;\n        slot.url = slot.pending.url;"]]],
+  ["kill: the load of the dead process goes on", "model", [["discardSlotPending(slot);\n        invalidateSlot(slot);\n        slot.terminated = true;", "invalidateSlot(slot);\n        slot.terminated = true;"]]],
+  ["kill: the page on its way is forgotten", "model", [["failedUrls.set(slot.pending.tab, slot.pending.url);", ""]]],
+  ["kill: the web controls stay hidden", "model", [["return !disposed && !slot.terminated && slot.version === 2 && slot.chrome;", "return !disposed && slot.chrome;"], ["slot.chrome = false;\n        slot.version = null;", "slot.version = null;"]]],
+  ["keyboard: added to the bar at the bottom", "model", [["const effectiveBottom = Math.max(bottom, keyboard);", "const effectiveBottom = bottom + keyboard;"]]],
+  ["second session: it gets the drafts of the first", "model", [["const drafts = createWarmTabStateStore({", "const drafts = globalThis.sharedDrafts ??= createWarmTabStateStore({"], ["        drafts.clear();\n        draftCapacityIssues", "        draftCapacityIssues"]]],
+  ["second session: a timer of the first goes on", "model", [["if (slot.timer !== undefined)\n            clock.clearTimeout(slot.timer);", ""]]],
+  ["second session: the listeners of the first stay", "model", [["        listeners.clear();\n", ""]]],
+  ["client: two saves at once", "client", [["            if (busy)\n                return;", ""]]],
+  ["client: a conflict does not stop the saves", "client", [["!dead && !cf && !ld", "!dead && !ld"], ["                if (cf)\n                    return;", ""]]],
+  ["client: a notice for an old page is accepted", "client", [["d.epoch === ep", "true"]]],
+  ["client: an old epoch is accepted", "client", [["createNavigationEventReader(ep,", "((e, ...a) => { const r = createNavigationEventReader(e, ...a); return (d) => r({ ...d, epoch: e }) })(ep,"]]],
+  ["client: an older save counts as the newest", "client", [["if (ver !== sVer)\n                            continue;\n                        saved = sVer;", "saved = sVer;"]]],
+  ["second client: the listeners of the first stay", "client", [["offs.splice(0).forEach", "[].forEach"]]],
+  ["place: a person who scrolls does not go first", "place", [["isNew && !isHeld && place <= top + ROUNDING_PX", "isNew"]]],
+  ["place: the keyboard moves the text", "place", [["${area.offsetWidth} ", "${area.offsetWidth} ${area.clientHeight} "], ["place <= top + ROUNDING_PX) area.scrollTop = part *", "place <= top + ROUNDING_PX) area.scrollTop = 0.9 * part *"]]],
+]
+
 async function runSelfTest() {
   const source = readFileSync(modulePath, "utf8")
   const cases = [
@@ -685,6 +723,34 @@ async function runSelfTest() {
       process.exit(1)
     }
     results.push({ mutation: item.name, caught: true, error: errorMessage })
+  }
+
+  // Each of these faults must fail in the walk that looks for it, and in no more than the usual number of seeds.
+  const load = (path, change) => {
+    let text = readFileSync(path, "utf8")
+    for (const [from, to] of change) {
+      assert(text.includes(from), `self-test setup failed: "${from}" is not in ${path}`)
+      text = text.replace(from, to)
+    }
+    text = text.replaceAll('"./index.js"', JSON.stringify(pathToFileURL(modulePath).href))
+    return import(`data:text/javascript;base64,${Buffer.from(text).toString("base64")}`)
+  }
+  const real = {
+    model: await import(pathToFileURL(modulePath).href),
+    client: await import(pathToFileURL(clientPath).href),
+    place: await import(pathToFileURL(placePath).href),
+  }
+  const control = await runSeeds(real, { seed, seeds: seedCount, steps: stepCount })
+  assert.equal(control.failed, 0, `the library without a fault failed: ${control.shortest?.message}`)
+  for (const [name, walk, change] of FAULTS) {
+    const path = { model: modulePath, client: clientPath, place: placePath }[walk]
+    const result = await runSeeds({ ...real, [walk]: await load(path, change) }, { seed, seeds: seedCount, steps: stepCount, stopsEarly: true })
+    const failure = result.failures[0]
+    if (failure?.walk !== walk) {
+      console.error(`SELF-TEST FAILED: the fault "${name}" was not seen in ${seedCount} seeds`)
+      process.exit(1)
+    }
+    results.push({ mutation: name, caught: true, error: `seed ${failure.seed}, step ${failure.step}: ${failure.message}` })
   }
 
   if (values.json) {
@@ -792,9 +858,39 @@ for (const name of requiredExports) {
   }
 }
 
+const apis = { model: api, client: await import(pathToFileURL(clientPath).href), place: await import(pathToFileURL(placePath).href) }
+
 if (soakMinutes !== null) {
   runSoak(api, soakMinutes)
   process.exit(0)
+}
+
+const walks = await runSeeds(apis, { seed, seeds: seedCount, steps: stepCount })
+// The same seed must make the same steps, or nobody could look at a failure again.
+const first = await runSeeds(apis, { seed, seeds: 1, steps: stepCount })
+const again = await runSeeds(apis, { seed, seeds: 1, steps: stepCount })
+assert.deepEqual([again.totals, again.kinds, again.failures], [first.totals, first.kinds, first.failures], "the same seed made other steps")
+if (!values.json) printWalks(walks)
+if (walks.failed) {
+  if (values.json) console.log(JSON.stringify({ walks }, null, 2))
+  process.exit(1)
+}
+
+function printWalks({ firstSeed, seeds, passed, failed, retries, fewestStepsOfASeed, totals, shortest, wallMs }) {
+  const line = failed ? "FAILED" : "PASSED"
+  console.log(`Stress walks ${line} | Node ${process.version} | seeds ${firstSeed} to ${(firstSeed + seeds - 1) >>> 0} in ${wallMs.toFixed(0)} ms`)
+  console.log(
+    `[walks]    seeds=${seeds}, passed on the first run=${passed} (${((passed / seeds) * 100).toFixed(1)}%), failed=${failed}, retries=${retries} | ` +
+    `steps=${totals.steps}, at least ${fewestStepsOfASeed} in each seed that passed (${stepCount} model, ${stepCount} client, the rest in the text)`
+  )
+  console.log(
+    `[walks]    late or wrong callbacks, messages and answers refused=${totals.stale}, taken back=${totals.takenBack}, web processes ended=${totals.kills}, ` +
+    `keyboard and size changes=${totals.keyboard}, second sessions=${totals.reused}, steps skipped because they made no sense then=${totals.skipped}`
+  )
+  if (!shortest) return console.log("[walks]    shortest failing seed: none")
+  console.log(`[walks]    shortest failing seed: ${shortest.seed}, step ${shortest.step} of the ${shortest.walk} walk: ${shortest.message}`)
+  for (const step of shortest.trace) console.log(`             ${step}`)
+  console.log(`           again: node stress.mjs --seed ${shortest.seed} --seeds 1 --steps ${stepCount}`)
 }
 
 const {
@@ -815,6 +911,7 @@ const summary = {
   node: process.version,
   platform: `${process.platform}-${process.arch}`,
   seed,
+  walks,
   warmupBatches,
   batchCount,
   journeys: { shared: sharedJourney, perTab: perTabJourney },

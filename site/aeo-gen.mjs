@@ -68,7 +68,7 @@ ${entity.features.map(([title, body]) => `### ${title}\n\n${body}`).join('\n\n')
 
 - **Version & maturity:** \`v${version}\` (active 0.x release; protocol versions 1 & 2 and the 25 root exports remain stable, new options default to off).
 - **Platforms:** iOS 16+ with Swift 6 for \`WebShellController\` (core Swift code also compiles on macOS 13+ for \`swift test\`); Node.js 24+ for development and TypeScript tests.
-- **What was tested (see docs/COMPATIBILITY.md; commit \`60d1ab3\`, 2026-12-25):** ${facts.nodeTests} Node tests, ${facts.swiftTests} Swift XCTest methods (including real \`WKWebView\`), and iOS 18.6 simulator UI tests pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
+- **What was tested (see docs/COMPATIBILITY.md; commits \`7658c09\` and \`c7a6cbf\`):** ${facts.nodeTests} Node tests (plus 100/100 stress seeds), ${facts.swiftTests} Swift XCTest methods (including real \`WKWebView\`), and 12/12 iOS 18 simulator UI tests (first run) pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
 - **Boundaries:** One trusted HTTPS origin per shell; does not filter subresources (use CSP); auth, accounts, request authorization, and draft encryption belong to the host app; up to 1 s of unsaved text can be lost on process kill.
 
 ## Get started
@@ -110,7 +110,7 @@ ${guides}
 
 ${counts}
 
-- Release: \`v${version}\` (active 0.x release; page updated ${updated}; simulator and XCTest runs recorded at commit \`60d1ab3\` in docs/COMPATIBILITY.md; not yet tested on physical iPhone hardware).
+- Release: \`v${version}\` (active 0.x release; page updated ${updated}; XCTest and simulator runs recorded at commits \`7658c09\` and \`c7a6cbf\` in docs/COMPATIBILITY.md; not yet tested on physical iPhone hardware).
 - WebShell: Swift 6, iOS 16+, UIKit and WKWebView (core tests also compile on macOS 13+). One trusted origin. Drafts can live in files. Sign-in, accounts, permissions, and encryption belong to the app.
 - ${pkg.name}: version \`${version}\`, page client at \`./client\`, message checks at the root entry, zero runtime dependencies, Node.js 24+ for tests. Installed from GitHub, not from the npm registry. The browser demo is not an iOS runtime.
 
