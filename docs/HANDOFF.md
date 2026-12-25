@@ -2,7 +2,7 @@
 
 For the next maintainer. The rules for a change are in [AGENTS.md](../AGENTS.md), the design is in [Architecture](ARCHITECTURE.md).
 
-## State of 0.2.0
+## State of 0.2.1
 
 - The Node tests and the Swift tests pass on a development machine. [What was tested where](COMPATIBILITY.md#what-was-tested)
 - No version of this package was tested on an iPhone. Do the [list for a phone](TESTING.md#physical-iphone-verification-protocol-hardware-only) before you put it into a store app.
@@ -32,7 +32,7 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - **The address of a page without a process** is `nil`. Retry then reloads the history item, not an address.
 - **WebKit never answers `callAsyncJavaScript` in a page that is just leaving,** and sometimes also not the next call. The shell does not use it. The tests ask only a page that has loaded, see `TestStage.ready`.
 - **WebKit lets the process of a page sleep when nobody sees its window.** On macOS an answer of the server then waited for more than 45 seconds, until a script ran in the page. `TestStage.until` runs one each second while a page loads.
-- **WebKit can take a request and begin nothing.** It reports nothing then, and `isLoading` and `web.url` can stay at a load that it dropped. Never wait for `isLoading` alone. `whenNothingBegins` in `WebViewHost` waits for an answer of the web process first and then decides. Without that wait, a slow new process lost its scroll position, as CI on macOS 15 showed. `repeatedLoads` counts each such second request.
+- **WebKit can take a request and begin nothing.** It reports nothing then, and `isLoading` and `web.url` can stay at a load that it dropped. Never wait for `isLoading` alone. `whenNothingBegins` in `WebViewHost` waits for two answers of the web process, one after the other. One is not enough: a process asks the shell about its load, answers, and begins the load only after the decision. The shell first waited for no answer, then for one, and CI on macOS 15 showed each time that a slow new process lost its scroll position. `repeatedLoads` counts each such second request.
 - **Back begins some milliseconds after `goBack()`.** A `reload()` in between loads the wrong page, and a `stopLoading()` before WebKit asks for its policy does nothing. `WebViewHost.stay` and `load` hold what works.
 - **WebKit drops entries of its history without a word,** when a page calls `location.replace` or the user goes back and then somewhere else. `documentsInHistory` compares the entries themselves.
 - **WebKit 18 and macOS 15 are different.** A reply with a wrong encoding is not an error there, so the tests cut the connection. `URL(string: "about:srcdoc#part")` has `%23` in its text.

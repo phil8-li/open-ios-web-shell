@@ -592,6 +592,41 @@
       }
     }
 
+    /// A process asks the shell about its load, answers other questions, and begins the load only
+    /// after the decision. So one answer does not say that nothing begins.
+    @MainActor
+    func test03AWebProcessThatStopsBeforeItsLoadKeepsTheScrollPosition() {
+      live { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        try await stage.ready("/p/home")
+        try await stage.js("scrollTo(0, 1500); return 0")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let old = stage.webProcess
+        stage.killWebProcess()
+        try await stage.until("Retry") { stage.retryTabs.contains("home") }
+        stage.runtime.recover("home")
+        try await stage.until("a new process") { stage.webProcess > 1 && stage.webProcess != old }
+        let new = stage.webProcess
+        kill(new, SIGSTOP)
+        defer { kill(new, SIGCONT) }
+        // The first question of the shell waits for the process now, right behind the reload.
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        stage.host.onDecide = {
+          stage.host.onDecide = nil
+          usleep(300_000)  // Time for that answer. The process learns the decision after this.
+          kill(new, SIGSTOP)
+        }
+        kill(new, SIGCONT)
+        try await stage.until("the question about the load") { stage.host.onDecide == nil }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        kill(new, SIGCONT)
+        try await stage.ready("/p/home")
+        XCTAssertEqual(stage.repeatedLoads, 0)
+        try await stage.until("scroll position") { await stage.peek("Math.round(scrollY)") == "1500" }
+        stage.runtime.teardown()
+      }
+    }
+
     /// The new web process has no page yet, so WebKit has nothing to reload.
     @MainActor
     func test03RetryWorksAgainAfterARecoveryThatFailed() {

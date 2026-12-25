@@ -1,6 +1,6 @@
 # Migration
 
-From 0.1.0 to 0.2.0, and back. What works with what is in [Compatibility](COMPATIBILITY.md); each change is in the [Changelog](../CHANGELOG.md).
+From 0.1.0 to 0.2, and back. From 0.2.0 to 0.2.1 there is nothing to change. What works with what is in [Compatibility](COMPATIBILITY.md); each change is in the [Changelog](../CHANGELOG.md).
 
 ## Upgrade
 

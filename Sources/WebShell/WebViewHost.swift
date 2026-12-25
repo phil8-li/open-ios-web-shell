@@ -287,20 +287,24 @@
       if !begin(navigation, for: transition, isLastTry: true) { runtime.cancel(transition, on: self) }
     }
 
-    /// Calls `body` once if `isWaiting` is still `true` a second after the web process answered. A
-    /// process that starts or hangs begins its load later: after it was killed, the next one can need
-    /// more than a second on a busy device.
+    /// Calls `body` once if `isWaiting` is still `true` after the web process answered twice. A process
+    /// that starts or hangs begins its load later: after it was killed, the next one can need more
+    /// than a second on a busy device. The first answer can come while the shell still decides about
+    /// the load. The second question goes out after that decision, so its answer comes after the load
+    /// began, however slow the process is.
     private func whenNothingBegins(
       while isWaiting: @escaping @MainActor (WebViewHost) -> Bool,
       then body: @escaping @MainActor (WebViewHost) -> Void
     ) -> Task<Void, Never> {
-      let answer = ProcessAnswer()
-      return Task { @MainActor [weak self] in
-        for _ in 1...60 {
-          try? await Task.sleep(nanoseconds: 1_000_000_000)
+      Task { @MainActor [weak self] in
+        let first = ProcessAnswer()
+        let second = ProcessAnswer()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        for _ in 1...120 {
+          try? await Task.sleep(nanoseconds: 500_000_000)
           guard !Task.isCancelled, let self, isWaiting(self) else { return }
-          guard !answer.hasCome else { return body(self) }
-          self.ask(answer)
+          guard !second.hasCome else { return body(self) }
+          self.ask(first.hasCome ? second : first)
         }
         // No answer in a minute. Do not wait for ever.
         if !Task.isCancelled, let self, isWaiting(self) { body(self) }

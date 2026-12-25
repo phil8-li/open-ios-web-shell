@@ -2,6 +2,14 @@
 
 There are no tags and no npm releases. A version is a commit on `main`.
 
+## 0.2.1
+
+One fix in the Swift package. The JavaScript is the same as in 0.2.0, and no name changed.
+
+### Fixed
+
+- **On a busy device, Retry could lose the scroll position.** After the system ended the web process of a page, the new process can answer the shell before it begins the load. The shell took that for a load that never begins and opened the address again, at the top of the page. It now asks the process a second time, after its own decision about the load, and waits for that answer too. If WebKit really begins nothing, the second request still comes after two seconds.
+
 ## 0.2.0
 
 Text of a page survives Back, a released tab, a killed web process and, with file storage, a restart of the app. Pages can ask the app for something and get one answer. Code for 0.1.0 compiles without a change, and its pages work, with three exceptions: a repeated `action` without `seq`, a message over 1,114,112 bytes and a link with `download` are refused now. [How to upgrade and go back](docs/MIGRATION.md)

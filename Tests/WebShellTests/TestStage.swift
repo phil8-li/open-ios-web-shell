@@ -209,6 +209,8 @@
     private let lock = NSLock()
     private var log: [String] = []
     private var refused: [NavigationRefusal] = []
+    /// What the host app does in `shouldAllowNavigation`. Set it on the main thread.
+    var onDecide: (@MainActor () -> Void)?
     /// What the host app does in `didCommitNavigation`. Set it on the main thread.
     var onCommit: (@MainActor () -> Void)?
     /// The epoch of the next load, for a test that must know it before. Set it on the main thread.
@@ -241,6 +243,10 @@
       }
     }
     func didFallbackToWeb(destinationID: String, epoch: String) { add("fallback") }
+    func shouldAllowNavigation(_ context: NavigationContext) -> Bool {
+      MainActor.assumeIsolated { onDecide?() }
+      return true
+    }
     func didCommitNavigation(_ context: NavigationContext) {
       add("commit \(context.url.path)")
       MainActor.assumeIsolated { onCommit?() }
