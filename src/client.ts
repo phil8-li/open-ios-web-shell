@@ -357,7 +357,7 @@ export function createShellClient<T extends string = string>(options?: ShellClie
           return un(bl === "unsupported" ? undefined : bl)
         }
 
-        const sVer = ver, sBase = base, sTab = boundTab
+        const sVer = ver, sBase = base, sTab = boundTab, max = info!.limits.draftBytes
         let r: unknown, c: ShellErrorCode = "failed"
         if (rm) {
           rmSent = true
@@ -412,7 +412,7 @@ export function createShellClient<T extends string = string>(options?: ShellClie
         }
         if (/no-shell|left-page|closed|stale/.test(c)) return un(c)
         if (ver !== sVer) continue
-        if (text && c === "too-large") return set("refused", { limit: "entry-bytes", size: utf8Len(text), max: info!.limits.draftBytes })
+        if (text && c === "too-large") return set("refused", { limit: "entry-bytes", size: utf8Len(text), max })
         set("failed", { error: c })
         if (!rt) { rt = true; ts[2] = setTimeout(save, 2000) }
         return

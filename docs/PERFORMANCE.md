@@ -81,7 +81,7 @@ With gzip at level 9. The default level of Node gives 40 to 110 bytes more, and 
 | --- | ---: | ---: |
 | `dist/index.js`, gzip | 17,371 bytes | 17,430 bytes |
 | `dist/client.js`, gzip, without `index.js` | | 6,383 bytes |
-| `dist/client.js`, minified with esbuild, gzip | | 4,968 bytes |
+| `dist/client.js`, minified with esbuild, gzip | | 4,972 bytes |
 
 The target for `client.js` was 5,120 bytes as shipped, and it is **not met**. The file is not minified, so that you can read it. The client imports `index.js`, so a page without a bundler loads both. `client.test.mjs` fails when one of the files grows by more than 3%.
 

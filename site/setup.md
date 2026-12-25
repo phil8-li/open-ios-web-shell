@@ -17,7 +17,7 @@ npm ci
 npm run typecheck && npm test
 ```
 
-The type check prints no error. The test script compiles the package to dist/ and runs 92 Node tests. Expect zero failures. To check duplicate handling, run from the same directory:
+The type check prints no error. The test script compiles the package to dist/ and runs 93 Node tests. Expect zero failures. To check duplicate handling, run from the same directory:
 
 ```sh
 node --input-type=module <<'JS'

@@ -1019,6 +1019,33 @@ test("drafts: a text over the message limit is refused like one over the draft l
   client.dispose()
 })
 
+test("drafts: a text over the message limit ends as refused also when the app stops answering during the save", async () => {
+  let isGone = false, refuse
+  const target = new MockTarget()
+  const app = new FakeApp({
+    draftBytes: 300,
+    intercept: (msg) => {
+      if (msg.method === "draft.save") return new Promise((done) => { refuse = () => done(app.err("too-large", "")) })
+      return isGone ? Promise.reject(new Error("gone")) : undefined
+    },
+  })
+  const client = createShellClient({ bridge: () => app.bridge(), target })
+  await client.ready
+  const log = []
+  const ed = client.draft("long", { onStatus: (status, detail) => log.push([status, detail]) })
+  ed.update("a".repeat(400))
+  const flushed = ed.flush()
+  await new Promise((done) => setImmediate(done))
+  isGone = true
+  target.dispatch("pageshow", { persisted: true })
+  await new Promise((done) => setImmediate(done))
+  assert.equal(client.info, null)
+  refuse()
+  assert.equal(await flushed, "refused")
+  assert.deepEqual(log.at(-1)[1], { revision: 0, limit: "entry-bytes", size: 400, max: 300 })
+  client.dispose()
+})
+
 test("drafts: storageError, refusal and recovery, clear during save, pagehide during save, kill and new client", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const target = new MockTarget()

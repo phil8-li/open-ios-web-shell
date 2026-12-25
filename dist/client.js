@@ -308,7 +308,7 @@ export function createShellClient(options) {
                     }
                     return un(bl === "unsupported" ? undefined : bl);
                 }
-                const sVer = ver, sBase = base, sTab = boundTab;
+                const sVer = ver, sBase = base, sTab = boundTab, max = info.limits.draftBytes;
                 let r, c = "failed";
                 if (rm) {
                     rmSent = true;
@@ -395,7 +395,7 @@ export function createShellClient(options) {
                 if (ver !== sVer)
                     continue;
                 if (text && c === "too-large")
-                    return set("refused", { limit: "entry-bytes", size: utf8Len(text), max: info.limits.draftBytes });
+                    return set("refused", { limit: "entry-bytes", size: utf8Len(text), max });
                 set("failed", { error: c });
                 if (!rt) {
                     rt = true;
