@@ -1270,8 +1270,13 @@ public struct ShellCoordinator: Equatable, Sendable {
   /// Records an in-page URL change so recovery returns to the same place.
   public mutating func noteCurrentURL(_ url: URL?, for destinationID: String) {
     // During a load WebKit reports the URL it is going to, which has not committed.
-    guard !isTornDown, let url, config.permits(url), isDocumentCurrent(for: destinationID),
-      provisionalTransition(for: destinationID) == nil
+    guard provisionalTransition(for: destinationID) == nil else { return }
+    noteShownURL(url, for: destinationID)
+  }
+
+  /// The same for a caller that knows the address of the page on screen also during a load.
+  mutating func noteShownURL(_ url: URL?, for destinationID: String) {
+    guard !isTornDown, let url, config.permits(url), isDocumentCurrent(for: destinationID)
     else { return }
     lastCommittedURLs[destinationID] = url
   }

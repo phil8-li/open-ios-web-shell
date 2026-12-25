@@ -114,6 +114,140 @@
       }
     }
 
+    /// The first look at the size comes after the first frame. A person, or a slow device, can be faster than that.
+    /// Nothing waits between the start and the scroll here, so the order is always the same.
+    @MainActor func testAScrollBeforeTheFirstLookAtTheSize() {
+      scenario("4. A scroll before the first look at the size stays") { world, invariant in
+        let stage = try world.stage()
+        try await stage.ready("/notes")
+        let text = world.random.text(9_000, mark: "a long note")
+        for start in ["with its text", "without text"] {
+          let places = try await stage.js(
+            """
+            const { keepPlace } = await import("/app/place.js")
+            const rest = () => new Promise(done => setTimeout(done, 300))
+            const area = document.createElement("textarea")
+            area.style.cssText = "position: fixed; top: 0; left: 0; width: 300px; height: 200px; font-size: 16px"
+            if (start === "with its text") area.value = text
+            document.body.append(area)
+            keepPlace(area)
+            area.value = text  // The bar at the side can come now, and it takes room from the lines.
+            area.scrollTop = area.scrollHeight / 2
+            const places = []
+            for (const width of [300, 500, 300]) {
+              area.style.width = `${width}px`
+              await rest()
+              places.push(area.scrollTop / area.scrollHeight)
+            }
+            area.remove()
+            return places.join(" ")
+            """, ["text": text, "start": start]
+          ).split(separator: " ").compactMap { Double($0) }
+          invariant.check(places.count == 3, "\(start): there is no place")
+          for (place, width) in zip(places, [300, 500, 300]) {
+            invariant.check(abs(place - 0.5) < 0.03, "\(start) at \(width) px: the place is \(place)")
+          }
+        }
+        // The same in the note itself, with its own start, its own style and a text from the server.
+        world.server.change("ridge-trail", to: text)
+        for round in 1...3 {
+          try await stage.follow("/notes/ridge-trail")
+          try await stage.until("the text") {
+            (try? await stage.js(
+              """
+              const field = document.getElementById("text")
+              if (location.pathname !== "/notes/ridge-trail" || !field || field.readOnly || !field.value) return "no"
+              field.scrollTop = field.scrollHeight / 2
+              return "yes"
+              """, seconds: 2)) == "yes"
+          }
+          try await stage.ready("/notes/ridge-trail")
+          try await Task.sleep(nanoseconds: 300_000_000)
+          let place = Double(await stage.peek("text.scrollTop / text.scrollHeight")) ?? -1
+          invariant.check(abs(place - 0.5) < 0.03, "round \(round): the place is \(place)")
+          try await stage.open("/notes")
+        }
+        stage.close()
+      }
+    }
+
+    /// The keyboard is open, and the lines break again while the person scrolls or types. The person goes first.
+    @MainActor func testAPersonWhoScrollsOrTypesGoesFirst() {
+      scenario("4. Nothing moves the text of a person who scrolls or types") { world, invariant in
+        let stage = try world.stage()
+        try await stage.ready("/notes")
+        try await stage.open("/notes/ridge-trail")
+        let text = world.random.text(9_000, mark: "a long note")
+        try await stage.type(text)
+        try await stage.untilKept()
+        let padding = "getComputedStyle(document.querySelector('.app')).padding"
+        for act in ["wheel", "touchmove", "keydown", "input"] {
+          try await stage.js(
+            """
+            const field = document.getElementById("text")
+            field.scrollTop = field.scrollHeight / 2
+            await new Promise(done => setTimeout(done, 300))  // Now it is a place to keep.
+            return 0
+            """)
+          let before = Double(await stage.peek("text.scrollTop")) ?? -1
+          stage.showKeyboard(height: 336)
+          try await stage.until("the keyboard") { await stage.peek(padding) == "0px 0px 253px" }
+          try await Task.sleep(nanoseconds: 100_000_000)
+          let withKeyboard = Double(await stage.peek("text.scrollTop")) ?? -2
+          invariant.check(abs(withKeyboard - before) <= 1, "\(act): the keyboard moved the text from \(before) to \(withKeyboard)")
+          // All in one step of the page, so no frame comes between the person and the new line breaks.
+          let after = try await stage.js(
+            """
+            const field = document.getElementById("text")
+            if (act === "input") field.focus({ preventScroll: true })
+            field.scrollTop = 120
+            field.dispatchEvent(new Event(act, { bubbles: true }))
+            field.style.width = "80%"
+            await new Promise(done => setTimeout(done, 100))
+            const top = field.scrollTop
+            field.style.width = ""
+            await new Promise(done => setTimeout(done, 400))
+            return top
+            """, ["act": act])
+          invariant.check(abs((Double(after) ?? -1) - 120) <= 1, "\(act): the text went from 120 to \(after)")
+          stage.showKeyboard(height: 0)
+          try await stage.until("no keyboard") { await stage.peek(padding) == "0px" }
+          invariant.same(try await stage.typed, text, act)
+        }
+        try await stage.untilKept()
+        invariant.same(stage.draftText("ridge-trail") ?? "none", text, "the draft")
+        stage.close()
+      }
+    }
+
+    /// At its end a text cannot scroll further, so WebKit moves it when the lines get longer. That must not add up.
+    @MainActor func testTheEndOfALongNote() {
+      scenario("4. The end of a long note is still there after ten rotations") { world, invariant in
+        let stage = try world.stage()
+        try await stage.ready("/notes")
+        world.server.change("ridge-trail", to: world.random.text(9_000, mark: "a long note"))
+        try await stage.open("/notes/ridge-trail")
+        try await stage.js(
+          """
+          const field = document.getElementById("text")
+          field.scrollTop = field.scrollHeight
+          await new Promise(done => setTimeout(done, 300))
+          return 0
+          """)
+        let rest = "text.scrollHeight - text.clientHeight - text.scrollTop"
+        for turn in 1...10 {
+          for (width, height) in [(844.0, 390.0), (390, 844)] {
+            stage.resize(width, height)
+            try await stage.until("the size") { await stage.peek("innerWidth") == "\(Int(width))" }
+            try await Task.sleep(nanoseconds: 100_000_000)
+          }
+          let distance = Double(await stage.peek(rest)) ?? -1
+          invariant.check(abs(distance) <= 2, "turn \(turn): the end is \(distance) px away")
+        }
+        stage.close()
+      }
+    }
+
     /// Text in Arabic or Hebrew runs from the right, and a page in such a language points Back to the right.
     @MainActor func testRightToLeft() {
       scenario("4. Text from right to left stands on its side, and Back points the right way") { world, invariant in
@@ -195,6 +329,16 @@
           return 0
           """)
         invariant.same(await stage.peek(padding), "47px 21px 34px 59px", "under the bars")
+        // The keyboard covers the bar at the bottom, so only the higher of the two counts.
+        try await stage.js(
+          """
+          const { epoch } = window.__webShellBridge
+          const detail = { type: "viewport", version: 2, epoch, seq: 1001, width: innerWidth, height: innerHeight,
+            top: 47, right: 21, bottom: 34, left: 59, keyboard: 253 }
+          dispatchEvent(new CustomEvent("webshell:message", { detail }))
+          return 0
+          """)
+        invariant.same(await stage.peek(padding), "47px 21px 253px 59px", "the keyboard over the bar")
         stage.close()
       }
     }

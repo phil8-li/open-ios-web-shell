@@ -1186,6 +1186,21 @@ final class ShellCoordinatorTests: XCTestCase {
     XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
   }
 
+  func testAReplacedLoadCanStillCommitWhileTheReplacementIsOnItsWay() {
+    var tracker = ProvisionalNavigationTracker()
+    let link = ShellTransition(
+      id: 3, epoch: "next", destinationID: "home", url: url("/"), kind: .deepLink)
+    tracker.recordRequested(token: 3, transition: link)
+    tracker.recordRequested(token: 4, transition: link)
+    XCTAssertTrue(tracker.isRetired(3))
+    let replaced = tracker.commit(3)
+    XCTAssertFalse(replaced.isDuplicate)
+    XCTAssertNil(replaced.transition)
+    XCTAssertEqual(tracker.committedToken, 3)
+    XCTAssertEqual(tracker.commit(4).transition, link)
+    XCTAssertEqual(tracker.committedToken, 4)
+  }
+
   func testProvisionalNavigationTrackerRetainsRetirementAcrossResetAndLargeLoadCounts() throws {
     var shell = try connectedShell(.perTab)
     var tracker = ProvisionalNavigationTracker()

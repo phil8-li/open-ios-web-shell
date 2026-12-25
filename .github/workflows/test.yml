@@ -2,9 +2,17 @@ name: Test
 on: [push, pull_request]
 permissions:
   contents: read
+# A new push to a pull request makes the old run useless. A run of a branch always ends.
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
 jobs:
   swift:
     runs-on: macos-15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: swift test
@@ -16,6 +24,7 @@ jobs:
 
   typescript:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,6 +35,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: node stress.mjs --self-test
+      - run: npm run test:stress
       - run: node compatibility.mjs --strict
       - run: npm pack --dry-run
       - name: Verify packed tarball installs and exports both entries cleanly in an isolated directory
@@ -91,10 +102,12 @@ jobs:
         run: test -z "$(git status --porcelain -- dist)"
 
   simulator:
+    needs: [swift]
     runs-on: macos-15
     timeout-minutes: 35
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         ios: [newest, "18"]
     steps:
@@ -109,6 +122,7 @@ jobs:
         env:
           IOS: ${{ matrix.ios }}
         run: |
+          set -o pipefail # A failed test must not hide behind `tee`.
           SIM_UDID="$(node --input-type=module -e '
             import { execFileSync } from "node:child_process"
             const data = JSON.parse(execFileSync("xcrun", ["simctl", "list", "devices", "available", "-j"], { encoding: "utf8" }))
@@ -134,17 +148,24 @@ jobs:
           done
           cd Example
           xcodegen generate
+          # Every test runs once. A second try would turn a failure green.
           xcodebuild test \
             -project Demo.xcodeproj \
             -scheme Demo \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -resultBundlePath "$RUNNER_TEMP/DemoUITests.xcresult" \
-            -retry-tests-on-failure \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO | tee "$RUNNER_TEMP/DemoUITests.log"
+      - name: Report the first run of each UI test
+        if: always()
+        env:
+          IOS: ${{ matrix.ios }}
+        run: node .github/report-ui-tests.mjs "$RUNNER_TEMP/DemoUITests.xcresult" "$RUNNER_TEMP/DemoUITests.log"
       - name: Upload DemoUITests xcresult
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: DemoUITests-xcresult-${{ matrix.ios }}
-          path: ${{ runner.temp }}/DemoUITests.xcresult
+          path: |
+            ${{ runner.temp }}/DemoUITests.xcresult
+            ${{ runner.temp }}/DemoUITests.log
           if-no-files-found: ignore
