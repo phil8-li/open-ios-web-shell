@@ -211,6 +211,8 @@
     private var refused: [NavigationRefusal] = []
     /// What the host app does in `didCommitNavigation`. Set it on the main thread.
     var onCommit: (@MainActor () -> Void)?
+    /// The epoch of the next load, for a test that must know it before. Set it on the main thread.
+    var nextEpoch: String?
     private var lost: [ShellRecoveryState] = []
     var losses: [ShellRecoveryState] { lock.withLock { lost } }
     /// What the host app does in `didLosePage`.
@@ -223,6 +225,11 @@
     var refusals: [NavigationRefusal] { lock.withLock { refused } }
     func count(_ prefix: String) -> Int { events.filter { $0.hasPrefix(prefix) }.count }
     private func add(_ event: String) { lock.withLock { log.append(event) } }
+
+    func makeEpoch() -> String {
+      defer { nextEpoch = nil }
+      return nextEpoch ?? UUID().uuidString
+    }
 
     func didReceiveValidatedMessage(_ message: ValidatedBridgeMessage) {
       switch message {

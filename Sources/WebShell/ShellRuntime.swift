@@ -454,6 +454,8 @@
       let previous = coordinator.presentDocument(for: host.destinationID)?.session.epoch ?? ""
       var outcome = ShellCallbackOutcome.stale
       if let transition {
+        // Only now the history says which entry is on screen.
+        coordinator.nameReturningDocument(for: host.destinationID, host.documentEpoch)
         // Pages restored from memory commit without a response, so they are not ready yet.
         outcome = coordinator.commit(
           transitionID: transition.id, epoch: transition.epoch, url: host.web.url)
@@ -553,7 +555,10 @@
       case .new(let epoch), .back(let epoch, _): host.reportedEpoch = epoch
       case .edited: break
       }
-      guard coordinator.documentReported(report, for: host.destinationID) else { return }
+      guard
+        coordinator.documentReported(
+          report, for: host.destinationID, naming: host.documentEpoch)
+      else { return }
       documentResumed(on: host)
     }
 

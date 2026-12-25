@@ -75,6 +75,8 @@
     var isBehindRetry = false
     /// The epoch of the document that each entry of WebKit's history belongs to.
     private let entries = NSMapTable<WKBackForwardListItem, NSString>.weakToStrongObjects()
+    /// Documents that ran the scripts of a later load, so their reports name the document of that load.
+    private var misnamed: Set<String> = []
     /// How often WebKit began nothing, so that the shell asked again by address. Such a load has lost
     /// the scroll position.
     private(set) var repeatedLoads = 0
@@ -349,6 +351,28 @@
     /// can come from two different loads.
     var showsUnknownDocument: Bool {
       web.backForwardList.currentItem.flatMap { entries.object(forKey: $0) } == ""
+    }
+
+    /// Which document a report is about, when it names `epoch` and the document on screen is not known
+    /// by that name. `shown` is the epoch of the session on screen.
+    ///
+    /// A replaced load can commit after the scripts of the next load came, and then it reports under
+    /// the epoch of that next document. Two entries of the history cannot be one document unless they
+    /// were noted so. So a page of unknown origin that takes the name of another entry is not that one.
+    func documentEpoch(named epoch: String, shown: String) -> String {
+      let list = web.backForwardList
+      guard let current = list.currentItem, !shown.isEmpty,
+        let entry = entries.object(forKey: current) as String?, entry != epoch
+      else { return epoch }
+      if misnamed.contains(entry) { return entry }
+      guard entry.isEmpty,
+        (list.backList + list.forwardList).contains(where: {
+          entries.object(forKey: $0) as String? == epoch
+        })
+      else { return epoch }
+      misnamed.insert(shown)
+      entries.setObject(shown as NSString, forKey: current)
+      return shown
     }
 
     /// The documents that Back or Forward can reach. WebKit drops an entry without a word when the page

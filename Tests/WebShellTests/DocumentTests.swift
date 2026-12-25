@@ -96,6 +96,59 @@ final class DocumentTests: XCTestCase {
     XCTAssertEqual(shell.session(for: "home")?.epoch, "a")
   }
 
+  /// A page can hold the scripts of the next one and report under its name. The history knows better.
+  func testAReportUnderTheNameOfAnotherPageIsAboutThePageOnScreen() throws {
+    for mode in [ShellMode.perTab, .sharedWebView] {
+      for hasText in [false, true] {
+        for isEarly in [false, true] {
+          let name = "\(mode), text \(hasText), early \(isEarly)"
+          var shell = try shell(mode)
+          try load("b", "/home", .initial, in: &shell)
+          _ = shell.documentReported(.edited(epoch: "b"), for: "home")
+          let before = shell.textState(for: "home")
+          let report = DocumentReport.back(epoch: "b", hasText: hasText)
+          let naming = { (epoch: String, shown: String) in epoch == "b" ? shown : epoch }
+          let back = try XCTUnwrap(
+            shell.begin(destinationID: "home", url: url("/home/a"), kind: .back, epoch: "fresh"))
+          if isEarly {
+            XCTAssertFalse(shell.documentReported(report, for: "home", naming: naming), name)
+            XCTAssertEqual(shell.session(for: "home")?.epoch, "b", name)
+          }
+          _ = shell.markReady(transitionID: back.id, epoch: "fresh")
+          shell.nameReturningDocument(for: "home", naming)
+          XCTAssertEqual(shell.commit(transitionID: back.id, epoch: "fresh"), .applied, name)
+          if !isEarly {
+            XCTAssertFalse(shell.documentReported(report, for: "home", naming: naming), name)
+          }
+          XCTAssertEqual(shell.session(for: "home")?.epoch, "fresh", name)
+          XCTAssertEqual(shell.textState(for: "home"), hasText ? .edited : nil, name)
+          XCTAssertEqual(shell.metrics.resumedDocuments, 0, name)
+          _ = shell.documentReported(.edited(epoch: "b"), for: "home", naming: naming)
+          XCTAssertEqual(shell.textState(for: "home"), .edited, name)
+
+          // Forward: the page that owns the name returns with its session and its text.
+          try load("forward", "/home", .back, in: &shell, connects: false)
+          XCTAssertTrue(shell.documentReported(.back(epoch: "b", hasText: true), for: "home"), name)
+          XCTAssertEqual(shell.session(for: "home")?.epoch, "b", name)
+          XCTAssertEqual(shell.textState(for: "home"), before, name)
+        }
+      }
+    }
+  }
+
+  /// The page on screen is leaving, so an early report under its name can only be about another one.
+  func testAnEarlyReportNeverBringsBackThePageThatTheUserLeft() throws {
+    var shell = try shell()
+    try load("b", "/home", .initial, in: &shell)
+    let back = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: url("/home/a"), kind: .back, epoch: "fresh"))
+    XCTAssertFalse(shell.documentReported(.back(epoch: "b"), for: "home"))
+    _ = shell.markReady(transitionID: back.id, epoch: "fresh")
+    XCTAssertEqual(shell.commit(transitionID: back.id, epoch: "fresh"), .applied)
+    XCTAssertEqual(shell.session(for: "home")?.epoch, "fresh")
+    XCTAssertTrue(shell.isEpochInUse("b", for: "home"))
+  }
+
   func testOnlyADocumentThatThisWebViewSuspendedCanResume() throws {
     var shell = try shell()
     try load("a", "/home", .initial, in: &shell)

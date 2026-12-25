@@ -90,7 +90,7 @@ WebKit can also take a request and begin nothing, without a report. The shell fi
 
 The shell gives each page its bridge with scripts that WebKit runs before the page's own. While a load can still commit, the shell keeps the scripts that are there and adds the new ones on top, so a page that commits at any moment gets a bridge.
 
-When an HTML page has finished and the shell's script did not report, the shell looks once into the page. If the bridge is missing, it loads the address again, one time. It counts such pages in `missingScripts` and these loads in `scriptRepairs`. If the shell knows of unsaved text in the page, or the second load has no scripts either, the page stays and works as in a browser. The app then hears `didFallbackToWeb` after the handshake timeout. The shell cannot know of text that was typed into a page without scripts before it finished.
+When an HTML page has finished and the shell's script did not report, the shell looks once into the page. If the bridge is missing, or is the one of another load, it loads the address again, one time. It counts such pages in `missingScripts` and these loads in `scriptRepairs`. If the shell knows of unsaved text in the page, or the second load has no scripts either, the page stays and works as in a browser. The app then hears `didFallbackToWeb` after the handshake timeout. The shell cannot know of text that was typed into a page without scripts before it finished.
 
 ## A page that does not answer
 

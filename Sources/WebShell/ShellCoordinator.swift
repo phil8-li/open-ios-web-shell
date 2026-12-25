@@ -361,7 +361,7 @@ public struct ShellCoordinator: Equatable, Sendable {
   }
 
   private struct ReturningDocument: Equatable, Sendable {
-    let epoch: String
+    var epoch: String
     let hasText: Bool
   }
 
@@ -826,6 +826,7 @@ public struct ShellCoordinator: Equatable, Sendable {
       slot.suspend(fallback: transition.destinationID, sentForm: provisional.sendsForm)
     case .initial, .reload, .recovery: break
     }
+    let left = slot.hasDocument ? slot.session.epoch : ""
     slot.hiddenEpoch = nil
     slot.provisional = nil
     slot.session.beginDocumentLoad(epoch: transition.epoch)
@@ -864,28 +865,53 @@ public struct ShellCoordinator: Equatable, Sendable {
       draftCapacityIssues[shown] = nil
       if drafts.draft(for: shown) != nil { metrics.restoredDrafts += 1 }
     }
-    if let returning = provisional.returning { _ = showAgain(returning, in: key) }
+    // The page that the user left cannot be the one that returned.
+    if let returning = provisional.returning, returning.epoch != left {
+      _ = showAgain(returning, in: key)
+    }
     return .applied
+  }
+
+  /// Finds out which document an early report was about, just before the commit that shows it.
+  /// `naming` gets the epoch of the report and that of the new session.
+  mutating func nameReturningDocument(
+    for destinationID: String, _ naming: (_ epoch: String, _ shown: String) -> String
+  ) {
+    let key = slotKey(for: destinationID)
+    guard let provisional = slots[key]?.provisional, let returning = provisional.returning
+    else { return }
+    slots[key]?.provisional?.returning?.epoch = naming(
+      returning.epoch, provisional.transition.epoch)
   }
 
   /// What the shell's own script reported. Returns `true` when Back or Forward brought a document
   /// back. Its session, text and tab then replace those of the commit that showed it.
-  mutating func documentReported(_ report: DocumentReport, for destinationID: String) -> Bool {
+  ///
+  /// `naming` corrects the epoch of a report that is not about the session on screen. It gets that
+  /// epoch and the one of the document on screen, see `WebViewHost.documentEpoch`.
+  mutating func documentReported(
+    _ report: DocumentReport, for destinationID: String,
+    naming: (_ epoch: String, _ shown: String) -> String = { epoch, _ in epoch }
+  ) -> Bool {
     let key = slotKey(for: destinationID)
     guard !isTornDown, let slot = slots[key] else { return false }
     switch report {
     case .new(let epoch):
       if slot.hasDocument, slot.session.epoch == epoch { identify(key) }
     case .back(let epoch, let hasText):
-      let returning = ReturningDocument(epoch: epoch, hasText: hasText)
-      if slot.hasDocument, slot.session.epoch == epoch {
-        identify(key)
-      } else if slot.mayBeSuspended {
+      var returning = ReturningDocument(epoch: epoch, hasText: hasText)
+      let isShown = slot.hasDocument && slot.session.epoch == epoch
+      if isShown { identify(key) }
+      if !isShown, slot.mayBeSuspended {
+        returning.epoch = naming(epoch, slot.session.epoch)
         return showAgain(returning, in: key)
       } else if slot.provisional?.transition.kind == .back {
+        // The next page can use the name of this one, so the commit decides.
         slots[key]?.provisional?.returning = returning
       }
-    case .edited(let epoch):
+    case .edited(let name):
+      let shown = slot.hasDocument ? slot.session.epoch : slot.hiddenEpoch ?? ""
+      let epoch = name == shown ? name : naming(name, shown)
       if slot.hasDocument, slot.session.epoch == epoch {
         slots[key]?.text[slot.shownDestinationID ?? destinationID] = .edited
       } else if let index = slot.suspended.firstIndex(where: { $0.epoch == epoch }) {
@@ -911,6 +937,14 @@ public struct ShellCoordinator: Equatable, Sendable {
   /// number, it gets a new session under its own epoch and has to connect again. What was in it is not
   /// known, so typed text counts as unsaved.
   private mutating func showAgain(_ document: ReturningDocument, in key: String) -> Bool {
+    if let slot = slots[key], slot.mayBeSuspended, slot.session.epoch == document.epoch {
+      // Nobody knows this page, so it keeps the session of the commit.
+      if document.hasText {
+        slots[key]?.text[slot.shownDestinationID ?? activeDestinationID] = .edited
+      }
+      identify(key)
+      return false
+    }
     if resume(document.epoch, in: key) { return true }
     guard !document.epoch.isEmpty, let slot = slots[key], slot.mayBeSuspended else { return false }
     let id = slot.shownDestinationID ?? activeDestinationID

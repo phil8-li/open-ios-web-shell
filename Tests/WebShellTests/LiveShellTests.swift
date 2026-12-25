@@ -349,6 +349,84 @@
       }
     }
 
+    /// A replaced load can commit after the scripts of the next load came. That page then says that it
+    /// is the next page. Back must not give it the session and the text of that one.
+    @MainActor
+    func testAPageWithTheScriptsOfTheNextOneNeverTakesItsSession() {
+      live { base in
+        // The bridge comes in its own message, so it can be the one of either load.
+        for (bridge, isShared) in [("A", false), ("B", false), ("A", true), ("B", true)] {
+          for hasText in [false, true] {
+            let name = "bridge \(bridge), shared \(isShared), text \(hasText)"
+            let stage = try TestStage(base: base, tabs: ["home"]) { $0.sharedWebView = isShared }
+            try await stage.ready("/p/home")
+            let web = stage.web
+            let host = try XCTUnwrap(web.navigationDelegate as? WebViewHost)
+            var other = stage.coordinator
+            let replaced = try XCTUnwrap(
+              other.begin(
+                destinationID: "home", url: stage.url("/p/home/a"), kind: .link, epoch: bridge))
+            host.stage(other.handshake(for: replaced))
+            web.configuration.userContentController.addUserScript(
+              WKUserScript(
+                source: DocumentScripts.makeScript(epoch: "B"), injectionTime: .atDocumentStart,
+                forMainFrameOnly: false, in: .defaultClient))
+            // The shell hears of this load only when it commits, as from one that it replaced.
+            web.navigationDelegate = nil
+            let navigation = web.load(URLRequest(url: stage.url("/p/home/a")))
+            try await stage.until("the replaced page") {
+              guard !web.isLoading, web.url?.path == "/p/home/a" else { return false }
+              return await stage.peek("window.p && p.ready", seconds: 3) == "true"
+            }
+            if hasText { try await stage.type("text of A") }
+            web.navigationDelegate = host
+            stage.host.nextEpoch = "B"
+            XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/b")))
+            host.webView(web, didCommit: navigation)
+            try await stage.ready("/p/home/b")
+            XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, "B", name)
+            if !hasText {
+              try await stage.type("text of B")
+              try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+            }
+
+            for round in 1...2 {
+              let name = "\(name), round \(round)"
+              stage.runtime.goBack(from: "home")
+              try await stage.ready("/p/home/a")
+              try await Task.sleep(nanoseconds: 300_000_000)
+              try await stage.ready("/p/home/a")
+              XCTAssertNotEqual(stage.coordinator.session(for: "home")?.epoch, "B", name)
+              let text = await stage.typed
+              if hasText {
+                // A second load would delete the text, so the page stays.
+                XCTAssertEqual(text, round == 1 ? "text of A" : "more text of A", name)
+                XCTAssertEqual(stage.coordinator.textState(for: "home"), .edited, name)
+                try await stage.type("more text of A")
+              } else {
+                XCTAssertEqual(text, "", name)
+                XCTAssertNil(stage.coordinator.textState(for: "home"), name)
+                let hello = try await stage.js("return JSON.stringify(await p.ask('shell.hello'))")
+                XCTAssertTrue(hello.contains("\"ok\":true"), "\(name): \(hello)")
+              }
+
+              web.goForward()
+              try await stage.ready("/p/home/b")
+              XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, "B", name)
+              XCTAssertEqual(
+                stage.coordinator.textState(for: "home"), hasText ? nil : .edited, name)
+              let next = await stage.typed
+              XCTAssertEqual(next, hasText ? "" : "text of B", name)
+              let hello = try await stage.js("return JSON.stringify(await p.ask('shell.hello'))")
+              XCTAssertTrue(hello.contains("\"ok\":true"), "\(name): \(hello)")
+            }
+            XCTAssertEqual(stage.coordinator.metrics.scriptRepairs, hasText ? 0 : 1, name)
+            stage.runtime.teardown()
+          }
+        }
+      }
+    }
+
     /// WebKit begins nothing here, because the address is only a jump within the page. It reports
     /// nothing either, and the tab would wait for ever.
     @MainActor

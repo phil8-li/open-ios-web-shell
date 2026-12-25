@@ -45,7 +45,7 @@ Text of a page survives Back, a released tab, a killed web process and, with fil
 - A deep link right after Back returned `true` and could leave the user on the page before.
 - When a link failed, the app refused the drafts of the page behind Retry, so text that was typed just before the link was lost.
 - A load that WebKit dropped without a report, for example after `window.stop()`, left the tab waiting for ever.
-- In quick navigations, a page could rarely start without its bridge and stay so. The shell keeps scripts in place while a load can commit, and loads a page that still has none again, once. `metrics` counts both in `missingScripts` and `scriptRepairs`.
+- In quick navigations, a page could rarely start without its bridge and stay so. The shell keeps scripts in place while a load can commit, and loads a page that still has none, or the one of another load, again, once. Such a page never takes the session or the text of the other one. `metrics` counts both in `missingScripts` and `scriptRepairs`.
 - A draft over the message limit ended with `failed` and was sent again. It is `refused` with `limit: "entry-bytes"` now, like each draft that is too long.
 - A restored page with text could be released as if it were empty.
 - A shared page with unsaved text was replaced when it did not answer a tab change in time.
