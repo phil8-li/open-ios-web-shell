@@ -35,6 +35,7 @@
       static let maximumBytes = 524_288
       let state: Any
       let url: URL
+      let notes: [String]
     }
 
     private static let maximumAutomaticRecoveries = 3
@@ -157,7 +158,7 @@
     private func snapshot(of host: WebViewHost, url: URL?) -> TabSnapshot? {
       guard let url, let state = host.web.interactionState else { return nil }
       if let data = state as? Data, data.count > TabSnapshot.maximumBytes { return nil }
-      return TabSnapshot(state: state, url: url)
+      return TabSnapshot(state: state, url: url, notes: host.historyNotes)
     }
 
     /// Tells the request center when a document leaves the web view, so its open requests end. The page
@@ -176,9 +177,10 @@
     func tabWillAppear(_ id: String) {
       guard !coordinator.isTornDown else { return }
       noteActiveURL()
+      let isNew = id != coordinator.activeDestinationID
       guard let selection = coordinator.selectDestination(id) else { return }
       let host = self.host(for: id)
-      host.noteUserRequest()
+      if isNew { host.noteUserRequest() }  // The tab can also appear again after a dialog.
       host.shownID = id
       stage?.attach(host.web, to: id)
       carryOut(selection)
@@ -405,7 +407,7 @@
       if let snapshot, transition.kind == .recovery, snapshot.url == transition.url,
         host.web.backForwardList.currentItem == nil
       {
-        host.restore(transition, from: snapshot.state)
+        host.restore(transition, from: snapshot.state, notes: snapshot.notes)
         return
       }
       if !host.load(transition) { cancel(transition, on: host) }
@@ -487,7 +489,7 @@
 
       let id = host.destinationID
       if let transition {
-        host.noteEntries(of: transition.epoch, after: previous, isBack: transition.kind == .back)
+        host.noteEntries(of: transition.epoch, after: previous, kind: transition.kind)
         coordinator.noteHistory(host.documentsInHistory, for: id)
       }
       if let transition, transition.id == host.restoredTransitionID {
@@ -527,7 +529,7 @@
       coordinator.documentFinished(for: id)
       if let epoch = coordinator.session(for: id)?.epoch, !epoch.isEmpty {
         let isDoubtful = isDoubtful(host)
-        host.noteEntries(of: epoch, after: epoch, isBack: false)
+        host.noteEntries(of: epoch, after: epoch, kind: nil)
         coordinator.noteHistory(host.documentsInHistory, for: id)
         if isDoubtful { repairScripts(on: host, epoch: epoch) }
       }

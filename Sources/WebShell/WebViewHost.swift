@@ -94,6 +94,8 @@
     var isBehindRetry = false
     /// The epoch of the document that each entry of WebKit's history belongs to.
     private let entries = NSMapTable<WKBackForwardListItem, NSString>.weakToStrongObjects()
+    /// The same for the history that a restored tab brings back, in its order.
+    private var restoredNotes: [String] = []
     /// Documents that ran the scripts of a later load, so their reports name the document of that load.
     private var misnamed: Set<String> = []
     /// How often WebKit began nothing, so that the shell asked again by address. Such a load has lost
@@ -361,15 +363,42 @@
 
     /// Notes which document each entry belongs to, when a new one is on screen. `previous` made the
     /// entries that nobody noted, for example with `pushState`. After Back the entry can belong to a
-    /// document from memory, which says so itself.
-    func noteEntries(of epoch: String, after previous: String, isBack: Bool) {
+    /// document from memory, which says so itself. `kind` is `nil` at the end of a load.
+    func noteEntries(of epoch: String, after previous: String, kind: ShellTransitionKind?) {
+      if historyItems.count == restoredNotes.count {
+        for (item, note) in zip(historyItems, restoredNotes) {
+          entries.setObject(note as NSString, forKey: item)
+        }
+      }
+      restoredNotes = []
+      let current = web.backForwardList.currentItem
+      noteOwnEntries(of: previous, except: kind == .reload ? nil : current)
+      guard let current else { return }
+      let old = entries.object(forKey: current) as String?
+      if kind == .back, old != nil { return }
+      entries.setObject(epoch as NSString, forKey: current)
+      // A page that loads again keeps the entries that it made, and Back between them loads nothing.
+      guard let old, !old.isEmpty, old != epoch, [nil, .reload, .recovery].contains(kind) else { return }
+      for item in historyItems where entries.object(forKey: item) as String? == old {
+        entries.setObject(epoch as NSString, forKey: item)
+      }
+    }
+
+    /// The entries that nobody noted come from the page that was on screen until now.
+    private func noteOwnEntries(of epoch: String, except new: WKBackForwardListItem? = nil) {
+      for item in historyItems where item !== new && entries.object(forKey: item) == nil {
+        entries.setObject(epoch as NSString, forKey: item)
+      }
+    }
+
+    private var historyItems: [WKBackForwardListItem] {
       let list = web.backForwardList
-      for item in list.backList + list.forwardList where entries.object(forKey: item) == nil {
-        entries.setObject(previous as NSString, forKey: item)
-      }
-      if let current = list.currentItem, !isBack || entries.object(forKey: current) == nil {
-        entries.setObject(epoch as NSString, forKey: current)
-      }
+      return list.backList + [list.currentItem].compactMap { $0 } + list.forwardList
+    }
+
+    /// The document of each entry. One without a note belongs to the page on screen.
+    var historyNotes: [String] {
+      historyItems.map { entries.object(forKey: $0) as String? ?? documentEpoch }
     }
 
     /// The document on screen came from a load that the shell had replaced. A reload keeps the entry of
@@ -410,9 +439,7 @@
     /// The documents that Back or Forward can reach. WebKit drops an entry without a word when the page
     /// replaces it, and when the user goes back and then somewhere else.
     var documentsInHistory: Set<String> {
-      let list = web.backForwardList
-      let items = list.backList + list.forwardList + [list.currentItem].compactMap { $0 }
-      return Set(items.compactMap { entries.object(forKey: $0) as String? })
+      Set(historyItems.compactMap { entries.object(forKey: $0) as String? })
     }
 
     /// The entry of a form's answer would send the form again when the user goes back to it. So go
@@ -474,8 +501,9 @@
 
     /// Gives a new web view the history of the one that was released. WebKit then loads the last
     /// page and scrolls to its old position.
-    func restore(_ transition: ShellTransition, from state: Any) {
+    func restore(_ transition: ShellTransition, from state: Any, notes: [String] = []) {
       cancelRestore()
+      restoredNotes = notes
       tracker.recordRestoring(transition)
       restoredTransitionID = transition.id
       web.interactionState = state
@@ -487,6 +515,7 @@
 
     private func restoreDidNotStart() {
       restoredTransitionID = nil
+      restoredNotes = []
       restoreTask = nil
       guard let transition = tracker.takeRestoring() else { return }
       repeatedLoads += 1
@@ -497,6 +526,7 @@
       restoreTask?.cancel()
       restoreTask = nil
       restoredTransitionID = nil
+      restoredNotes = []
       stepTask?.cancel()
       stepTask = nil
       steppingTo = nil
@@ -590,6 +620,7 @@
     func documentDidChange(to epoch: String) -> String? {
       guard epoch != documentEpoch else { return nil }
       let previous = documentEpoch
+      if epoch.isEmpty { noteOwnEntries(of: previous) }
       documentEpoch = epoch
       requestFrame = nil
       openNotices = 0
@@ -638,6 +669,11 @@
     /// Goes back one page. The coordinator refuses another gesture until a load begins. Going
     /// back within a document begins none, and WebKit asks nothing.
     func goBack(gestureID: UInt64) {
+      // A second request for the entry that a busy web process still goes to would load the page again.
+      guard innerBackItem == nil else {
+        runtime?.settleBack(gestureID)
+        return
+      }
       settleBack()
       heedBack()
       noteUserRequest()
@@ -660,8 +696,8 @@
       backTask = whenBackIsDecided { $0.settleBack() }
     }
 
-    /// The entry belongs to the page on screen, which made more of them with `pushState` or a jump. The
-    /// entries of the pages before it have a note, so one without a note is its own.
+    /// The entry belongs to the page on screen, which can make more of them with `pushState` or a jump.
+    /// The entries of the pages before it have a note, so one without a note is its own.
     private func isInDocument(_ item: WKBackForwardListItem) -> Bool {
       guard !documentEpoch.isEmpty else { return false }
       let epoch = entries.object(forKey: item) as String?

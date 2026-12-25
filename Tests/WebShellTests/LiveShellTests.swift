@@ -296,36 +296,66 @@
       }
     }
 
-    /// Back within one document loads nothing, so WebKit never asks about it. The address of the page is
-    /// known at once, also when a busy web process moves later.
+    /// Back within one document loads nothing, so WebKit never asks about it, and the address is known at
+    /// once. That also holds after the page was loaded again: WebKit keeps the entries of a page together.
     @MainActor
     func testBackWithinAPageKeepsItsTextAndItsAddress() {
       live { base in
-        let stage = try TestStage(base: base)
-        defer { stage.runtime.teardown() }
-        try await stage.ready("/p/home")
-        try await stage.follow("/p/home/a")
-        try await stage.type("unsaved")
-        try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
-        try await stage.js("history.pushState(null, '', '/p/home/a/part'); return 0")
-        try await stage.until("the part") { stage.web.url?.path == "/p/home/a/part" }
-        let process = stage.webProcess
-        kill(process, SIGSTOP)
-        defer { kill(process, SIGCONT) }
-        stage.runtime.goBack(from: "home")
-        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a")))
-        XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"))
-        stage.selectTab("guide")
-        XCTAssertEqual(stage.coordinator.lastCommittedURL(for: "home"), stage.url("/p/home/a"))
-        stage.selectTab("home")
-        kill(process, SIGCONT)
-        try await stage.until("Back") { await stage.peek("location.pathname") == "/p/home/a" }
-        let text = await stage.typed
-        XCTAssertEqual(text, "unsaved")
-        XCTAssertEqual(stage.host.count("commit /p/home"), 2)
-        // A swipe right after it leaves the page. The shell must not take it for the Back before.
-        stage.web.evaluateJavaScript("history.back()", completionHandler: nil)
-        try await stage.ready("/p/home")
+        enum Past: CaseIterable { case loaded, reloaded, killed, released }
+        for past in Past.allCases {
+          let stage = try TestStage(base: base) {
+            if past == .released { $0.maxActiveWebViews = 1 }
+          }
+          defer { stage.runtime.teardown() }
+          try await stage.ready("/p/home")
+          try await stage.follow("/p/home/a")
+          try await stage.js("history.pushState(null, '', '/p/home/a/part'); return 0")
+          try await stage.until("the part") { stage.web.url?.path == "/p/home/a/part" }
+          switch past {
+          case .loaded: break
+          case .reloaded:
+            stage.web.evaluateJavaScript("location.reload()", completionHandler: nil)
+            try await stage.until("reload") { stage.host.count("commit /p/home/a/part") == 1 }
+          case .killed:
+            stage.killWebProcess()
+            try await stage.until("Retry") { stage.retryTabs.contains("home") }
+            stage.runtime.recover("home")
+          case .released:
+            stage.selectTab("guide")
+            try await stage.ready("/p/guide")
+            stage.selectTab("home")
+          }
+          try await stage.ready("/p/home/a/part")
+          try await stage.type("unsaved")
+          try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
+          let commits = stage.host.count("commit /p/home")
+
+          // The web process is busy, so it goes back later. The user taps twice, and then a link comes.
+          let process = stage.webProcess
+          kill(process, SIGSTOP)
+          defer { kill(process, SIGCONT) }
+          stage.runtime.goBack(from: "home")
+          stage.runtime.goBack(from: "home")
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home/a")))
+          XCTAssertNil(stage.coordinator.provisionalTransition(for: "home"), "\(past)")
+          stage.runtime.goBack(from: "home")
+          stage.selectTab("guide")
+          XCTAssertEqual(
+            stage.coordinator.lastCommittedURL(for: "home"), stage.url("/p/home/a"), "\(past)")
+          stage.selectTab("home")
+          kill(process, SIGCONT)
+          try await stage.until("Back") { await stage.peek("location.pathname") == "/p/home/a" }
+          let text = await stage.typed
+          XCTAssertEqual(text, "unsaved", "\(past)")
+          XCTAssertEqual(stage.host.count("commit /p/home"), commits, "\(past)")
+          // The next tap works as soon as the page has moved, and the last one leaves the page.
+          try await stage.js("for (const n of [1, 2]) history.pushState(null, '', '/p/home/a/' + n); return 0")
+          for path in ["/p/home/a/1", "/p/home/a"] {
+            stage.runtime.goBack(from: "home")
+            try await stage.until(path) { await stage.peek("location.pathname") == path }
+          }
+          try await stage.back(to: "/p/home")
+        }
       }
     }
 
@@ -346,9 +376,13 @@
           defer { stage.runtime.teardown() }
           try await stage.ready("/p/home")
           let path = isShared ? "/p/guide" : "/p/home/next"
+          // The web process hears of both at once, so the reload comes before the load begins.
+          let process = stage.webProcess
+          kill(process, SIGSTOP)
+          defer { kill(process, SIGCONT) }
           open(path, stage)
-          run("location.reload()", stage)  // Before the load begins.
-          TestSite.isAnsweringSlowly.set(false)
+          run("location.reload()", stage)
+          kill(process, SIGCONT)
           try await stage.until("a load") { TestSite.isAnsweringSlowly.value }
           run("location.reload()", stage)  // While it runs.
           try await stage.ready(path)
@@ -360,8 +394,12 @@
         let shared = try TestStage(base: base, bridge: false) { $0.sharedWebView = true }
         defer { shared.runtime.teardown() }
         try await shared.ready("/p/home")
+        let process = shared.webProcess
+        kill(process, SIGSTOP)
+        defer { kill(process, SIGCONT) }
         shared.selectTab("guide")
         run("location.reload()", shared)
+        kill(process, SIGCONT)
         try await shared.ready("/p/guide")
       }
     }
@@ -375,16 +413,16 @@
         @MainActor func run(_ script: String) {
           stage.web.evaluateJavaScript(script, completionHandler: nil)
         }
-        @MainActor func openSlowly(_ path: String) async throws {
+        @MainActor func open(_ path: String) async throws {
           TestSite.isAnsweringSlowly.set(false)
-          XCTAssertTrue(stage.runtime.openDeepLink(stage.url(path + "?slow")))
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url(path)))
           try await stage.until("a load") { TestSite.isAnsweringSlowly.value }
         }
         try await stage.ready("/p/home")
         try await stage.type("unsaved")
         try await stage.until("edited") { stage.coordinator.textState(for: "home") == .edited }
         // The page stopped this link, and then the user asked for the page on screen.
-        try await openSlowly("/p/home/next")
+        try await open("/p/home/next?never")
         run("window.stop()")
         try await stage.until("no load") {
           stage.coordinator.provisionalTransition(for: "home") == nil
@@ -395,14 +433,14 @@
         try await stage.ready("/p/home")
 
         // A page that never stops is stronger than a slow link, so both come to an end.
-        try await openSlowly("/p/home/next")
+        try await open("/p/home/next?never")
         run("setInterval(() => location.reload(), 100)")
         try await stage.until("the page") { stage.host.count("commit /p/home") == 3 }
         try await stage.ready("/p/home")
         XCTAssertEqual(stage.host.count("commit /p/home/next"), 0)
 
         // The next link starts from the beginning.
-        try await openSlowly("/p/home/next")
+        try await open("/p/home/next?slow")
         run("location.reload()")
         try await stage.ready("/p/home/next")
       }
