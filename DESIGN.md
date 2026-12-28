@@ -1,62 +1,80 @@
 ---
 tokens:
-  --font: "\"Inter\", -apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif"
-  --display: "\"Instrument Sans\", var(--font)"
-  --mono: "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, monospace"
-  --bg: "#f7f9fc"
-  --surface: "#ffffff"
-  --text: "#0f172a"
-  --text-2: "#475569"
-  --accent: "#0284c7"
-  --accent-text: "#0369a1"
-  --accent-fill: "#0369a1"
-  --accent-on: "#ffffff"
-  --sky: "#0369a1"
-  --teal: "#047565"
-  --indigo: "#4f46bc"
-  --berry: "#ad3267"
-  --case: "#10131a"
-  --alloy: "#909cae"
-  --well: "#03060a"
-  --line: "color-mix(in srgb, var(--text) 14%, var(--surface))"
-  --line-strong: "color-mix(in srgb, var(--text) 32%, var(--surface))"
-  --nav-frost: "color-mix(in srgb, var(--bg) 82%, transparent)"
-  --glass: "color-mix(in srgb, var(--surface) 78%, transparent)"
-  --wash: "color-mix(in srgb, var(--accent) 9%, var(--surface))"
-  --wrap: "1120px"
-  --wrap-wide: "1240px"
-  --gutter: "clamp(16px, 4vw, 40px)"
-  --section: "clamp(72px, 9vw, 128px)"
-  --head-gap: "clamp(28px, 3.6vw, 44px)"
-  --tabs-gap: "clamp(18px, 2vw, 26px)"
+  --light: "#c9d3dc"
+  --light-2: "#c9d3dc"
+  --light-at: "50% 60%"
+  --light-2-at: "50% 60%"
+  --paper: "#ffffff"
+  --paper-raised: "#f5f5f5"
+  --ink: "#0e1a20"
+  --ink-2: "rgba(14, 26, 32, 0.72)"
+  --ink-3: "rgba(14, 26, 32, 0.62)"
+  --rule: "rgba(12, 16, 20, 0.08)"
+  --rule-strong: "rgba(14, 26, 32, 0.14)"
+  --stage: "#050505"
+  --stage-section: "#080808"
+  --stage-raised: "#121212"
+  --on-stage: "#fafafa"
+  --on-stage-2: "rgba(255, 255, 255, 0.82)"
+  --on-stage-3: "rgba(255, 255, 255, 0.6)"
+  --stage-rule: "rgba(255, 255, 255, 0.1)"
+  --stage-rule-strong: "rgba(255, 255, 255, 0.2)"
+  --device: "#0b0c0e"
+  --device-edge: "#1d2125"
+  --reflection: "#f3f8fc"
+  --screen: "#e4eaef"
+  --screen-field: "#f1f5f8"
+  --tab-bar: "#ffffff"
+  --tab-on: "#d5dfe7"
+  --tab-off: "#52606a"
+  --bar-off: "#111316"
+  --tab-dim: "rgba(255, 255, 255, 0.46)"
+  --focus: "#1d4ed8"
+  --focus-on-stage: "#fafafa"
+  --font-sans: "\"Instrument Sans\", ui-sans-serif, system-ui, sans-serif"
+  --font-mono: "\"Fragment Mono\", ui-monospace, monospace"
+  --text-poster: "clamp(2.75rem, 5.5vw, 4.5rem)"
+  --text-section: "clamp(2rem, 4.5vw, 3.75rem)"
+  --text-value: "clamp(1.0625rem, 1.5vw, 1.375rem)"
+  --text-lead: "1.125rem"
+  --text-body: "1rem"
+  --text-meta: "0.875rem"
+  --wrap: "1184px"
+  --gutter: "clamp(20px, 5vw, 64px)"
+  --section: "clamp(72px, 10vw, 152px)"
+  --nav-h: "56px"
   --radius-control: "10px"
-  --radius-shot: "14px"
-  --frame-inset: "6px"
-  --radius-frame: "20px"
-  --radius-tab-rail: "12px"
-  --radius-tab: "9px"
-  --radius-track: "8px"
-  --radius-thumb: "4px"
-  --frost: "blur(18px) saturate(1.6)"
-  --ease-out: "cubic-bezier(0.23, 1, 0.32, 1)"
-  --ease-in-out: "cubic-bezier(0.77, 0, 0.175, 1)"
-  --ease-hover: "cubic-bezier(0.4, 0, 0.2, 1)"
-  --fade: "transparent, rgb(0 0 0 / .043), rgb(0 0 0 / .156), rgb(0 0 0 / .316), rgb(0 0 0 / .5), rgb(0 0 0 / .684), rgb(0 0 0 / .844), rgb(0 0 0 / .957), black"
+  --radius-code: "12px"
+  --radius-frame: "clamp(16px, 3vw, 32px)"
+  --radius-frame-super: "clamp(40px, 9vw, 128px)"
+  --ease-out: "cubic-bezier(0.16, 1, 0.3, 1)"
+  --ease-in-out: "cubic-bezier(0.65, 0, 0.35, 1)"
+  --grain-paper: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.7' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .12 0 0 0 -.0495'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url%28%23n%29'/%3E%3C/svg%3E\")"
+  --grain-stage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.7' numOctaves='2' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 .17 0 0 0 -.0765'/%3E%3C/filter%3E%3Crect width='200' height='200' filter='url%28%23n%29'/%3E%3C/svg%3E\")"
 ---
 # Open iOS Web Shell
 
-Use the edges of a glass viewport to frame a working field journal. The phone shows the change the reader makes; the inspector explains what crossed the bridge. Use the same journal and original lake illustration for the closing keyboard experiment.
+The page is one short film. It opens close on a black phone, explains itself on white paper, and ends closer still on the tab bar. The phone shows a working field journal, because the product is about a page that can end and a tab bar that does not.
+
+## The parts
+
+| Part | What it shows | Why |
+| --- | --- | --- |
+| Hero | The lower part of a plain black phone. Its top runs into the dark and one white reflection follows the rim. The tab bar is the brightest part. | The tab bar is what the package adds, so the light is there. |
+| Paper | Four sections: the demo, how to use it, what it does and where it stops, open source. | The reader checks one claim, then copies one example. |
+| Last frame | The tab bar alone, wider than the window. The screen above it is off. One tab is lit: the last one the reader chose. | The app kept the reader's place. |
 
 ## Rules
 
 | Rule | Why | Scope | Escape |
 | --- | --- | --- | --- |
-| Do use Instrument Sans for display type and Inter for controls. | Keep long identifiers legible. | Site and comparison | Use the system monospace stack for code and bridge messages. |
-| Do keep the slate ground light by default. Use the text accent for small links. | The brighter blue is a control color, not body ink. | Both themes and every swatch | Device hardware has its own neutral colors. |
-| Do derive the inspector from reader results. | The native host is simulated, not running on the device. | Every demo | Explain unsupported operations instead of emitting an invented success. |
-| Don't send example URLs or journal text to the network. | A visitor can type private text. | Journal and failure cases | None; use synthetic examples in documentation. |
-| Don't put animated backgrounds in the middle sections. | Keep the bridge counters and commands readable. | Landing page | Two MIT WebGL surfaces at the ends, with CSS fallback. |
-| Keep the navigation inert at both ends. | Avoid covering the title and inspector. | Fixed navigation | On tall screens where the entire footer fits, retire it at the scroll limit. |
-| Keep screen, inspector and links separate. | Keep all controls reachable on short and narrow displays. | Footer | Stack at 1120px and below. |
+| Do use Instrument Sans for text and Fragment Mono for code. Titles on black are condensed and bold. | One family across the sibling projects. | Site and comparison | None. |
+| Do keep the paper free of color. Links, buttons and labels are ink. | The two dark frames carry the mood, so the text can stay quiet. | Every section between the hero and the footer | The lake picture is content and keeps its own colors. |
+| Do keep black to the hero, the footer and the demo frame. | A dark block then always means a screen. | Landing page | The comparison has a short black footer. |
+| Do keep the tab bar still while the page changes or ends. | It is the promise of the product. | Hero and demo | None. |
+| Do run the shipped client for each result, and say that the app side is simulated. | No UIKit or WKWebView runs in a browser. | Every case | If a script fails, show the still picture and say so. |
+| Don't send example addresses or journal text to the network. | A visitor can type private text. | Hero and demo | None. |
+| Don't draw a phone around the hero on a small screen. | The reader already holds one. | 700px and below | None. |
+| Don't add shaders, blur, glow or loops. | The object moves once, when it settles. After that it only answers the reader. | Whole site | None. |
 
-The phone uses in-memory warm tab state. The browser adapter uses syncViewportCSS for v2 and maps a legacy bottom inset for v1. The Swift package owns actual navigation and origin trust. Follow [the contribution guide](CONTRIBUTING.md) for the build and audit commands.
+Colors, type, space and motion are tokens in the first `:root` block of `site/styles.css`. The list above this text repeats them, and `site/check.mjs` compares the two and checks the contrast. Follow [the contribution guide](CONTRIBUTING.md) for the build and audit commands.

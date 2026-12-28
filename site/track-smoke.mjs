@@ -186,11 +186,12 @@ try {
     });
 
     await page.locator(`#top a[href="${REPO_URL}"]`).first().click();
-    await page.locator(`a[href="${REPO_URL}/issues/new"]`).first().click();
+    await page.locator(`a[href="${REPO_URL}/issues"]`).first().click();
     await page.locator(`a[href="${REPO_URL}/blob/main/CONTRIBUTING.md"]`).first().click();
     await page.locator('a[href="./compare/"]').first().click();
     await page.locator('a[href="./setup.md"]').first().click();
     // Card 1: git clone -> copy:clone-commands; Card 2: npm test -> copy:test-commands
+    await page.locator("#contribute summary").click();
     await page.locator('[data-copy][aria-label="Copy clone commands"]').click();
     await page.locator('[data-copy][aria-label="Copy test commands"]').click();
 
@@ -212,17 +213,17 @@ try {
     }, REPO_URL);
 
     // Tab traversal & non-control clicks inside #demo must NOT emit demo:interaction
-    await page.locator(".hero .pair .block").first().focus();
+    await page.locator('#demo [data-tab="guide"]').first().focus();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Shift");
     await page.keyboard.press("Escape");
-    await page.locator("#demo .footnote").first().click();
+    await page.locator("#demo .section-lead").first().click();
     const beforeDemo = await page.evaluate(() => window.__gcEvents.filter((e) => e.path === "demo:interaction").length);
     assert.equal(beforeDemo, 0, "Tab/Shift/Escape and passive clicks inside #demo must not trigger demo:interaction");
 
-    // Interactive button inside .pair triggers demo:interaction strictly once
-    await page.locator(".hero .pair .block").first().click();
-    await page.locator(".hero .pair .block").first().click();
+    // Interactive button inside the demo triggers demo:interaction strictly once
+    await page.locator('#demo [data-tab="guide"]').first().click();
+    await page.locator('#demo [data-tab="guide"]').first().click();
 
     await page.evaluate(() => {
       const h = document.documentElement.scrollHeight;

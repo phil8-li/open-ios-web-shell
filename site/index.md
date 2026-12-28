@@ -10,14 +10,12 @@ Choose Open iOS Web Shell when you own a web app on one origin and want native i
 
 ## Try the browser demo
 
-[Open the simulator](https://phil8-li.github.io/open-ios-web-shell/#demo). It runs the shipped TypeScript bridge. The phone, process termination and native effects are simulations, not UIKit or WKWebView.
+[Open the simulation](https://phil8-li.github.io/open-ios-web-shell/#demo). The page side runs the shipped TypeScript client. The app side, the page restart and the tab bar are simulations, not UIKit or WKWebView.
 
-1. Edit the field journal draft, switch to Guide and return. Block a foreign redirect. The selected page should stay on the trusted origin.
-2. Simulate web process termination and tap Retry. The demo restores the permitted URL and the draft from page memory. A real app must manage its own storage.
-3. Switch the web and native versions. With a v1 peer, both sides use v1. Withhold a handshake reply to see the fallback to ordinary web navigation.
-4. Send a stale epoch or replay a sequence. Watch the reader counters for rejected messages. Try an inset burst to see the reader combine updates.
-
-The footer lets you compare per-tab and shared views, vary the keyboard inset and preview a haptic request. The accent swatch applies to the whole page.
+1. Edit the field journal draft and restart the page. The page loses its text, and the simulated app gives the saved draft back.
+2. Switch between Draft, Guide and Notes. The page changes and the tab bar stays in place.
+3. Try a foreign link. The origin check of the package refuses it, and the page stays on the trusted origin.
+4. Send a late message. It carries the identifier of the page before the restart, so the client ignores it.
 
 ## How the native shell works
 

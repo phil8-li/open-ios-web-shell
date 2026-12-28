@@ -20,7 +20,7 @@ This document is never published to GitHub Pages or bundled into `@phil8-li/open
 - First-touch: `source:<clean_source>`, `campaign:<clean_campaign>`
 - Primary conversions: `copy:clone-commands`, `copy:test-commands`, `copy:install-commands`, `copy:snippet`, `download:tarball`, `download:zip`, `download:dmg`
 - Secondary exploration: `click:github-repo`, `click:releases`, `click:compare`, `click:docs`
-- Engagement: `demo:interaction` (`.hero .pair`, `#demo`, `.footer-stage`), `scroll:50`, `scroll:90`, `engaged:30s`
+- Engagement: `demo:interaction` (`#hero-stage`, `#demo`, `#hero-run`), `scroll:50`, `scroll:90`, `engaged:30s`
 
 ---
 

@@ -1,274 +1,159 @@
-import {
-  createNavigationEventReader, createOriginMatcher, createTabGuard, createWarmTabStateStore,
-  isValidOrigin, negotiateIOSBridge, postNativeRequest, syncViewportCSS, waitForBridgeHandshake,
-} from './dist/index.js'
+// A browser simulation. The page side runs the shipped client. The app side is a small stand-in: no UIKit, no WKWebView.
+import { createOriginMatcher, createTabGuard } from './dist/index.js'
+import { createShellClient } from './dist/client.js'
 
-const $ = selector => document.querySelector(selector)
-const trusted = 'https://example.org'
-const permits = createOriginMatcher(trusted)
-const tabs = ['draft', 'guide', 'notes']
-const accepts = createTabGuard(tabs)
-const versions = max => max === 2 ? [1, 2] : [1]
-const grants = ['navigation', 'insets', 'viewport', 'haptics', 'sheet']
-let serial = 0
-
-// A synthetic iOS peer. No WebKit or device APIs run on this page.
-function peer(version, postMessage = () => {}) {
-  return { platform: 'ios', epoch: `doc-${++serial}`, version, supportedVersions: versions(version), capabilities: grants, postMessage }
+export const origin = 'https://example.org'
+export const tabs = ['draft', 'guide', 'notes']
+const permits = createOriginMatcher(origin)
+const isTab = createTabGuard(tabs)
+const limits = { messageBytes: 1_114_112, draftBytes: 65_536, concurrentRequests: 16 }
+const blankMs = 400
+const pages = {
+  draft: { title: 'Lake overlook', label: 'Field journal' },
+  guide: { title: 'Ridge trail', label: 'Trail guide', text: 'Follow the blue markers. The overlook is just past the footbridge.' },
+  notes: { title: 'Packing list', label: 'Notes' },
 }
-function reader(session) {
-  return createNavigationEventReader(session.epoch, accepts, {
-    structured: true, requireSeq: true, version: session.version, capabilities: session.capabilities,
+export const nameOf = tab => tab[0].toUpperCase() + tab.slice(1)
+
+/** The app side. It keeps drafts outside the page, so they outlive it. */
+function createApp(drafts) {
+  let epoch = '', serial = 0
+  const fail = (code, message) => ({ ok: false, error: { code, message } })
+  function answer({ epoch: from, type, method, params = {} }) {
+    if (from !== epoch) return fail('stale-document', 'This page was replaced.')
+    if (type === 'cancel') return { ok: true, value: { cancelled: false } }
+    if (method === 'shell.hello') return { ok: true, value: { version: 2, lifecycle: 'active', visible: true, methods: [], limits } }
+    const { tab, text, base } = params
+    const stored = drafts.get(tab)
+    if (!stored) return fail('invalid', 'This tab has no draft.')
+    if (method === 'draft.load') return { ok: true, value: { found: true, ...stored } }
+    if (method !== 'draft.save') return fail('unsupported', 'The simulation only loads and saves drafts.')
+    const { revision } = stored
+    if (base !== revision) return { ok: true, value: { status: 'conflict', revision, current: stored } }
+    const size = new TextEncoder().encode(text).byteLength
+    if (size > limits.draftBytes) return { ok: true, value: { status: 'refused', revision, limit: 'entry-bytes', size, max: limits.draftBytes } }
+    drafts.set(tab, { text, revision: revision + 1, savedAt: new Date().toISOString(), stored: 'memory' })
+    return { ok: true, value: { status: 'saved', revision: revision + 1, stored: 'memory' } }
+  }
+  /** Each loaded page gets its own identifier. */
+  return function open() {
+    epoch = `doc-${++serial}`
+    let seq = 0
+    const target = new EventTarget()
+    const bridge = {
+      platform: 'ios', epoch, version: 2, supportedVersions: [1, 2], capabilities: ['navigation', 'requests', 'drafts'],
+      postMessage() {}, request: async message => answer(message),
+    }
+    const navigate = (tab, from = bridge.epoch) => target.dispatchEvent(new CustomEvent('webshell:message', {
+      detail: { version: 2, epoch: from, seq: ++seq, type: 'navigate', tab },
+    }))
+    return { epoch, target, bridge, navigate }
+  }
+}
+
+/** Connects one journal in the markup to its own simulated app. */
+export async function createShell(root, onTab = () => {}) {
+  const find = selector => root.querySelector(selector)
+  const field = find('textarea'), copy = find('.journal-read'), page = find('.journal-page')
+  const savedAt = new Date().toISOString()
+  const open = createApp(new Map([
+    ['draft', { text: field.defaultValue, revision: 4, savedAt, stored: 'memory' }],
+    ['notes', { text: 'Trail map, sketchbook, two pencils and a rain jacket.', revision: 2, savedAt, stored: 'memory' }],
+  ]))
+  let tab = 'draft', doc, client, editors = {}, text = {}, revision = {}, restarting = null
+
+  function show(next) {
+    tab = next
+    const { title, label, text: read } = pages[tab]
+    root.dataset.tab = tab
+    find('.journal-title').textContent = title
+    find('label').textContent = label
+    find('.journal-saved').textContent = read ? 'Read only' : `Saved, revision ${revision[tab]}`
+    field.hidden = Boolean(read)
+    copy.hidden = !read
+    copy.textContent = read ?? ''
+    field.value = text[tab] ?? ''
+  }
+  function light(next) {
+    for (const button of root.querySelectorAll('[data-tab]')) button.setAttribute('aria-pressed', String(button.dataset.tab === next))
+    onTab(next)
+  }
+  async function load() {
+    doc = open()
+    client = createShellClient({ bridge: () => doc.bridge, target: doc.target, tabs, onNavigate: show })
+    editors = {}
+    for (const name of ['draft', 'notes']) {
+      editors[name] = client.draft('journal', {
+        tab: name,
+        onStatus(status, detail) {
+          revision[name] = detail.revision
+          if (tab !== name) return
+          find('.journal-saved').textContent = {
+            waiting: 'Editing', saving: 'Saving', memory: `Saved, revision ${detail.revision}`, refused: 'Too long to save', idle: `Saved, revision ${detail.revision}`,
+          }[status] ?? 'Not saved'
+        },
+      })
+      const stored = await editors[name].load()
+      text[name] = stored.text
+      revision[name] = stored.revision
+    }
+  }
+
+  field.addEventListener('input', () => {
+    text[tab] = field.value
+    editors[tab]?.update(field.value)
   })
-}
-const initial = {
-  draft: ['Lake overlook', $('.journal textarea').value],
-  guide: ['Ridge trail', 'Follow the blue markers. The overlook is just past the footbridge.'],
-  notes: ['Packing list', 'Trail map, sketchbook, two pencils and a rain jacket.'],
-}
-function journal() {
-  const store = createWarmTabStateStore({ maxTabs: tabs.length })
-  for (const tab of tabs) store.set(tab, { draft: initial[tab][1] })
-  return store
-}
-function showTab(device, store, tab) {
-  device.querySelector('.address span').textContent = `example.org/${tab}`
-  device.querySelector('.journal strong').textContent = initial[tab][0]
-  device.querySelector('.journal label').textContent = tab === 'guide' ? 'Trail guide · Read only' : `Field journal · Edit ${tab}`
-  const field = device.querySelector('textarea')
-  device.querySelector('label').htmlFor = field.id
-  field.readOnly = tab === 'guide'
-  field.setAttribute('aria-label', tab[0].toUpperCase() + tab.slice(1))
-  field.value = store.get(tab).draft
-  device.querySelectorAll('[data-tab]').forEach(button => button.setAttribute('aria-pressed', button.dataset.tab === tab))
-}
-
-function shell(pair, store) {
-  const find = selector => pair.querySelector(selector)
-  const device = find('.device')
-  const field = find('textarea')
-  let tab = 'draft'
-  let current = `${trusted}/${tab}`
-  let session = peer(2)
-  const read = reader(session)
-  const trace = find('.trace ol')
-  let seq = 0
-  const display = message => {
-    find('.epoch').textContent = read.getEpoch() || 'Invalidated'
-    find('.result').textContent = message
-    if (trace) {
-      const item = document.createElement('li')
-      item.textContent = message.split('\n')[0]
-      if (item.textContent === trace.lastChild?.textContent) return
-      trace.append(item)
-      if (trace.childElementCount > 4) trace.firstChild.remove()
-    }
+  function go(next) {
+    if (!isTab(next)) return
+    light(next)
+    if (restarting) tab = next // the new page opens on the tab that the visitor chose last
+    else doc.navigate(next)
   }
-  function load(url) {
-    if (!isValidOrigin(url, trusted) || !permits(url)) return
-    const target = new URL(url).pathname.slice(1)
-    const event = read({ type: 'navigate', tab: target, epoch: session.epoch, version: 2, seq: ++seq })
-    if (!event) return
-    tab = event.tab
-    current = url
-    showTab(device, store, tab)
-    display(`navigate → /${tab} · seq ${event.seq}\n${tab === 'draft' ? 'Edit the draft, then switch tabs.' : 'Draft kept in memory.'}`)
-  }
-  load(current)
-  field.oninput = () => {
-    if (store.set(tab, { draft: field.value })) {
-      display(`${tab} → memory\n${field.value.length} characters saved on this page.`)
-      for (const other of document.querySelectorAll('.pair textarea')) {
-        if (other !== field && other.getAttribute('aria-label') === field.getAttribute('aria-label')) other.value = store.get(tab).draft
-      }
-    }
-  }
-  find('.tabs').onclick = event => {
+  find('.journal-tabs').addEventListener('click', event => {
     const button = event.target.closest('[data-tab]')
-    if (button) load(`${trusted}/${button.dataset.tab}`)
-  }
-  find('.block').onclick = () => {
-    const urls = [`${trusted}:443/${tab}`, 'https://@evil.example', 'http://example.org', 'https://evil.example']
-    display(urls.map(url => `${permits(url) ? 'Allow' : 'Block'} ${url}`).join('\n'))
-  }
-  const end = find('.terminate')
-  end.onclick = () => {
-    if (read.getEpoch()) {
-      read.reset('')
-      device.inert = true
-      find('.notice').hidden = false
-      field.value = ''
-      const late = read({ version: 2, epoch: session.epoch, seq: ++seq, type: 'navigate', tab: 'guide' })
-      display(`${session.epoch} ended · late message ${late ? 'accepted' : 'rejected'}\ndroppedStaleEpoch: ${read.stats().droppedStaleEpoch}`)
-      end.textContent = 'Retry'
-    } else if (permits(current)) {
-      session = peer(2)
-      read.reset(session.epoch)
-      seq = 0
-      load(current)
-      device.inert = false
-      find('.notice').hidden = true
-      display(`Reloaded ${current}\nRestored ${tab} from memory.`)
-      end.textContent = 'Simulate Web Process Termination'
-    }
-  }
-}
+    if (button) go(button.dataset.tab)
+  })
 
-async function laboratory() {
-  let read, session, seq, received
-  const events = $('.experiments')
-  const output = $('#verdict')
-  const state = $('#connection')
-  const timeout = $('#timeout')
-  function counters() {
-    const rows = Object.entries(read.stats()).map(([name, count]) => {
-      const row = document.createElement('div')
-      row.append(document.createElement('dt'), document.createElement('dd'))
-      row.firstChild.textContent = name
-      row.lastChild.textContent = count
-      return row
-    })
-    $('#stats').replaceChildren(...rows)
+  /** Ends the page as a process kill does: nothing is saved on the way out. The bar stays. */
+  async function end() {
+    client.dispose()
+    text = {}
+    field.value = ''
+    field.readOnly = true
+    root.classList.add('is-ended')
+    page.setAttribute('aria-busy', 'true')
+    await new Promise(resolve => setTimeout(resolve, blankMs))
+    await load()
+    doc.navigate(tab)
+    field.readOnly = false
+    root.classList.remove('is-ended')
+    page.removeAttribute('aria-busy')
+    const from = tab === 'notes' ? 'notes' : 'draft'
+    return { epoch: doc.epoch, name: nameOf(from), revision: revision[from] }
   }
-  async function connect(withhold = false) {
-    const web = $('#web'), native = $('#native')
-    web.disabled = native.disabled = timeout.disabled = events.inert = true
-    state.textContent = 'Waiting for the native reply…'
-    output.textContent = ''
-    const host = peer(Number(native.value[1]), msg => { received = msg })
-    const options = { supportedVersions: versions(Number(web.value[1])), timeoutMs: 450 }
-    const agreement = negotiateIOSBridge(host, options)
-    session = await waitForBridgeHandshake(withhold ? () => undefined : host, options)
-    web.disabled = native.disabled = timeout.disabled = false
-    if (session.mode === 'web') {
-      state.textContent = `Web fallback · ${session.reason}. Native messages paused.`
-      timeout.textContent = 'Reconnect'
-      return
-    }
-    state.textContent = `Connected · v${agreement.version} · ${session.epoch}`
-    timeout.textContent = 'Test handshake timeout'
-    read = reader(session)
-    seq = 0
-    events.inert = false
-    counters()
-  }
-  $('#web').onchange = $('#native').onchange = () => connect()
-  timeout.onclick = () => connect(session.mode === 'native')
-  const envelope = payload => ({ version: session.version, epoch: session.epoch, seq: ++seq, ...payload })
-  const inset = bottom => envelope({ type: 'insets', top: 0, left: 0, right: 0, bottom })
-  events.onclick = event => {
-    const action = event.target.dataset.event
-    if (!action || session.mode !== 'native') return
-    let result
-    switch (action) {
-      case 'batch': {
-        const batch = read.readBatch([inset(10), inset(20), inset(34)], { coalesceInsets: true })
-        output.textContent = `3 insets → ${batch.length} delivered · ${batch.at(-1)?.bottom} px`
-        counters()
-        return
-      }
-      case 'epoch': result = read(envelope({ type: 'navigate', epoch: 'retired', tab: 'notes' })); break
-      case 'seq': {
-        const value = inset(24)
-        read(value)
-        result = read(value)
-        break
-      }
-      case 'nan': result = read(inset(NaN)); break
-      case 'menu': result = read(envelope({ type: 'menu' })); break
-      case 'haptic': case 'sheet': {
-        const payload = action === 'haptic' ? { style: 'light' } : { id: 'map', detents: ['medium'] }
-        result = postNativeRequest(session, { type: action, ...payload, seq: ++seq }) && read(received)
-      }
-    }
-    const reason = { menu: 'no menu grant', epoch: 'old document', seq: 'duplicate sequence', nan: 'non-finite inset' }
-    output.textContent = result ? `Accepted ${result.type} · seq ${result.seq}` : `Rejected · ${reason[action] || `${action} requires v2`}`
-    counters()
-  }
-  await connect()
-}
+  const restart = () => restarting ??= end().finally(() => { restarting = null })
 
-// The package exposes syncViewportCSS. Model the host keyboard offset separately on v1.
-function applyViewportInsets(screen, event) {
-  return syncViewportCSS(screen.style, event)
-}
-function specimen() {
-  const device = $('.specimen .device')
-  const screen = device.querySelector('.screen')
-  const range = $('#keyboard')
-  const store = journal()
-  for (const keys of ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM', ' ']) {
-    const row = document.createElement('div')
-    for (const key of keys) {
-      const cap = document.createElement('span')
-      cap.textContent = key === ' ' ? 'space' : key
-      row.append(cap)
-    }
-    screen.querySelector('.keyboard').append(row)
+  // Text typed before this module arrived stays.
+  const early = field.value
+  await load()
+  if (early !== field.defaultValue) {
+    text.draft = early
+    editors.draft.update(early)
   }
-  let tab = 'draft', version = 2, shared = false, views
-  function configure() {
-    version = Number($('[name=version]:checked').value)
-    shared = $('[name=mode]:checked').value === 'shared'
-    views = Array.from({ length: shared ? 1 : tabs.length }, () => {
-      const host = peer(version)
-      return { host, read: reader(host), seq: 0 }
-    })
-    $('.tag').textContent = `WebShell · v${version}`
-    navigate(tab)
-  }
-  const current = destination => views[shared ? 0 : tabs.indexOf(destination)]
-  function send(destination, payload) {
-    const view = current(destination)
-    return view.read({ version, epoch: view.host.epoch, seq: ++view.seq, ...payload })
-  }
-  function resize() {
-    const value = Number(range.value)
-    const geometry = { width: screen.clientWidth, height: screen.clientHeight, top: 0, bottom: 0, right: 0, left: 0 }
-    const event = send(tab, version === 2 ? { type: 'viewport', ...geometry, keyboard: value } : { type: 'insets', ...geometry, bottom: value })
-    if (!event) return
-    if (version === 2) applyViewportInsets(screen, event)
-    else screen.style.setProperty('--webshell-keyboard', `${event.bottom}px`)
-    range.style.setProperty('--level', `calc(16px + (100% - 32px) * ${value / 340})`)
-    $('.inset output').value = `${value} px`
-    range.setAttribute('aria-valuetext', `${value} pixels`)
-  }
-  function navigate(destination) {
-    const event = send(destination, { type: 'navigate', tab: destination })
-    if (!event) return
-    tab = event.tab
-    showTab(device, store, tab)
-    $('#effect').textContent = `${views.length} simulated ${shared ? 'view' : 'views'} · ${current(tab).host.epoch}`
-    resize()
-  }
-  device.querySelector('textarea').oninput = event => store.set(tab, { draft: event.target.value })
-  device.querySelector('.tabs').onclick = event => {
-    const button = event.target.closest('[data-tab]')
-    if (button) navigate(button.dataset.tab)
-  }
-  document.querySelectorAll('.segments').forEach(group => group.onchange = configure)
-  range.oninput = resize
-  $('#pulse').onclick = () => {
-    const event = send(tab, { type: 'haptic', style: 'selection' })
-    $('#effect').textContent = event ? `Simulated pulse · seq ${event.seq}` : 'Haptic rejected · requires v2'
-    if (event && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      device.animate([0, -3, 3, -2, 2, 0].map(x => ({ transform: `translateX(${x}px)` })), 200)
-    }
-  }
-  configure()
-  new ResizeObserver(resize).observe(screen)
-}
+  show(tab)
 
-export async function start() {
-  const hero = $('.hero .pair')
-  const demo = $('.demo-pair')
-  demo.replaceChildren(...hero.cloneNode(true).children)
-  demo.querySelector('.bridge').append($('#trace-template').content.cloneNode(true))
-  $('.specimen').append($('.device').cloneNode(true))
-  document.querySelectorAll('.journal textarea').forEach((field, i) => field.id = `entry-${i}`)
-  const memory = journal()
-  shell(hero, memory)
-  shell(demo, memory)
-  specimen()
-  await laboratory()
+  return {
+    go, restart,
+    get tab() { return tab },
+    /** What the package's origin check says about a link. */
+    follow: url => permits(url),
+    /** A message from the page before the restart. Returns true if the client followed it. */
+    async late() {
+      const old = doc.epoch
+      await restart()
+      const before = tab
+      doc.navigate(tabs.find(name => name !== before), old)
+      return { from: old, accepted: tab !== before }
+    },
+  }
 }

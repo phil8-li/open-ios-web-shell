@@ -18,7 +18,7 @@ const spdxLicense = 'https://opensource.org/licenses/MIT'
 const license = `${repo}/blob/main/LICENSE`
 const comparisonUrl = `${url}compare/`
 const image = `${url}og.jpg`
-const imageAlt = 'A trail journal in a simulated iPhone, beside its live bridge inspector'
+const imageAlt = 'A black phone shows a lake journal above a bright tab bar with Draft, Guide and Notes'
 const intro = `${name} v${version} by ${author} (${authorAlternate}, ${owner}) is an open-source ${pkg.license} project (active 0.x release). ${summary}`
 const counts = `v${version} · ${facts.tabs} native tabs · ${facts.versions.length} protocol versions (${facts.versions.map(n => `v${n}`).join(' and ')}) · ${facts.nodeTests} Node tests · ${facts.swiftTests} XCTest methods`
 const setup = '```sh\n' + commands.join('\n') + '\n```'
@@ -51,14 +51,12 @@ ${comparison.fit} ${comparison.alternative}
 
 ## Try the browser demo
 
-[Open the simulator](${url}#demo). It runs the shipped TypeScript bridge. The phone, process termination and native effects are simulations, not UIKit or WKWebView.
+[Open the simulation](${url}#demo). The page side runs the shipped TypeScript client. The app side, the page restart and the tab bar are simulations, not UIKit or WKWebView.
 
-1. Edit the field journal draft, switch to Guide and return. Block a foreign redirect. The selected page should stay on the trusted origin.
-2. Simulate web process termination and tap Retry. The demo restores the permitted URL and the draft from page memory. A real app must manage its own storage.
-3. Switch the web and native versions. With a v1 peer, both sides use v1. Withhold a handshake reply to see the fallback to ordinary web navigation.
-4. Send a stale epoch or replay a sequence. Watch the reader counters for rejected messages. Try an inset burst to see the reader combine updates.
-
-The footer lets you compare per-tab and shared views, vary the keyboard inset and preview a haptic request. The accent swatch applies to the whole page.
+1. Edit the field journal draft and restart the page. The page loses its text, and the simulated app gives the saved draft back.
+2. Switch between Draft, Guide and Notes. The page changes and the tab bar stays in place.
+3. Try a foreign link. The origin check of the package refuses it, and the page stays on the trusted origin.
+4. Send a late message. It carries the identifier of the page before the restart, so the client ignores it.
 
 ## How the native shell works
 
@@ -279,7 +277,9 @@ export function renderHome(source) {
     throw new Error('Expected one ordered pair of AEO:JSONLD markers in the homepage head')
   }
   const indent = head.split(start)[0].match(/[ \t]*$/)[0]
-  return source.slice(0, head.indexOf(start) + start.length) + `\n${indent}${schema(false)}\n${indent}` + source.slice(head.indexOf(end))
+  // The install lines on the page follow the commit in the README.
+  const body = source.slice(head.indexOf(end)).replace(/(\/tar\.gz\/|revision: ")[0-9a-f]{40}/g, `$1${pin}`)
+  return source.slice(0, head.indexOf(start) + start.length) + `\n${indent}${schema(false)}\n${indent}` + body
 }
 
 const { columns, rows, faq, fit, alternative, title, description } = comparison
@@ -304,7 +304,7 @@ const comparisonHtml = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <title>${escape(title)}</title>
   <meta name="description" content="${escape(description)}">
   <meta name="robots" content="index,follow,max-image-preview:large">
@@ -327,36 +327,30 @@ const comparisonHtml = `<!doctype html>
   <meta name="twitter:description" content="${escape(description)}">
   <meta name="twitter:image" content="${image}">
   <meta name="twitter:image:alt" content="${escape(imageAlt)}">
-  <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/InstrumentSans-wdth-wght-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/FragmentMono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../styles.css">
-  <style>
-    .compare-page main { width: min(var(--wrap), 100% - 2 * var(--gutter)); margin: auto; padding-block: 2rem 5rem; }
-    .compare-page nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
-    .compare-page main a { color: var(--accent-text); text-decoration: underline; text-underline-offset: .25em; padding-block: .5rem; }
-    .compare-page h1 { max-width: 23ch; margin: 4rem 0 1.5rem; }
-    .compare-page h2 { margin: 4rem 0 1.5rem; }
-    .compare-page p { max-width: 69ch; margin: .5rem 0 1rem; color: var(--text-2); }
-    .compare-page .matrix { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-frame); }
-    .compare-page table { width: 100%; min-width: 48rem; border-collapse: collapse; }
-    .compare-page :is(th, td) { padding: 1rem; text-align: left; vertical-align: top; }
-    .compare-page th { font-weight: 600; }
-    .compare-page thead { background: var(--surface); }
-    .compare-page tbody tr, .compare-page article { border-top: 1px solid var(--line); }
-    .compare-page article { padding-block: 1.25rem .25rem; }
-    .compare-page nav:last-child { margin-top: 2rem; }
-  </style>
   ${schema(true)}
 </head>
-<body class="compare-page">
-  <a class="skip" href="#main">Skip to content</a>
-  <main id="main" tabindex="-1">
-    <nav aria-label="Project"><a href="../">← ${escape(name)}</a><a href="../setup.md">Get started</a><a href="${repo}">GitHub</a></nav>
-    <h1>${escape(title)}</h1>
+<body id="top">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="nav" data-nav data-on="paper">
+  <div class="nav-id">
+    <a class="nav-name" href="../">${escape(name)}</a>
+  </div>
+  <nav class="nav-links" aria-label="Page">
+    <a href="../#demo" data-wide>Demo</a>
+    <a href="../#start">How to use it</a>
+    <a href="${repo}">GitHub</a>
+  </nav>
+</header>
+<main id="main" tabindex="-1">
+  <article class="wrap doc">
+    <h1 class="section-title">${escape(title)}</h1>
     <p>${escape(fit)}</p>
     <p>${escape(alternative)}</p>
     <h2 id="options">Side by side</h2>
-    <div class="matrix" tabindex="0" role="region" aria-labelledby="options">
+    <div class="table" tabindex="0" role="region" aria-labelledby="options">
       <table>
         <thead><tr>${columns.map(c => `<th scope="col">${escape(c)}</th>`).join('')}</tr></thead>
         <tbody>
@@ -366,9 +360,49 @@ ${rows.map(([key, ...values]) => `          <tr><th scope="row">${escape(key)}</
     </div>
     <h2 id="faq">Frequently asked questions</h2>
 ${faq.map(([q, a]) => `    <article><h3>${escape(q)}</h3><p>${escape(a)}</p></article>`).join('\n')}
-    <nav aria-label="Resources"><a href="./index.md">Comparison in Markdown</a><a href="../llms.txt">Agent index</a><a href="../">Try the demo</a></nav>
-  </main>
-  <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
+    <div class="steps-foot"><a class="link" href="../">Try the demo</a><a class="link" href="../setup.md">Setup guide</a><a class="link" href="./index.md">Comparison in Markdown</a></div>
+  </article>
+</main>
+<footer class="footer stage-section" id="footer" data-compact>
+  <div class="utility">
+    <nav aria-label="Project">
+      <ul>
+        <li><a href="${repo}">GitHub</a></li>
+        <li><a href="../setup.md">Setup guide</a></li>
+        <li><span aria-current="page">Compare</span></li>
+        <li><a href="./index.md">Markdown page</a></li>
+        <li><a href="../llms.txt">llms.txt</a></li>
+        <li><a href="${repo}/issues">Issues</a></li>
+      </ul>
+    </nav>
+    <nav aria-label="Open source by Phil Li">
+      <details open data-more>
+      <summary>More open source</summary>
+      <ul>
+        <li><a href="https://phil8-li.github.io/open-design-system/">Design System</a></li>
+        <li><a href="https://phil8-li.github.io/open-icon-library/">Icon Library</a></li>
+        <li><a href="https://phil8-li.github.io/open-illustration/">Illustration</a></li>
+        <li><a href="https://phil8-li.github.io/open-note-editor/">Note Editor</a></li>
+        <li><a href="https://phil8-li.github.io/open-local-voice-runtime/">Local Voice Runtime</a></li>
+        <li><a href="https://phil8-li.github.io/open-answer-markdown/">Answer Markdown</a></li>
+        <li><a href="https://phil8-li.github.io/open-genui-protocol/">GenUI Protocol</a></li>
+        <li><a href="../">iOS Web Shell</a></li>
+        <li><a href="https://phil8-li.github.io/open-resumable-chat-stream/">Resumable Chat Stream</a></li>
+        <li><a href="https://www.haoyangli.com/">haoyangli.com</a></li>
+      </ul>
+      </details>
+    </nav>
+    <div class="utility-end">
+      <details class="notices">
+        <summary>Licenses and notices</summary>
+        <p>${escape(name)} is available under the <a href="${repo}/blob/main/LICENSE">MIT License</a>.</p>
+        <p>This page uses <a href="../fonts/OFL-InstrumentSans.txt">Instrument Sans</a> and <a href="../fonts/OFL-FragmentMono.txt">Fragment Mono</a>, both under the SIL Open Font License 1.1.</p>
+      </details>
+      <a href="#top">Back to top <span aria-hidden="true">&nbsp;↑</span></a>
+    </div>
+  </div>
+</footer>
+<script type="module">import{initFamily}from"../family-motion.js";initFamily();const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
 </body>
 </html>
 `
