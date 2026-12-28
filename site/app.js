@@ -33,7 +33,7 @@ try {
   const { createShell, nameOf, origin, tabs } = await import('./simulator.js')
 
   const hero = await createShell($('#hero-stage .journal'), lightFooter)
-  const say = message => { $('#hero-status').textContent = `Simulated in your browser · ${message}` }
+  const say = message => { $('#hero-status').textContent = `Simulated in your browser\u00a0· ${message}` }
   $('#hero-run').addEventListener('click', async () => {
     say('Page ended, text cleared')
     const { name, revision } = await hero.restart()
