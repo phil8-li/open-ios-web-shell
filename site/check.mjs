@@ -1,6 +1,6 @@
 // Fast, dependency-free checks over the same allowlist that Pages receives.
 import assert from 'node:assert/strict'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { posix } from 'node:path'
 import { files, source } from './stage.mjs'
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../dist/index.js'
@@ -17,14 +17,23 @@ assert.deepEqual(doc, tokens(rootBlock), 'Keep design tokens in sync')
 assert.deepEqual(SUPPORTED_PROTOCOL_VERSIONS, entity.facts.versions)
 assert.doesNotMatch(css, /100v[wh]|transition:\s*all\b|@import/)
 assert.doesNotMatch(css.replace(/(?:^:root|^\[data-theme[^\]]+\]|^\.dark)\s*\{[^}]*\}/gm, ''), /#[\da-f]{3,8}\b/i)
-assert.equal(home.match(/data-shader-host/g)?.length, 2)
-assert.equal(home.match(/id="theme-toggle"/g)?.length, 1)
-assert.match(home, /class="nav" data-visible="false" inert/)
+for (const hook of ['data-hero', 'data-hero-scene', 'data-paper']) {
+  assert.equal(home.match(new RegExp(`\\s${hook}(?=[\\s>])`, 'g'))?.length, 1, `Expected one ${hook}`)
+}
+assert.match(home, /class="footer-scene" id="footer-stage"/)
+assert.equal(home.match(/<h1[^>]*>([^<]+)<\/h1>/)[1], entity.headline)
 assert.match(home, /<noscript>/)
 assert.match(read('simulator.js'), /from '\.\/dist\/index.js'/)
-const shaders = [...read('glass.js').matchAll(/`([^`]*gl_FragColor[^`]*)`/g)]
-assert.equal(shaders.length, 2)
-for (const [, body] of shaders) assert.doesNotMatch(body, /\b(?:active|asm|cast|class|common|enum|extern|external|filter|fixed|flat|fvec[234]|goto|half|hvec[234]|inline|input|interface|long|namespace|noinline|noperspective|output|packed|partition|patch|public|resource|sample|short|sizeof|static|subroutine|superp|template|this|typedef|union|unsigned|using|volatile)\b/)
+assert.match(read('simulator.js'), /from '\.\/dist\/client.js'/)
+assert(!readdirSync(import.meta.dirname).some(file => /shader|glass/.test(file)), 'The page draws no shaders')
+assert.deepEqual(files.filter(file => file.endsWith('.woff2')).length, 2)
+// The page shows the same install lines and examples as the README.
+const readme = read('../README.md')
+for (const id of ['install-cmd', 'install-swift', 'quickstart', 'swift-app']) {
+  const code = home.match(new RegExp(`<code id="${id}">([\\s\\S]*?)</code>`))[1]
+    .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+  assert(readme.includes(`\n${code}\n`), `#${id} differs from the README`)
+}
 
 let bytes = 0
 for (const file of files) {
@@ -59,28 +68,27 @@ const jpg = readFileSync(source('og.jpg'))
 const start = jpg.indexOf(Buffer.from([0xff, 0xc0]))
 assert(start >= 0 && jpg.readUInt16BE(start + 5) === 630 && jpg.readUInt16BE(start + 7) === 1200, 'Expected a 1200 × 630 baseline JPEG')
 
-function luminance(hex) {
-  const [r, g, b] = hex.slice(1).match(/../g).map(byte => parseInt(byte, 16) / 255)
-    .map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4)
+// Colors are #rrggbb or rgba(). A clear color is mixed with its ground first.
+const channels = value => value.startsWith('#')
+  ? [...value.slice(1).match(/../g).map(byte => parseInt(byte, 16)), 1]
+  : value.match(/[\d.]+/g).map(Number)
+function luminance(rgb) {
+  const [r, g, b] = rgb.map(x => x / 255).map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4)
   return .2126 * r + .7152 * g + .0722 * b
 }
-function contrast(a, b, minimum) {
-  const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y)
+function contrast(text, ground, minimum) {
+  const back = channels(doc[ground]).slice(0, 3)
+  const [r, g, b, alpha] = channels(doc[text])
+  const [low, high] = [luminance(back), luminance([r, g, b].map((x, i) => x * alpha + back[i] * (1 - alpha)))].sort((x, y) => x - y)
   const ratio = (high + .05) / (low + .05)
-  assert(ratio >= minimum, `${a} / ${b}: ${ratio.toFixed(2)} < ${minimum}`)
-  return ratio
+  assert(ratio >= minimum, `${text} on ${ground}: ${ratio.toFixed(2)} < ${minimum}`)
 }
-const dark = tokens(css.match(/\[data-theme="dark"\]\s*\{([^}]+)\}/)[1])
-for (const theme of [doc, dark]) {
-  for (const bg of ['--surface', '--bg']) {
-    for (const text of ['--text', '--text-2', '--accent-text', '--sky', '--teal', '--indigo', '--berry']) contrast(theme[text], theme[bg], 4.5)
-    contrast(theme['--accent'], theme[bg], 3)
-  }
-  contrast(theme['--surface'], theme['--text-2'], 3) // thumb against the unfilled track
-  for (const fill of ['--sky', '--teal', '--indigo', '--berry']) {
-    contrast(theme[fill], theme['--accent-on'], 4.5)
-    // Thumb against the filled portion of the track.
-    contrast(theme[fill], theme['--surface'], 3)
-  }
-}
-console.log(`Static checks passed: ${files.length} files, ${bytes} bytes, ${Object.keys(doc).length} tokens, 2 themes × 4 swatches`)
+const pairs = [
+  ...['--ink', '--ink-2', '--ink-3'].flatMap(text => [[text, '--paper', 4.5], [text, '--paper-raised', 4.5]]),
+  ...['--on-stage', '--on-stage-2', '--on-stage-3'].flatMap(text => [[text, '--stage', 4.5], [text, '--stage-section', 4.5]]),
+  ['--ink', '--screen-field', 4.5], ['--ink', '--tab-on', 4.5], ['--ink', '--tab-bar', 4.5],
+  ['--tab-off', '--screen', 4.5], ['--tab-off', '--tab-bar', 4.5], ['--tab-dim', '--bar-off', 3],
+  ['--focus', '--paper', 3], ['--focus', '--screen', 3], ['--focus-on-stage', '--stage-section', 3],
+]
+for (const pair of pairs) contrast(...pair)
+console.log(`Static checks passed: ${files.length} files, ${bytes} bytes, ${Object.keys(doc).length} tokens, ${pairs.length} contrast pairs`)

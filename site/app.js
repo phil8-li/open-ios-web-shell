@@ -1,92 +1,92 @@
+import { initFamily } from './family-motion.js'
+
 const $ = selector => document.querySelector(selector)
-const html = document.documentElement
-const reduce = matchMedia('(prefers-reduced-motion: reduce)')
-const nav = $('.nav')
-const hero = $('.hero')
-const footer = $('footer')
-const toggle = $('#theme-toggle')
-const lights = []
+initFamily()
 
-function updateStage() {
-  const rect = footer.getBoundingClientRect()
-  const visible = hero.getBoundingClientRect().bottom <= 1 && rect.top > 64 && rect.bottom > innerHeight + 1
-  if (visible === nav.inert) {
-    nav.dataset.visible = String(visible)
-    nav.inert = !visible
+/* The last frame: only the tab that the reader chose last is lit. */
+const macro = $('.macro')
+function lightFooter(tab) {
+  for (const [i, button] of [...macro.querySelectorAll('[data-tab]')].entries()) {
+    const on = button.dataset.tab === tab
+    button.setAttribute('aria-pressed', String(on))
+    if (on) macro.style.setProperty('--lit', i)
   }
-  const distance = Math.max(0, rect.bottom - innerHeight)
-  footer.style.setProperty('--shift', `${reduce.matches ? 0 : Math.min(36, distance * .05)}px`)
 }
-for (const name of ['scroll', 'resize', 'pageshow']) addEventListener(name, updateStage, { passive: true })
-reduce.addEventListener('change', updateStage)
-new ResizeObserver(updateStage).observe(document.body)
-updateStage()
-$('.nav .brand').onclick = () => $('#title').focus({ preventScroll: true })
-addEventListener('keydown', event => {
-  if (event.key === 'Tab') html.style.scrollBehavior = 'auto'
-})
-for (const name of ['pointerdown', 'wheel']) addEventListener(name, () => html.style.removeProperty('scroll-behavior'), { passive: true })
 
-function palette() {
-  const css = getComputedStyle(html)
-  const token = name => css.getPropertyValue(`--${name}`).trim()
-  const isDark = html.dataset.theme === 'dark'
-  toggle.setAttribute('aria-pressed', isDark)
-  toggle.querySelector('use').setAttribute('href', isDark ? '#sun' : '#moon')
-  return { colorA: token('accent'), colorB: token('sky'), bg: token('bg'), isDark }
-}
-function recolor() {
-  html.classList.add('theme-switching')
-  const colors = palette()
-  lights.forEach(light => light.setPalette(colors))
-  requestAnimationFrame(() => requestAnimationFrame(() => html.classList.remove('theme-switching')))
-}
-toggle.onclick = () => {
-  html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark'
-  try { localStorage.setItem('shell-theme', html.dataset.theme) } catch {}
-  recolor()
-}
-$('.swatches').onchange = event => {
-  html.dataset.accent = event.target.value
-  recolor()
-}
-async function illuminate() {
-  const [{ mountShader }, { horizon, spotlight }] = await Promise.all([import('./family-shader.js'), import('./glass.js')])
-  const colors = palette()
-  lights.push(mountShader({ host: $('.hero-shader'), fragment: horizon, stillTime: 0, defer: false, ...colors }))
-  lights.push(mountShader({ host: $('.footer-shader'), fragment: spotlight, defer: true, pointerTarget: footer, ...colors }))
-  await lights[0].ready
-}
-const fontsReady = document.fonts.ready
-const visualReady = illuminate().catch(() => false)
-Promise.all([fontsReady, visualReady]).finally(() => html.classList.add('settled'))
-
-let copyTimer
-for (const button of document.querySelectorAll('[data-copy]')) {
-  button.onclick = async () => {
-    const command = [...button.parentNode.querySelectorAll('code')].map(line => line.textContent).join('\n')
-    try {
-      await navigator.clipboard.writeText(command)
-      button.querySelector('use').setAttribute('href', '#icon-check')
-      $('#copy-result').textContent = 'Commands copied.'
-    } catch {
-      $('#copy-result').textContent = 'Clipboard unavailable. Select the commands to copy them.'
-    }
-    clearTimeout(copyTimer)
-    copyTimer = setTimeout(() => {
-      $('#copy-result').textContent = ''
-      document.querySelectorAll('[data-copy] use').forEach(icon => icon.setAttribute('href', '#icon-copy'))
-    }, 2400)
-  }
+// One short example per case. The names are the exports of the package.
+const examples = {
+  restart: `const draft = createShellClient().draft("note")
+note.oninput = () => draft.update(note.value)
+const stored = await draft.load()
+if (stored && !note.value) note.value = stored.text`,
+  tabs: `createShellClient({
+  tabs: ["draft", "guide", "notes"],
+  onNavigate: (tab) => showTab(tab),
+})`,
+  foreign: `const permits = createOriginMatcher("https://example.org")
+permits("https://other.example/") // false`,
+  late: `const read = createNavigationEventReader(epoch, createTabGuard(["draft", "guide", "notes"]))
+const event = read(message) // null when the message is from an older page`,
 }
 
 try {
-  const { start } = await import('./simulator.js')
-  await start()
-  html.dataset.loaded = 'true'
-  $('#failure').hidden = true
+  const { createShell, nameOf, origin, tabs } = await import('./simulator.js')
+
+  const hero = await createShell($('#hero-stage .journal'), lightFooter)
+  const say = message => { $('#hero-status').textContent = `Simulated in your browser · ${message}` }
+  $('#hero-run').addEventListener('click', async () => {
+    say('Page ended, text cleared')
+    const { name, revision } = await hero.restart()
+    say(`${name} restored, revision ${revision}`)
+  })
+  const chosen = event => event.target.closest('[data-tab]')?.dataset.tab
+  const sayTab = tab => say(tab === 'draft' ? 'Draft open' : `${nameOf(tab)} open, draft kept`)
+  $('#hero-stage .journal-tabs').addEventListener('click', event => {
+    if (chosen(event)) sayTab(chosen(event))
+  })
+  macro.addEventListener('click', event => {
+    const tab = chosen(event)
+    if (!tab) return
+    hero.go(tab)
+    sayTab(tab)
+  })
+
+  const demo = await createShell($('#demo .journal'), lightFooter)
+  const check = $('#demo-check'), status = $('#demo-status')
+  const cases = {
+    async restart() {
+      const { epoch, name, revision } = await demo.restart()
+      return [`${epoch} loaded the ${name.toLowerCase()}, revision ${revision}`, 'The page lost its text. The app gave it back.']
+    },
+    tabs() {
+      demo.go(tabs[(tabs.indexOf(demo.tab) + 1) % tabs.length])
+      return [`${demo.tab}: known tab, opened`, 'The page changed. The tab bar did not move.']
+    },
+    foreign() {
+      const url = 'https://other.example'
+      return demo.follow(`${url}/`)
+        ? [`${url}: allowed`, 'The link opened.']
+        : [`${url}: blocked`, `Only ${origin} can open here. The page stays.`]
+    },
+    async late() {
+      const { from, accepted } = await demo.late()
+      return [`Message from ${from}: ${accepted ? 'followed' : 'ignored'}`, 'It came from the page before the restart. The tab stays.']
+    },
+  }
+  let turn = 0
+  $('#demo [data-index]').addEventListener('index:change', async ({ detail: { value } }) => {
+    const mine = ++turn
+    $('#demo-copy').dataset.copy = examples[value]
+    status.textContent = ''
+    const [line, meaning] = await cases[value]()
+    if (mine !== turn) return
+    check.textContent = line
+    status.textContent = meaning
+  })
 } catch {
-  $('#failure').hidden = false
+  // The markup already shows the finished state. Say plainly that nothing runs.
+  $('#hero-status').textContent = $('#demo-status').textContent = 'The demo did not load. This is a still picture.'
+  for (const button of document.querySelectorAll('#hero-run, .journal-tabs button, .macro button, .demo-index button')) button.disabled = true
 }
 
 const loadTrack = () => {
