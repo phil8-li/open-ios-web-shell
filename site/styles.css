@@ -111,8 +111,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { touch-action: manipulation; }
 svg, img { display: block; max-width: 100%; }
 code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
-/* Fragment Mono joins two hyphens into one dash, which breaks flags and token names. */
-code, kbd, pre, .meta, .hero-status, .code-bar { font-variant-ligatures: none; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
 .hero :focus-visible,
 .footer :focus-visible,
@@ -219,6 +217,8 @@ code, kbd, pre, .meta, .hero-status, .code-bar { font-variant-ligatures: none; }
 .hero-scene[data-title="bottom"] .hero-act { margin-top: 18px; }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
+  /* Keyboard focus jumps, so smooth scrolling never leaves the focused control off screen. */
+  html:has(:focus-visible) { scroll-behavior: auto; }
   .motion-ready .hero { position: sticky; top: var(--hero-top, 0px); }
 }
 
@@ -382,6 +382,10 @@ code, kbd, pre, .meta, .hero-status, .code-bar { font-variant-ligatures: none; }
   .footer-close { gap: 18px; padding-block: 20px 28px; }
   .utility ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Fragment Mono joins two hyphens into one dash, which breaks flags and token names.
+   This stays below every rule that uses the font shorthand, because the shorthand resets it. */
+:is(code, kbd, pre, .code pre, .meta, .hero-status, .code-bar) { font-variant-ligatures: none; }
 
 /* ---------- Preferences ---------- */
 @media (prefers-reduced-motion: reduce) {
