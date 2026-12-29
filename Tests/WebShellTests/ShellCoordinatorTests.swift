@@ -1260,4 +1260,61 @@ final class ShellCoordinatorTests: XCTestCase {
       .beginPageLoad(url: url("/recovered"), kind: .recovery))
     XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
   }
+
+  func testNoContentResponseCancelsProvisionalWithoutReadyOrRefusal() throws {
+    var shell = try connectedShell(.perTab)
+    var tracker = ProvisionalNavigationTracker()
+
+    shell.setClock(nanoseconds: 1_000)
+    let initial = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: url("/start"), kind: .link, epoch: "e1"))
+    tracker.recordRequested(token: 1, transition: initial)
+    XCTAssertEqual(
+      tracker.resolveProvisionalStart(token: 1, webViewURL: url("/start")),
+      .promoteRequested(initial))
+    tracker.markStarted(token: 1, transition: initial)
+    shell.setClock(nanoseconds: 2_000)
+    XCTAssertEqual(shell.markReady(transitionID: initial.id, epoch: initial.epoch), .applied)
+    XCTAssertEqual(tracker.commit(1).transition, initial)
+    XCTAssertEqual(shell.commit(transitionID: initial.id, epoch: initial.epoch), .applied)
+
+    let pageContentBefore = shell.metrics.pageContentNanoseconds
+    let target = url("/no-content")
+    tracker.recordAllowedMainFrameAction(url: target, kind: .link, isSameDocument: false)
+    XCTAssertEqual(
+      tracker.resolveProvisionalStart(token: 2, webViewURL: target),
+      .beginPageLoad(url: target, kind: .link))
+    let provisional = try XCTUnwrap(
+      shell.begin(destinationID: "home", url: target, kind: .link, epoch: "e2"))
+    tracker.markStarted(token: 2, transition: provisional)
+
+    // Simulate a delayed 204 response arriving 500 ms later.
+    shell.setClock(nanoseconds: 500_002_000)
+    let decision = NavigationPolicy.response(
+      url: target,
+      statusCode: 204,
+      canShowMIME: false,
+      isMainFrame: true,
+      config: shell.config
+    )
+    XCTAssertEqual(decision, .cancel(.httpStatus(204)))
+    XCTAssertFalse(NavigationPolicy.shouldPresentFailure(for: decision, isMainFrame: true))
+
+    let cancelled = try XCTUnwrap(tracker.cancelStartedForDisallowedResponse())
+    XCTAssertEqual(shell.cancel(transitionID: cancelled.id, epoch: cancelled.epoch), .applied)
+
+    // Trailing WebKit error-102 callback after policy cancellation must be a no-op.
+    let trailing = tracker.fail(2)
+    XCTAssertNil(trailing.transition)
+    XCTAssertFalse(trailing.isCommitted)
+
+    XCTAssertNil(shell.provisionalTransition(for: "home"))
+    XCTAssertEqual(shell.session(for: "home")?.epoch, "e1")
+    XCTAssertTrue(shell.isDocumentCurrent(for: "home"))
+    XCTAssertEqual(shell.metrics.pageContentNanoseconds, pageContentBefore)
+    XCTAssertEqual(shell.metrics.cancelledTransitions, 1)
+    XCTAssertEqual(shell.metrics.rejectedStaleCallbacks, 0)
+    XCTAssertEqual(shell.metrics.refusedNavigations, 0)
+    XCTAssertEqual(shell.recoveryURL(for: "home"), url("/start"))
+  }
 }

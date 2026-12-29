@@ -48,6 +48,9 @@ function safeResolve(root, relativePath) {
   return candidate
 }
 
+let noContentCount = 0
+const pendingTimers = new Set()
+
 const server = http.createServer((req, res) => {
   if (req.method !== "GET" && req.method !== "HEAD") {
     res.writeHead(405, { "content-type": "text/plain; charset=utf-8", allow: "GET, HEAD" })
@@ -64,6 +67,42 @@ const server = http.createServer((req, res) => {
     return
   }
   const pathname = url.pathname
+
+  if (pathname === "/no-content") {
+    const rawDelay = Number.parseInt(url.searchParams.get("delay") ?? "500", 10)
+    const delayMs = Number.isFinite(rawDelay) ? Math.min(Math.max(rawDelay, 0), 5000) : 500
+    const headers = { "cache-control": "no-store" }
+    if (url.searchParams.get("type") === "html") {
+      headers["content-type"] = "text/html; charset=utf-8"
+    }
+    const timer = setTimeout(() => {
+      pendingTimers.delete(timer)
+      if (res.writableEnded || res.destroyed) return
+      res.writeHead(204, headers)
+      res.end(() => {
+        noContentCount += 1
+      })
+    }, delayMs)
+    pendingTimers.add(timer)
+    req.on("close", () => {
+      if (!res.writableEnded) {
+        clearTimeout(timer)
+        pendingTimers.delete(timer)
+      }
+    })
+    return
+  }
+
+  if (pathname === "/no-content/count") {
+    const body = `${noContentCount}\n`
+    res.writeHead(200, {
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": String(Buffer.byteLength(body)),
+      "cache-control": "no-store",
+    })
+    res.end(req.method === "HEAD" ? undefined : body)
+    return
+  }
 
   let filePath = null
   if (pathname.startsWith("/lib/")) {
@@ -106,6 +145,8 @@ const server = http.createServer((req, res) => {
 })
 
 function shutdown() {
+  for (const timer of pendingTimers) clearTimeout(timer)
+  pendingTimers.clear()
   server.close(() => process.exit(0))
 }
 process.on("SIGINT", shutdown)

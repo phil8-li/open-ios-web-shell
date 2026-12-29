@@ -501,4 +501,122 @@ final class PolicyTests: XCTestCase {
     XCTAssertEqual(tabs[1], Destination(id: "b", title: "B", path: "/b", symbolName: "gear"))
     XCTAssertEqual(ShellTexts().retry, "Page unavailable. Retry")
   }
+
+  func testNoContentResponseDoesNotPresentFailureAndKeepsStandardResponsesUnchanged() throws {
+    let config = try ShellConfig(
+      origin: "https://example.org", destinations: [tab],
+      allowedOrigins: ["https://login.example.org"])
+
+    // Trusted 204 responses end the navigation without presenting a failure screen, regardless of MIME or frame.
+    for (raw, canShowMIME, isMainFrame) in [
+      ("https://example.org/action", false, true),
+      ("https://example.org/action", true, true),
+      ("https://example.org:443/action", false, true),
+      ("https://login.example.org/ping", false, true),
+      ("https://example.org/frame", false, false),
+      ("https://example.org/frame", true, false),
+    ] {
+      let decision = NavigationPolicy.response(
+        url: URL(string: raw),
+        statusCode: 204,
+        canShowMIME: canShowMIME,
+        isMainFrame: isMainFrame,
+        config: config
+      )
+      XCTAssertEqual(decision, .cancel(.httpStatus(204)), "\(raw) mime=\(canShowMIME) main=\(isMainFrame)")
+      XCTAssertFalse(
+        NavigationPolicy.shouldPresentFailure(for: decision, isMainFrame: isMainFrame),
+        "\(raw) mime=\(canShowMIME) main=\(isMainFrame)")
+    }
+
+    // Untrusted and missing-URL 204 responses still fail closed with origin/URL errors first.
+    for canShowMIME in [false, true] {
+      let foreignMain = NavigationPolicy.response(
+        url: URL(string: "https://other.org/action"),
+        statusCode: 204,
+        canShowMIME: canShowMIME,
+        isMainFrame: true,
+        config: config
+      )
+      XCTAssertEqual(foreignMain, .cancel(.untrustedOrigin))
+      XCTAssertTrue(NavigationPolicy.shouldPresentFailure(for: foreignMain, isMainFrame: true))
+
+      let foreignSub = NavigationPolicy.response(
+        url: URL(string: "https://other.org/frame"),
+        statusCode: 204,
+        canShowMIME: canShowMIME,
+        isMainFrame: false,
+        config: config
+      )
+      XCTAssertEqual(foreignSub, .cancel(.untrustedOrigin))
+      XCTAssertFalse(NavigationPolicy.shouldPresentFailure(for: foreignSub, isMainFrame: false))
+
+      let missingMain = NavigationPolicy.response(
+        url: nil,
+        statusCode: 204,
+        canShowMIME: canShowMIME,
+        isMainFrame: true,
+        config: config
+      )
+      XCTAssertEqual(missingMain, .cancel(.missingURL))
+      XCTAssertTrue(NavigationPolicy.shouldPresentFailure(for: missingMain, isMainFrame: true))
+
+      let missingSub = NavigationPolicy.response(
+        url: nil,
+        statusCode: 204,
+        canShowMIME: canShowMIME,
+        isMainFrame: false,
+        config: config
+      )
+      XCTAssertEqual(missingSub, .cancel(.missingURL))
+      XCTAssertFalse(NavigationPolicy.shouldPresentFailure(for: missingSub, isMainFrame: false))
+    }
+
+    // Standard 2xx/3xx/non-HTTP responses remain allowed.
+    for status in [Optional(200), Optional(201), Optional(206), Optional(302), Optional(304), nil] {
+      let decision = NavigationPolicy.response(
+        url: URL(string: "https://example.org/page"),
+        statusCode: status,
+        canShowMIME: true,
+        isMainFrame: true,
+        config: config
+      )
+      XCTAssertEqual(decision, .allow, "status=\(String(describing: status))")
+      XCTAssertFalse(NavigationPolicy.shouldPresentFailure(for: decision, isMainFrame: true))
+    }
+
+    // Non-204 unshowable MIME and error statuses preserve existing cancellation and failure behavior.
+    for status in [200, 304, 404] {
+      let badMIME = NavigationPolicy.response(
+        url: URL(string: "https://example.org/file"),
+        statusCode: status,
+        canShowMIME: false,
+        isMainFrame: true,
+        config: config
+      )
+      XCTAssertEqual(badMIME, .cancel(.unsupportedMIME), "status=\(status)")
+      XCTAssertTrue(NavigationPolicy.shouldPresentFailure(for: badMIME, isMainFrame: true))
+    }
+    for status in [199, 404, 500] {
+      let mainErr = NavigationPolicy.response(
+        url: URL(string: "https://example.org/err"),
+        statusCode: status,
+        canShowMIME: true,
+        isMainFrame: true,
+        config: config
+      )
+      XCTAssertEqual(mainErr, .cancel(.httpStatus(status)))
+      XCTAssertTrue(NavigationPolicy.shouldPresentFailure(for: mainErr, isMainFrame: true))
+
+      let subErr = NavigationPolicy.response(
+        url: URL(string: "https://example.org/err"),
+        statusCode: status,
+        canShowMIME: true,
+        isMainFrame: false,
+        config: config
+      )
+      XCTAssertEqual(subErr, .cancel(.httpStatus(status)))
+      XCTAssertFalse(NavigationPolicy.shouldPresentFailure(for: subErr, isMainFrame: false))
+    }
+  }
 }

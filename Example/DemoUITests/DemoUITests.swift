@@ -1,5 +1,6 @@
 // These tests need Xcode and an iOS Simulator. The job `simulator` in .github/workflows/test.yml runs
 // them. A simulator is not an iPhone: docs/COMPATIBILITY.md says what ran where.
+import Network
 import XCTest
 
 @MainActor
@@ -316,4 +317,161 @@ final class DemoUITests: XCTestCase {
     XCTAssertTrue(retry.waitForExistence(timeout: 20))
     XCTAssertGreaterThanOrEqual(retry.frame.height, 44)
   }
+
+  func testDelayedNoContentKeepsPageAndAllowsReloadAndBack() throws {
+    let app = launchDemo()
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
+    openGuideFromHome(app)
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
+
+    let editor = app.textViews.firstMatch
+    XCTAssertTrue(editor.waitForExistence(timeout: 30))
+    let marker = "nocontent-\(Int(Date().timeIntervalSince1970))"
+    type(marker, into: editor)
+    closeKeyboard(app)
+
+    let back = app.navigationBars.buttons["Back"]
+    XCTAssertTrue(back.isEnabled)
+    var expectedCount = try fetchNoContentCount()
+
+    for label in [
+      "Delayed 204 No Content",
+      "Delayed 204 No Content",
+      "Delayed 204 No Content (HTML header)",
+    ] {
+      let link = app.links[label]
+      XCTAssertTrue(link.waitForExistence(timeout: 30), "Missing link \(label)")
+      link.tap()
+      expectedCount += 1
+      try waitForNoContentCount(atLeast: expectedCount)
+      sleep(1)
+      XCTAssertFalse(app.buttons["Page unavailable. Retry"].exists, label)
+      XCTAssertFalse(app.alerts["Open in Safari?"].exists, label)
+      XCTAssertTrue(app.staticTexts["Navigation checks"].exists, label)
+      XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].exists, label)
+      XCTAssertEqual(editor.value as? String, marker, label)
+      XCTAssertTrue(back.isEnabled, label)
+    }
+
+    let reload = app.buttons["Reload page"]
+    XCTAssertTrue(reload.waitForExistence(timeout: 30))
+    reload.tap()
+    waitFor("exists == true AND value != '\(marker)'", editor)
+    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 30))
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
+    XCTAssertFalse(app.buttons["Page unavailable. Retry"].exists)
+    XCTAssertTrue(back.isEnabled)
+
+    let notesLink = app.links["Open Notes (same-origin allowed)"]
+    XCTAssertTrue(notesLink.waitForExistence(timeout: 30))
+    notesLink.tap()
+    XCTAssertTrue(app.staticTexts["Draft editor"].waitForExistence(timeout: 30))
+
+    waitFor("isEnabled == true", back)
+    back.tap()
+    XCTAssertTrue(app.staticTexts["Navigation checks"].waitForExistence(timeout: 30))
+
+    waitFor("isEnabled == true", back)
+    back.tap()
+    XCTAssertTrue(app.staticTexts["Field notes"].waitForExistence(timeout: 30))
+    XCTAssertTrue(app.staticTexts["Chrome: native confirmed"].waitForExistence(timeout: 30))
+    XCTAssertFalse(back.isEnabled)
+  }
+
+  private func waitForNoContentCount(atLeast target: Int, timeout: TimeInterval = 20) throws {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+      if (try? fetchNoContentCount()) ?? -1 >= target { return }
+      usleep(100_000)
+    }
+    let actual = (try? fetchNoContentCount()) ?? -1
+    XCTFail("Timed out waiting for /no-content/count >= \(target), got \(actual)")
+  }
+
+  nonisolated private static func receiveAll(
+    from connection: NWConnection, box: NoContentCountBox, semaphore: DispatchSemaphore
+  ) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) {
+      data, _, isComplete, error in
+      if let data, !data.isEmpty { box.append(data) }
+      if isComplete || error != nil {
+        if box.finish(error: error) {
+          connection.cancel()
+          semaphore.signal()
+        }
+        return
+      }
+      Self.receiveAll(from: connection, box: box, semaphore: semaphore)
+    }
+  }
+
+  nonisolated private func fetchNoContentCount() throws -> Int {
+    let queue = DispatchQueue(label: "demo-ui-tests.no-content-count")
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = NoContentCountBox()
+    let connection = NWConnection(host: "127.0.0.1", port: 8080, using: .tcp)
+
+    connection.stateUpdateHandler = { state in
+      switch state {
+      case .ready:
+        let request = Data(
+          "GET /no-content/count HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nConnection: close\r\n\r\n"
+            .utf8)
+        connection.send(
+          content: request,
+          completion: .contentProcessed { error in
+            if let error {
+              if box.finish(error: error) {
+                connection.cancel()
+                semaphore.signal()
+              }
+            } else {
+              Self.receiveAll(from: connection, box: box, semaphore: semaphore)
+            }
+          })
+      case .failed(let error):
+        if box.finish(error: error) {
+          connection.cancel()
+          semaphore.signal()
+        }
+      case .cancelled:
+        if box.finish() { semaphore.signal() }
+      default:
+        break
+      }
+    }
+    connection.start(queue: queue)
+    if semaphore.wait(timeout: .now() + 10) == .timedOut {
+      _ = box.finish()
+      connection.cancel()
+      throw URLError(.timedOut)
+    }
+    let (data, error) = box.result()
+    if let error, data.isEmpty { throw error }
+    let text = String(decoding: data, as: UTF8.self)
+    guard let split = text.range(of: "\r\n\r\n") else { throw URLError(.badServerResponse) }
+    let body = text[split.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let count = Int(body) else { throw URLError(.cannotParseResponse) }
+    return count
+  }
+}
+
+private final class NoContentCountBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var data = Data()
+  private var error: Error?
+  private var finished = false
+
+  func append(_ chunk: Data) { lock.withLock { data.append(chunk) } }
+
+  func finish(error: Error? = nil) -> Bool {
+    lock.withLock {
+      guard !finished else { return false }
+      finished = true
+      if let error { self.error = error }
+      return true
+    }
+  }
+
+  func result() -> (Data, Error?) { lock.withLock { (data, error) } }
 }
