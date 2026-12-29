@@ -20,12 +20,12 @@
   <meta property="og:image" content="https://phil8-li.github.io/open-ios-web-shell/og.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="A black phone shows a lake journal above a bright tab bar with Draft, Guide and Notes">
+  <meta property="og:image:alt" content="An alpine lake at twilight across a black stage, with a field journal note above a native tab bar sitting on the waterline.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Compare Open iOS Web Shell with other iPhone web views">
   <meta name="twitter:description" content="Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.">
   <meta name="twitter:image" content="https://phil8-li.github.io/open-ios-web-shell/og.jpg">
-  <meta name="twitter:image:alt" content="A black phone shows a lake journal above a bright tab bar with Draft, Guide and Notes">
+  <meta name="twitter:image:alt" content="An alpine lake at twilight across a black stage, with a field journal note above a native tab bar sitting on the waterline.">
   <link rel="preload" href="../fonts/InstrumentSans-wdth-wght-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/FragmentMono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../styles.css">
@@ -101,7 +101,7 @@
       "name": "Compare Open iOS Web Shell with other iPhone web views",
       "url": "https://phil8-li.github.io/open-ios-web-shell/compare/",
       "description": "Choose between Open iOS Web Shell, a custom WKWebView and a browser tab. Compare navigation history, origin checks, bridge handling and recovery.",
-      "dateModified": "2026-12-28",
+      "dateModified": "2026-12-29",
       "isPartOf": {
         "@id": "https://phil8-li.github.io/open-ios-web-shell/#website"
       },
@@ -236,20 +236,21 @@
 </head>
 <body id="top">
 <a class="skip-link" href="#main">Skip to content</a>
-<header class="nav" data-nav data-on="paper">
+<header class="nav" data-nav data-on="white">
   <div class="nav-id">
+    <a class="nav-home" href="https://www.haoyangli.com/">Phil Li</a>
     <a class="nav-name" href="../">Open iOS Web Shell</a>
   </div>
   <nav class="nav-links" aria-label="Page">
     <a href="../#demo" data-wide>Demo</a>
-    <a href="../#start">How to use it</a>
+    <a href="../#start">Get started</a>
     <a href="https://github.com/phil8-li/open-ios-web-shell">GitHub</a>
   </nav>
 </header>
 <main id="main" tabindex="-1">
   <article class="wrap doc">
     <h1 class="section-title">Compare Open iOS Web Shell with other iPhone web views</h1>
-    <p>Choose Open iOS Web Shell when you own a web app on one origin and want native iPhone tabs without rewriting its screens.</p>
+    <p class="lead">Choose Open iOS Web Shell when you own a web app on one origin and want native iPhone tabs without rewriting its screens.</p>
     <p>Build your own WKWebView container if your app needs a custom navigation stack or several trusted origins. Open a browser tab for an outside site that needs no native controls.</p>
     <h2 id="options">Side by side</h2>
     <div class="table" tabindex="0" role="region" aria-labelledby="options">
@@ -276,11 +277,11 @@
     <article><h3>How are website data, cookies, and draft files stored?</h3><p>All tabs share a nonpersistent WKWebsiteDataStore by default unless you supply a custom websiteDataStore. File drafts via FileDraftStorage default to 65,536 UTF-8 bytes per entry and 1,048,576 bytes across 100 entries; the package relies on iOS file protection and does not add separate encryption.</p></article>
     <article><h3>How does draft revision conflict protection work?</h3><p>Each saved draft carries a monotonic revision number so a stale save cannot overwrite newer text. The page client reports disk status only after storage confirms the write, and stored drafts are never auto-submitted without user action.</p></article>
     <article><h3>What happens when iOS terminates a WebKit process?</h3><p>Hidden tabs with no unsaved text or with covered drafts can be released and restored with up to 512 KiB of history. When a web process ends or a load fails, the shell shows Retry (or auto-recovers up to 3 times in 60 seconds when configured) and notifies the app through didLosePage.</p></article>
-    <div class="steps-foot"><a class="link" href="../">Try the demo</a><a class="link" href="../setup.md">Setup guide</a><a class="link" href="./index.md">Comparison in Markdown</a></div>
+    <div class="links"><a class="link" href="../">Try the demo</a><a class="link" href="../setup.md">Setup guide</a><a class="link" href="./index.md">Comparison in Markdown</a></div>
   </article>
 </main>
-<footer class="footer stage-section" id="footer" data-compact>
-  <div class="utility">
+<footer class="footer" id="footer" data-scheme="black" data-compact>
+  <div class="end">
     <nav aria-label="Project">
       <ul>
         <li><a href="https://github.com/phil8-li/open-ios-web-shell">GitHub</a></li>
@@ -292,7 +293,7 @@
       </ul>
     </nav>
     <nav aria-label="Open source by Phil Li">
-      <details open data-more>
+      <details name="end">
       <summary>More open source</summary>
       <ul>
         <li><a href="https://phil8-li.github.io/open-design-system/">Design System</a></li>
@@ -308,14 +309,14 @@
       </ul>
       </details>
     </nav>
-    <div class="utility-end">
-      <details class="notices">
-        <summary>Licenses and notices</summary>
+    <details class="notices" name="end">
+      <summary>Licenses and notices</summary>
+      <div>
         <p>Open iOS Web Shell is available under the <a href="https://github.com/phil8-li/open-ios-web-shell/blob/main/LICENSE">MIT License</a>.</p>
         <p>This page uses <a href="../fonts/OFL-InstrumentSans.txt">Instrument Sans</a> and <a href="../fonts/OFL-FragmentMono.txt">Fragment Mono</a>, both under the SIL Open Font License 1.1.</p>
-      </details>
-      <a href="#top">Back to top <span aria-hidden="true">&nbsp;↑</span></a>
-    </div>
+      </div>
+    </details>
+    <a href="#top">Back to top <span aria-hidden="true">&nbsp;↑</span></a>
   </div>
 </footer>
 <script type="module">import{initFamily}from"../family-motion.js";initFamily();const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>

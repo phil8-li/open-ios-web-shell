@@ -217,7 +217,7 @@ try {
     await page.keyboard.press("Tab");
     await page.keyboard.press("Shift");
     await page.keyboard.press("Escape");
-    await page.locator("#demo .section-lead").first().click();
+    await page.locator("#demo .thought p").first().click();
     const beforeDemo = await page.evaluate(() => window.__gcEvents.filter((e) => e.path === "demo:interaction").length);
     assert.equal(beforeDemo, 0, "Tab/Shift/Escape and passive clicks inside #demo must not trigger demo:interaction");
 
