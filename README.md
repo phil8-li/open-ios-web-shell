@@ -1,6 +1,8 @@
 # Open iOS Web Shell
 
-Open iOS Web Shell (`v0.2.1`, active 0.x release) puts your web app in a native iPhone tab bar, with Swift and WKWebView. Text that a page saves through the shell survives the end of its web process and, with file storage, the end of the app. MIT licensed, with no runtime dependencies, by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)).
+> **Maintenance mode:** Open iOS Web Shell is maintained for security fixes and critical bug fixes only; no new features are planned. If you are starting a new iOS app, consider building native screens first instead of wrapping a web app in a tab shell.
+
+Open iOS Web Shell (`v0.2.1`, maintenance mode) puts your web app in a native iPhone tab bar, with Swift and WKWebView. Text that a page saves through the shell survives the end of its web process and, with file storage, the end of the app. MIT licensed, with no runtime dependencies, by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)).
 
 [Try the browser demo](https://phil8-li.github.io/open-ios-web-shell/) · [Setup guide](https://phil8-li.github.io/open-ios-web-shell/setup.md) · [Compare options](https://phil8-li.github.io/open-ios-web-shell/compare/) · [llms.txt](https://phil8-li.github.io/open-ios-web-shell/llms.txt)
 
