@@ -11,7 +11,7 @@
 
 ## Facts
 
-v0.2.1 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 258 XCTest methods
+v0.2.1 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 263 XCTest methods
 
 - Release: `v0.2.1` (active 0.x release; page updated 2026-12-29; XCTest and simulator runs recorded at commits `7658c09` and `c7a6cbf` in docs/COMPATIBILITY.md; not yet tested on physical iPhone hardware).
 - WebShell: Swift 6, iOS 16+, UIKit and WKWebView (core tests also compile on macOS 13+). One trusted origin. Drafts can live in files. Sign-in, accounts, permissions, and encryption belong to the app.

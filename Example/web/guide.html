@@ -43,6 +43,18 @@
       <p><a href="./">Return to Home</a></p>
     </section>
 
+    <section class="card" id="no-content-check">
+      <h2>Empty response check</h2>
+      <p>An HTTP 204 No Content response must end the navigation without replacing this page or showing Retry.</p>
+      <ul class="links">
+        <li><a href="./no-content?delay=500">Delayed 204 No Content</a></li>
+        <li><a href="./no-content?delay=500&amp;type=html">Delayed 204 No Content (HTML header)</a></li>
+      </ul>
+      <div class="row">
+        <button type="button" data-action="reload-page">Reload page</button>
+      </div>
+    </section>
+
     <section class="card" id="origin-check">
       <h2>Origin boundary check</h2>
       <ul class="links">

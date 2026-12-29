@@ -104,6 +104,7 @@ public enum NavigationPolicy: Sendable {
     _ = isMainFrame
     guard let url else { return .cancel(.missingURL) }
     guard config.permits(url) else { return .cancel(.untrustedOrigin) }
+    if statusCode == 204 { return .cancel(.httpStatus(204)) }
     guard canShowMIME else { return .cancel(.unsupportedMIME) }
     if let statusCode {
       guard (200..<400).contains(statusCode) else { return .cancel(.httpStatus(statusCode)) }
@@ -112,8 +113,10 @@ public enum NavigationPolicy: Sendable {
   }
 
   /// Only main-frame cancellations should replace the tab content with the retry screen.
+  /// HTTP 204 No Content ends the navigation while keeping the current page, so it is not a failure.
   public static func shouldPresentFailure(for decision: Decision, isMainFrame: Bool) -> Bool {
-    !decision.isAllowed && isMainFrame
+    if case .cancel(.httpStatus(204)) = decision { return false }
+    return !decision.isAllowed && isMainFrame
   }
 
   /// Distinguishes expected cancellations (NSURL cancelled and WebKit policy-interrupt 102)

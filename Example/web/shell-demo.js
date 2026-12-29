@@ -195,6 +195,17 @@
         el("p", { textContent: "When allowSameOriginPopupsInPlace is enabled, a same-origin target=\"_blank\" link loads here without creating a second unmanaged WKWebView." }),
         el("p", null, [el("a", { href: "./", textContent: "Return to Home" })]),
       ]));
+      wrap.appendChild(el("section", { className: "card", id: "no-content-check" }, [
+        el("h2", { textContent: "Empty response check" }),
+        el("p", { textContent: "An HTTP 204 No Content response must end the navigation without replacing this page or showing Retry." }),
+        el("ul", { className: "links" }, [
+          linkItem("./no-content?delay=500", "Delayed 204 No Content"),
+          linkItem("./no-content?delay=500&type=html", "Delayed 204 No Content (HTML header)"),
+        ]),
+        el("div", { className: "row" }, [
+          el("button", { type: "button", "data-action": "reload-page", textContent: "Reload page" }),
+        ]),
+      ]));
       wrap.appendChild(el("section", { className: "card", id: "origin-check" }, [
         el("h2", { textContent: "Origin boundary check" }),
         el("ul", { className: "links" }, [
@@ -827,6 +838,8 @@
           editor.value = "";
         }
         pushLog("CLEARED in-memory drafts");
+      } else if (action === "reload-page") {
+        window.location.reload();
       }
       updateUI();
     });
