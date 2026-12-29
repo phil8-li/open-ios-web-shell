@@ -8,7 +8,7 @@ import pkg from '../package.json' with { type: 'json' }
 import { installPin } from './set-install-pin.mjs'
 
 export const site = import.meta.dirname
-const { name, version, author, authorAlternate, authorUrl, authorSameAs, owner, url, updated, summary, facts, comparison } = entity
+const { name, version, author, authorAlternate, authorUrl, authorSameAs, owner, url, updated, ogImageAlt, summary, facts, comparison } = entity
 if (version !== pkg.version) throw new Error(`Version mismatch: entity.json (${version}) !== package.json (${pkg.version})`)
 export const repo = pkg.repository.url.replace(/^git\+|\.git$/g, '')
 export const commands = [`git clone ${repo}.git`, `cd ${repo.split('/').at(-1)}`, ...entity.verify]
@@ -18,7 +18,7 @@ const spdxLicense = 'https://opensource.org/licenses/MIT'
 const license = `${repo}/blob/main/LICENSE`
 const comparisonUrl = `${url}compare/`
 const image = `${url}og.jpg`
-const imageAlt = 'A black phone shows a lake journal above a bright tab bar with Draft, Guide and Notes'
+const imageAlt = ogImageAlt
 const intro = `${name} v${version} by ${author} (${authorAlternate}, ${owner}) is an open-source ${pkg.license} project (active 0.x release). ${summary}`
 const counts = `v${version} · ${facts.tabs} native tabs · ${facts.versions.length} protocol versions (${facts.versions.map(n => `v${n}`).join(' and ')}) · ${facts.nodeTests} Node tests · ${facts.swiftTests} XCTest methods`
 const setup = '```sh\n' + commands.join('\n') + '\n```'
@@ -67,7 +67,7 @@ ${entity.features.map(([title, body]) => `### ${title}\n\n${body}`).join('\n\n')
 - **Version & maturity:** \`v${version}\` (active 0.x release; protocol versions 1 & 2 and the 25 root exports remain stable, new options default to off).
 - **Platforms:** iOS 16+ with Swift 6 for \`WebShellController\` (core Swift code also compiles on macOS 13+ for \`swift test\`); Node.js 24+ for development and TypeScript tests.
 - **What was tested (see docs/COMPATIBILITY.md; commits \`7658c09\` and \`c7a6cbf\`):** ${facts.nodeTests} Node tests (plus 100/100 stress seeds), ${facts.swiftTests} Swift XCTest methods (including real \`WKWebView\`), and 12/12 iOS 18 simulator UI tests (first run) pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
-- **Boundaries:** One trusted HTTPS origin per shell; does not filter subresources (use CSP); auth, accounts, request authorization, and draft encryption belong to the host app; up to 1 s of unsaved text can be lost on process kill.
+- **Boundaries:** One trusted HTTPS origin per shell (does not open outside websites you do not control); does not filter subresources (use CSP); auth, accounts, request authorization, offline support, draft sync, and draft encryption belong to the host app; up to 1 s of unsaved text can be lost on process kill; one draft defaults to 65,536 bytes.
 
 ## Get started
 
@@ -334,20 +334,21 @@ const comparisonHtml = `<!doctype html>
 </head>
 <body id="top">
 <a class="skip-link" href="#main">Skip to content</a>
-<header class="nav" data-nav data-on="paper">
+<header class="nav" data-nav data-on="white">
   <div class="nav-id">
+    <a class="nav-home" href="${authorUrl}/">Phil Li</a>
     <a class="nav-name" href="../">${escape(name)}</a>
   </div>
   <nav class="nav-links" aria-label="Page">
     <a href="../#demo" data-wide>Demo</a>
-    <a href="../#start">How to use it</a>
+    <a href="../#start">Get started</a>
     <a href="${repo}">GitHub</a>
   </nav>
 </header>
 <main id="main" tabindex="-1">
   <article class="wrap doc">
     <h1 class="section-title">${escape(title)}</h1>
-    <p>${escape(fit)}</p>
+    <p class="lead">${escape(fit)}</p>
     <p>${escape(alternative)}</p>
     <h2 id="options">Side by side</h2>
     <div class="table" tabindex="0" role="region" aria-labelledby="options">
@@ -360,11 +361,11 @@ ${rows.map(([key, ...values]) => `          <tr><th scope="row">${escape(key)}</
     </div>
     <h2 id="faq">Frequently asked questions</h2>
 ${faq.map(([q, a]) => `    <article><h3>${escape(q)}</h3><p>${escape(a)}</p></article>`).join('\n')}
-    <div class="steps-foot"><a class="link" href="../">Try the demo</a><a class="link" href="../setup.md">Setup guide</a><a class="link" href="./index.md">Comparison in Markdown</a></div>
+    <div class="links"><a class="link" href="../">Try the demo</a><a class="link" href="../setup.md">Setup guide</a><a class="link" href="./index.md">Comparison in Markdown</a></div>
   </article>
 </main>
-<footer class="footer stage-section" id="footer" data-compact>
-  <div class="utility">
+<footer class="footer" id="footer" data-scheme="black" data-compact>
+  <div class="end">
     <nav aria-label="Project">
       <ul>
         <li><a href="${repo}">GitHub</a></li>
@@ -376,7 +377,7 @@ ${faq.map(([q, a]) => `    <article><h3>${escape(q)}</h3><p>${escape(a)}</p></ar
       </ul>
     </nav>
     <nav aria-label="Open source by Phil Li">
-      <details open data-more>
+      <details name="end">
       <summary>More open source</summary>
       <ul>
         <li><a href="https://phil8-li.github.io/open-design-system/">Design System</a></li>
@@ -392,14 +393,14 @@ ${faq.map(([q, a]) => `    <article><h3>${escape(q)}</h3><p>${escape(a)}</p></ar
       </ul>
       </details>
     </nav>
-    <div class="utility-end">
-      <details class="notices">
-        <summary>Licenses and notices</summary>
+    <details class="notices" name="end">
+      <summary>Licenses and notices</summary>
+      <div>
         <p>${escape(name)} is available under the <a href="${repo}/blob/main/LICENSE">MIT License</a>.</p>
         <p>This page uses <a href="../fonts/OFL-InstrumentSans.txt">Instrument Sans</a> and <a href="../fonts/OFL-FragmentMono.txt">Fragment Mono</a>, both under the SIL Open Font License 1.1.</p>
-      </details>
-      <a href="#top">Back to top <span aria-hidden="true">&nbsp;↑</span></a>
-    </div>
+      </div>
+    </details>
+    <a href="#top">Back to top <span aria-hidden="true">&nbsp;↑</span></a>
   </div>
 </footer>
 <script type="module">import{initFamily}from"../family-motion.js";initFamily();const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>

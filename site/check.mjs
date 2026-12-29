@@ -17,9 +17,11 @@ assert.deepEqual(doc, tokens(rootBlock), 'Keep design tokens in sync')
 assert.deepEqual(SUPPORTED_PROTOCOL_VERSIONS, entity.facts.versions)
 assert.doesNotMatch(css, /100v[wh]|transition:\s*all\b|@import/)
 assert.doesNotMatch(css.replace(/(?:^:root|^\[data-theme[^\]]+\]|^\.dark)\s*\{[^}]*\}/gm, ''), /#[\da-f]{3,8}\b/i)
-for (const hook of ['data-hero', 'data-hero-scene', 'data-paper']) {
+for (const hook of ['data-hero', 'data-hero-scene', 'data-paper', 'data-beat']) {
   assert.equal(home.match(new RegExp(`\\s${hook}(?=[\\s>])`, 'g'))?.length, 1, `Expected one ${hook}`)
 }
+const factsHtml = home.match(/<ul\b[^>]*\bid="facts"[^>]*>([\s\S]*?)<\/ul>/)?.[1] ?? ''
+assert.equal(factsHtml.match(/<li\b/g)?.length, 4, 'Expected four #facts items')
 assert.match(home, /class="footer-scene" id="footer-stage"/)
 assert.equal(home.match(/<h1[^>]*>([^<]+)<\/h1>/)[1], entity.headline)
 assert.match(home, /<noscript>/)
@@ -84,11 +86,12 @@ function contrast(text, ground, minimum) {
   assert(ratio >= minimum, `${text} on ${ground}: ${ratio.toFixed(2)} < ${minimum}`)
 }
 const pairs = [
-  ...['--ink', '--ink-2', '--ink-3'].flatMap(text => [[text, '--paper', 4.5], [text, '--paper-raised', 4.5]]),
-  ...['--on-stage', '--on-stage-2', '--on-stage-3'].flatMap(text => [[text, '--stage', 4.5], [text, '--stage-section', 4.5]]),
+  ...['--ink', '--ink-2', '--ink-3'].flatMap(text => [[text, '--paper', 4.5], [text, '--paper-soft', 4.5]]),
+  ...['--on-stage', '--on-stage-2', '--on-stage-3'].map(text => [text, '--stage', 4.5]),
+  ['--on-stage', '--twilight', 4.5], ['--on-stage-2', '--water-deep', 4.5],
   ['--ink', '--screen-field', 4.5], ['--ink', '--tab-on', 4.5], ['--ink', '--tab-bar', 4.5],
   ['--tab-off', '--screen', 4.5], ['--tab-off', '--tab-bar', 4.5], ['--tab-dim', '--bar-off', 3],
-  ['--focus', '--paper', 3], ['--focus', '--screen', 3], ['--focus-on-stage', '--stage-section', 3],
+  ['--focus', '--paper', 3], ['--focus', '--screen', 3], ['--focus-on-stage', '--stage', 3],
 ]
 for (const pair of pairs) contrast(...pair)
 console.log(`Static checks passed: ${files.length} files, ${bytes} bytes, ${Object.keys(doc).length} tokens, ${pairs.length} contrast pairs`)
