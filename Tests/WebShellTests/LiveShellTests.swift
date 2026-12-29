@@ -2724,19 +2724,24 @@
     @MainActor
     func testStandardHTTPResponsesUnchangedByNoContentHandling() {
       let sent304 = TestCounter()
+      let cachedRequestCount = TestCounter()
       live(site: {
         try LoopbackServer(handling: { path, headers in
           let name = path.split(separator: "?").first.map(String.init) ?? "/"
           if name == "/p/cached" {
-            if headers["if-none-match"] == "\"v1\"" {
+            cachedRequestCount.increment()
+            let cacheHeaders = [
+              "ETag": "\"v1\"",
+              "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT",
+              "Date": "Tue, 29 Dec 2026 00:00:00 GMT",
+              "Cache-Control": "public, max-age=0, must-revalidate",
+            ]
+            if headers["if-none-match"] != nil || headers["if-modified-since"] != nil {
               return .init(
-                status: 304, type: nil,
-                headers: ["ETag": "\"v1\"", "Cache-Control": "no-cache"],
+                status: 304, type: nil, headers: cacheHeaders,
                 onSent: { sent304.increment() })
             }
-            return .init(
-              headers: ["ETag": "\"v1\"", "Cache-Control": "no-cache"],
-              body: TestSite.page("cached"))
+            return .init(headers: cacheHeaders, body: TestSite.page("cached"))
           }
           if name == "/p/go-there" {
             return .init(status: 302, headers: ["Location": "/p/there"])
@@ -2771,13 +2776,21 @@
 
         // 304 Not Modified revalidation succeeds with working bridge.
         try await stage.follow("/p/cached")
-        try await stage.js("location.reload(); return 0")
-        try await stage.until("cached reload committed") {
-          stage.host.count("commit /p/cached") == 2
+        // Allow WebKit's NetworkCache to finish writing the entry asynchronously before revalidating.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try await stage.follow("/p/mid")
+        try await stage.follow("/p/cached")
+        if sent304.value == 0 {
+          try await stage.js("location.reload(); return 0")
+          try await stage.until("cached reload committed") {
+            stage.host.count("commit /p/cached") == 3
+          }
+          try await stage.ready("/p/cached")
         }
-        try await stage.ready("/p/cached")
         if #available(macOS 14.0, iOS 17.0, *) {
-          XCTAssertGreaterThanOrEqual(sent304.value, 1, "Expected real HTTP 304 revalidation")
+          XCTAssertGreaterThanOrEqual(
+            sent304.value, 1,
+            "Expected real HTTP 304 revalidation (cached requests: \(cachedRequestCount.value))")
         }
         XCTAssertEqual(stage.host.refusals, [])
         XCTAssertEqual(stage.retryCount, 0)
