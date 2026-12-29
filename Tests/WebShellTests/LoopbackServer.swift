@@ -16,6 +16,8 @@ final class LoopbackServer: @unchecked Sendable {
     /// Promises more than `body` and ends the connection after these seconds, so the load fails when
     /// the page is on screen already.
     var breaksAfter: Double?
+    /// Called on the server queue once the response bytes have been handed to the connection.
+    var onSent: (@Sendable () -> Void)? = nil
   }
 
   private let listener: NWListener
@@ -93,6 +95,7 @@ final class LoopbackServer: @unchecked Sendable {
         connection.send(
           content: bytes,
           completion: .contentProcessed { [queue = self.queue] _ in
+            reply.onSent?()
             queue.asyncAfter(deadline: .now() + (reply.breaksAfter ?? 0)) { connection.cancel() }
           })
       }

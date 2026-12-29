@@ -1006,7 +1006,9 @@
       // not double-cancel and inflate metrics.rejectedStaleCallbacks.
       let cancelled = cancelStarted()
       if let cancelled { runtime.cancel(cancelled, on: self) }
-      if cancelled != nil, case .cancel(let reason) = decision {
+      if cancelled != nil, NavigationPolicy.shouldPresentFailure(for: decision, isMainFrame: true),
+        case .cancel(let reason) = decision
+      {
         runtime.refused(
           url, because: NavigationRefusal.Reason(reason, url: url), isUserTap: false, on: self)
       }
@@ -1014,8 +1016,10 @@
     }
 
     private func cancelStarted() -> ShellTransition? {
+      actionTask?.cancel()
       guard let cancelled = tracker.cancelStartedForDisallowedResponse() else { return nil }
       if let prev = startedNavigation {
+        if prev === backNavigation { settleBack() }
         retiredNavigations.add(prev)
         startedNavigation = nil
       }
@@ -1121,7 +1125,10 @@
       if let navigation {
         if navigation === startedNavigation { startedNavigation = nil }
         if navigation === requestedNavigation { requestedNavigation = nil }
-        if retiredNavigations.contains(navigation) { return }
+        if retiredNavigations.contains(navigation) {
+          Task { @MainActor [weak self] in self?.removeOldScripts() }
+          return
+        }
       }
       let isIgnorable = NavigationPolicy.isIgnorableNavigationError(error)
       // The history can name the next page already.
@@ -1140,6 +1147,7 @@
             stoppedLoad = (transition, answer)
             ask(answer)
           }
+          Task { @MainActor [weak self] in self?.removeOldScripts() }
         } else {
           runtime?.fail(transition, on: self)
         }

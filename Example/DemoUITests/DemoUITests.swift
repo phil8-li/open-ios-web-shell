@@ -396,6 +396,7 @@ final class DemoUITests: XCTestCase {
       if let data, !data.isEmpty { box.append(data) }
       if isComplete || error != nil {
         if box.finish(error: error) {
+          connection.stateUpdateHandler = nil
           connection.cancel()
           semaphore.signal()
         }
@@ -422,6 +423,7 @@ final class DemoUITests: XCTestCase {
           completion: .contentProcessed { error in
             if let error {
               if box.finish(error: error) {
+                connection.stateUpdateHandler = nil
                 connection.cancel()
                 semaphore.signal()
               }
@@ -431,11 +433,15 @@ final class DemoUITests: XCTestCase {
           })
       case .failed(let error):
         if box.finish(error: error) {
+          connection.stateUpdateHandler = nil
           connection.cancel()
           semaphore.signal()
         }
       case .cancelled:
-        if box.finish() { semaphore.signal() }
+        if box.finish() {
+          connection.stateUpdateHandler = nil
+          semaphore.signal()
+        }
       default:
         break
       }
@@ -443,6 +449,7 @@ final class DemoUITests: XCTestCase {
     connection.start(queue: queue)
     if semaphore.wait(timeout: .now() + 10) == .timedOut {
       _ = box.finish()
+      connection.stateUpdateHandler = nil
       connection.cancel()
       throw URLError(.timedOut)
     }

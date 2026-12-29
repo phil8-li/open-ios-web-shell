@@ -2483,12 +2483,12 @@
         try LoopbackServer { path in
           let name = path.split(separator: "?").first.map(String.init) ?? "/"
           if name == "/p/home/no-content-bare" {
-            hits.increment()
-            return .init(status: 204, type: nil, delay: 0.4)
+            return .init(status: 204, type: nil, delay: 0.4, onSent: { hits.increment() })
           }
           if name == "/p/home/no-content-html" {
-            hits.increment()
-            return .init(status: 204, type: "text/html; charset=utf-8", delay: 0.4)
+            return .init(
+              status: 204, type: "text/html; charset=utf-8", delay: 0.4,
+              onSent: { hits.increment() })
           }
           if name.hasPrefix("/p/") {
             return .init(body: TestSite.page(String(name.dropFirst(3))))
@@ -2521,6 +2521,7 @@
           }
           try await stage.until("204 settled \(variant)") {
             hits.value == hitsBefore + 1
+              && stage.coordinator.metrics.cancelledTransitions == cancelled + 1
               && stage.coordinator.provisionalTransition(for: "home") == nil
               && !stage.web.isLoading
           }
@@ -2559,6 +2560,7 @@
           try await stage.js("location.href = '\(variant)'; return 0")
           try await stage.until("second 204 settled \(variant)") {
             hits.value == hitsBefore + 2
+              && stage.coordinator.metrics.cancelledTransitions == cancelled + 2
               && stage.coordinator.provisionalTransition(for: "home") == nil
               && !stage.web.isLoading
           }
@@ -2576,6 +2578,7 @@
           XCTAssertTrue(stage.runtime.openDeepLink(stage.url(variant)))
           try await stage.until("deep link 204 settled \(variant)") {
             hits.value == hitsBefore + 3
+              && stage.coordinator.metrics.cancelledTransitions == cancelled + 3
               && stage.coordinator.provisionalTransition(for: "home") == nil
               && !stage.web.isLoading
           }
@@ -2622,21 +2625,20 @@
         try LoopbackServer { path in
           let name = path.split(separator: "?").first.map(String.init) ?? "/"
           if name == "/p/home", initialIsEmpty.value {
-            hits.increment()
             return .init(
               status: 204, type: initialUsesHTML.value ? "text/html; charset=utf-8" : nil,
-              delay: 0.2)
+              delay: 0.2, onSent: { hits.increment() })
           }
           if name == "/p/redir-204" {
             return .init(status: 302, headers: ["Location": "/p/no-content-bare"])
           }
           if name == "/p/no-content-bare" {
-            hits.increment()
-            return .init(status: 204, type: nil, delay: 0.2)
+            return .init(status: 204, type: nil, delay: 0.2, onSent: { hits.increment() })
           }
           if name == "/p/no-content-html" {
-            hits.increment()
-            return .init(status: 204, type: "text/html; charset=utf-8", delay: 0.2)
+            return .init(
+              status: 204, type: "text/html; charset=utf-8", delay: 0.2,
+              onSent: { hits.increment() })
           }
           if name == "/p/inner" {
             return .init(
@@ -2690,7 +2692,7 @@
           try await stage.js(
             "document.querySelector('#sub').contentWindow.location.href = '\(target)'; return 0")
           try await stage.until("subframe 204 \(target)") { hits.value == before + 1 }
-          try await Task.sleep(nanoseconds: 250_000_000)
+          try await Task.sleep(nanoseconds: 400_000_000)
           let marker = await stage.peek("document.querySelector('#sub')?.contentWindow?.marker")
           XCTAssertEqual(marker, "kept", target)
           XCTAssertEqual(stage.host.refusals, [], target)
@@ -2699,10 +2701,12 @@
         }
 
         let pageContentBeforeRedir = stage.coordinator.metrics.pageContentNanoseconds
+        let cancelledBeforeRedir = stage.coordinator.metrics.cancelledTransitions
         let hitsBeforeRedir = hits.value
         try await stage.js("location.href = '/p/redir-204'; return 0")
         try await stage.until("redirect to 204 settled") {
           hits.value == hitsBeforeRedir + 1
+            && stage.coordinator.metrics.cancelledTransitions == cancelledBeforeRedir + 1
             && stage.coordinator.provisionalTransition(for: "home") == nil
             && !stage.web.isLoading
         }
@@ -2725,10 +2729,10 @@
           let name = path.split(separator: "?").first.map(String.init) ?? "/"
           if name == "/p/cached" {
             if headers["if-none-match"] == "\"v1\"" {
-              sent304.increment()
               return .init(
                 status: 304, type: nil,
-                headers: ["ETag": "\"v1\"", "Cache-Control": "no-cache"])
+                headers: ["ETag": "\"v1\"", "Cache-Control": "no-cache"],
+                onSent: { sent304.increment() })
             }
             return .init(
               headers: ["ETag": "\"v1\"", "Cache-Control": "no-cache"],
@@ -2750,9 +2754,15 @@
             return .init(body: TestSite.page(String(name.dropFirst(3))))
           }
           return .init(status: 404, body: "missing")
-        }
+        })
       }) { base in
-        let stage = try TestStage(base: base, tabs: ["home"])
+        // Ephemeral stores disable WebKit's NetworkCache; use an isolated persistent store for 304.
+        let storeID = UUID()
+        let stage = try TestStage(base: base, tabs: ["home"]) {
+          if #available(macOS 14.0, iOS 17.0, *) {
+            $0.websiteDataStore = { WKWebsiteDataStore(forIdentifier: storeID) }
+          }
+        }
         defer { stage.runtime.teardown() }
 
         // 200 OK navigation commits normally.
@@ -2766,7 +2776,9 @@
           stage.host.count("commit /p/cached") == 2
         }
         try await stage.ready("/p/cached")
-        XCTAssertGreaterThanOrEqual(sent304.value, 1, "Expected real HTTP 304 revalidation")
+        if #available(macOS 14.0, iOS 17.0, *) {
+          XCTAssertGreaterThanOrEqual(sent304.value, 1, "Expected real HTTP 304 revalidation")
+        }
         XCTAssertEqual(stage.host.refusals, [])
         XCTAssertEqual(stage.retryCount, 0)
 
@@ -2776,25 +2788,41 @@
 
         // Cross-origin 302 redirect still refuses with .untrustedOrigin.
         try await stage.js("document.querySelector('#hop').click(); return 0")
-        try await stage.until("cross-origin redirect refused") { stage.host.refusals.count == 1 }
+        try await stage.until("cross-origin redirect refused") {
+          stage.host.refusals.count == 1
+            && stage.coordinator.provisionalTransition(for: "home") == nil
+            && !stage.web.isLoading
+        }
         XCTAssertEqual(stage.host.refusals[0].reason, .untrustedOrigin)
         XCTAssertFalse(stage.host.refusals[0].isUserTap)
 
         // Download attribute link still refuses with .download.
         try await stage.js("document.querySelector('#file').click(); return 0")
-        try await stage.until("download refused") { stage.host.refusals.count == 2 }
+        try await stage.until("download refused") {
+          stage.host.refusals.count == 2
+            && stage.coordinator.provisionalTransition(for: "home") == nil
+            && !stage.web.isLoading
+        }
         XCTAssertEqual(stage.host.refusals[1].reason, .download)
         XCTAssertTrue(stage.host.refusals[1].isUserTap)
 
         // Binary attachment (200, unshowable MIME) still refuses with .unsupportedType.
         try await stage.js("location.href = '/p/bin'; return 0")
-        try await stage.until("binary refused") { stage.host.refusals.count == 3 }
+        try await stage.until("binary refused") {
+          stage.host.refusals.count == 3
+            && stage.coordinator.provisionalTransition(for: "home") == nil
+            && !stage.web.isLoading
+        }
         XCTAssertEqual(stage.host.refusals[2].reason, .unsupportedType)
         XCTAssertFalse(stage.host.refusals[2].isUserTap)
 
         // 404 still refuses with .httpStatus(404).
         try await stage.js("document.querySelector('#missing').click(); return 0")
-        try await stage.until("404 refused") { stage.host.refusals.count == 4 }
+        try await stage.until("404 refused") {
+          stage.host.refusals.count == 4
+            && stage.coordinator.provisionalTransition(for: "home") == nil
+            && !stage.web.isLoading
+        }
         XCTAssertEqual(stage.host.refusals[3].reason, .httpStatus(404))
         XCTAssertFalse(stage.host.refusals[3].isUserTap)
 
@@ -2802,6 +2830,10 @@
         XCTAssertEqual(stage.coordinator.metrics.rejectedStaleCallbacks, 0)
         let path = await stage.peek("location.pathname")
         XCTAssertEqual(path, "/p/there")
+        stage.runtime.teardown()
+        if #available(macOS 14.0, iOS 17.0, *) {
+          try? await WKWebsiteDataStore.remove(forIdentifier: storeID)
+        }
       }
     }
   }

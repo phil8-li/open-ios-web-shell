@@ -84,7 +84,7 @@ const server = http.createServer((req, res) => {
       })
     }, delayMs)
     pendingTimers.add(timer)
-    req.on("close", () => {
+    res.on("close", () => {
       if (!res.writableEnded) {
         clearTimeout(timer)
         pendingTimers.delete(timer)
