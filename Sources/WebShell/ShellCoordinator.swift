@@ -593,6 +593,11 @@ public struct ShellCoordinator: Equatable, Sendable {
     session(for: activeDestinationID)?.chromeTakeoverConfirmed ?? false
   }
 
+  func isCleanlyEvicted(_ destinationID: String) -> Bool {
+    guard let slot = slots[slotKey(for: destinationID)] else { return false }
+    return !slot.hasDocument && slot.lastLossReason == .cleanViewEvicted
+  }
+
   /// Distinguishes recoverable WebContent process/eviction states from unrecoverable
   /// memory loss (teardown, unsaved WebContent-only edits, or draft capacity limits).
   public func recoveryState(for destinationID: String) -> ShellRecoveryState {
@@ -639,7 +644,7 @@ public struct ShellCoordinator: Equatable, Sendable {
         hasInMemoryDraft: hasDraft
       )
     }
-    if !slot.hasDocument, slot.lastLossReason == .cleanViewEvicted {
+    if isCleanlyEvicted(destinationID) {
       return ShellRecoveryState(
         destinationID: destinationID,
         memoryState: .recoverableProcess,

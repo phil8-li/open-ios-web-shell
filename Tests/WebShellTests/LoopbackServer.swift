@@ -18,6 +18,10 @@ final class LoopbackServer: @unchecked Sendable {
     var breaksAfter: Double?
     /// Called on the server queue once the response bytes have been handed to the connection.
     var onSent: (@Sendable () -> Void)? = nil
+
+    func didSend(error: Error?) {
+      if error == nil { onSent?() }
+    }
   }
 
   private let listener: NWListener
@@ -94,8 +98,8 @@ final class LoopbackServer: @unchecked Sendable {
         guard !reply.isCut else { return connection.cancel() }
         connection.send(
           content: bytes,
-          completion: .contentProcessed { [queue = self.queue] _ in
-            reply.onSent?()
+          completion: .contentProcessed { [queue = self.queue] error in
+            reply.didSend(error: error)
             queue.asyncAfter(deadline: .now() + (reply.breaksAfter ?? 0)) { connection.cancel() }
           })
       }

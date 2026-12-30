@@ -1001,14 +1001,12 @@
         if let started = tracker.started { runtime.markReady(started.transition) }
         return .allow
       }
-      // Keeps the current page and anything typed into it. A tab without one shows Retry.
+      let presentFailure = NavigationPolicy.shouldPresentFailure(for: decision, isMainFrame: true)
       // Clear and retire the active load once so WebKit's subsequent error-102 callback does
       // not double-cancel and inflate metrics.rejectedStaleCallbacks.
       let cancelled = cancelStarted()
-      if let cancelled { runtime.cancel(cancelled, on: self) }
-      if cancelled != nil, NavigationPolicy.shouldPresentFailure(for: decision, isMainFrame: true),
-        case .cancel(let reason) = decision
-      {
+      if let cancelled { runtime.cancel(cancelled, on: self, noContent: !presentFailure) }
+      if cancelled != nil, presentFailure, case .cancel(let reason) = decision {
         runtime.refused(
           url, because: NavigationRefusal.Reason(reason, url: url), isUserTap: false, on: self)
       }

@@ -140,3 +140,19 @@ test("commands, files and versions in the documentation are those of the reposit
   }
   assert.match(read("CHANGELOG.md"), new RegExp(`^## ${version.replaceAll(".", "\\.")}$`, "m"))
 })
+
+test("README browser draft status starts blank and changes after input", async () => {
+  const statuses = []
+  const client = clientEntry.createShellClient()
+  try {
+    const draft = client.draft("note", { coversPage: true, onStatus: (status) => statuses.push(status) })
+    await assert.rejects(draft.load(), { code: "no-shell" })
+    assert.deepEqual(statuses, [])
+    draft.update("note")
+    await draft.flush()
+    assert.deepEqual(statuses, ["waiting", "unsaved"])
+    assert.match(read("README.md"), /status stays blank until you type/)
+  } finally {
+    client.dispose()
+  }
+})
