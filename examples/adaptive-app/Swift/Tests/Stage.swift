@@ -285,7 +285,11 @@
         """
         (() => {
           const field = document.getElementById("text")
-          return [location.pathname, window.__webShellBridge?.epoch, Math.round(performance.timeOrigin) % 1e8,
+          // WebKit can round timeOrigin differently across reads of the same page.
+          // Keep identity on the Document so even a reload of the same URL gets a new marker.
+          const identity = Symbol.for("adaptive-app.navigation-test.document")
+          document[identity] ??= "\(UUID().uuidString)"
+          return [location.pathname, window.__webShellBridge?.epoch, document[identity],
             document.activeElement?.id || document.activeElement?.tagName, field?.scrollTop / field?.scrollHeight].join("|")
         })()
         """
