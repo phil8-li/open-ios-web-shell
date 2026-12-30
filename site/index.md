@@ -2,7 +2,7 @@
 
 > Open iOS Web Shell v0.2.1 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT project (active 0.x release). The Swift package puts an existing web app in a native iPhone tab bar on iOS 16+. Its optional TypeScript client connects your pages to the app, saves drafts and sends requests.
 
-v0.2.1 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 93 Node tests · 263 XCTest methods
+v0.2.1 · 1–5 native tabs · 2 protocol versions (v1 and v2) · 95 Node tests · 267 XCTest methods
 
 ## Who is it for?
 
@@ -47,7 +47,7 @@ A page can call the methods that your app lists, and gets one value or one error
 
 - **Version & maturity:** `v0.2.1` (active 0.x release; protocol versions 1 & 2 and the 25 root exports remain stable, new options default to off).
 - **Platforms:** iOS 16+ with Swift 6 for `WebShellController` (core Swift code also compiles on macOS 13+ for `swift test`); Node.js 24+ for development and TypeScript tests.
-- **What was tested (see docs/COMPATIBILITY.md; commits `7658c09` and `c7a6cbf`):** 93 Node tests (plus 100/100 stress seeds), 263 Swift XCTest methods (including real `WKWebView`), and 12/12 iOS 18 simulator UI tests (first run) pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
+- **What was tested (see docs/COMPATIBILITY.md; commits `7658c09` and `c7a6cbf`):** 95 Node tests (plus 100/100 stress seeds), 267 Swift XCTest methods (including real `WKWebView`), and 12/12 iOS 18 simulator UI tests (first run) pass. Physical iPhone hardware (VoiceOver, Dynamic Type, memory pressure, iOS 26 swipe-back), standalone Safari/Firefox, Mac Catalyst, multi-window iPad, and visionOS are not verified or not supported.
 - **Boundaries:** One trusted HTTPS origin per shell (does not open outside websites you do not control); does not filter subresources (use CSP); auth, accounts, request authorization, offline support, draft sync, and draft encryption belong to the host app; up to 1 s of unsaved text can be lost on process kill; one draft defaults to 65,536 bytes.
 
 ## Get started

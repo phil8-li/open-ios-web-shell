@@ -649,12 +649,21 @@
       if isTrusted, id == coordinator.activeDestinationID { recover(id) }
     }
 
-    func cancel(_ transition: ShellTransition, on host: WebViewHost) {
+    func cancel(_ transition: ShellTransition, on host: WebViewHost, noContent: Bool = false) {
       guard coordinator.cancel(transitionID: transition.id, epoch: transition.epoch) == .applied
       else { return }
-      // The previous page is still there. Only a tab left without its own page needs Retry.
       let id = transition.destinationID
-      if id == coordinator.activeDestinationID, !coordinator.isDocumentCurrent(for: id) {
+      // Returning to an evicted tab is a recovery even without a prior failure.
+      if noContent, transition.kind != .recovery, !coordinator.needsRecovery(id),
+        !coordinator.isCleanlyEvicted(id)
+      {
+        // A shared deep link selected its target before the response. Keep the visible page's tab.
+        let shown = coordinator.shownDestinationID(for: id)
+        if options.sharedWebView, shown != id, id == coordinator.activeDestinationID {
+          _ = coordinator.selectDestination(shown, source: .web)
+          showActiveTab()
+        }
+      } else if id == coordinator.activeDestinationID, !coordinator.isDocumentCurrent(for: id) {
         coordinator.hideDocument(for: id)
         hideBehindRetry(host)
       }

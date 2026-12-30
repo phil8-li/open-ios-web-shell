@@ -2232,3 +2232,36 @@ test("Example/web/notes-client.js preserves early edits, handles cancelled share
     assert.deepEqual(mock.saved, ["after late connect"])
   }
 })
+
+test("example bounds delayed responses and ends them on SIGTERM", async (t) => {
+  const { default: http } = await import("node:http")
+  const { EventEmitter } = await import("node:events")
+  let handle, closed = false, idleClosed = false
+  t.mock.method(http, "createServer", (handler) => {
+    handle = handler
+    return {
+      listen() {},
+      close() { closed = true },
+      closeIdleConnections() { idleClosed = true },
+    }
+  })
+  const signals = new Map()
+  t.mock.method(process, "on", (signal, handler) => signals.set(signal, handler))
+  await import("./Example/serve.mjs")
+  const request = () => {
+    const res = new EventEmitter()
+    res.writeHead = (status) => { res.status = status }
+    res.end = () => { res.writableEnded = true }
+    handle({ method: "GET", url: "/no-content?delay=5000" }, res)
+    return res
+  }
+  const pending = Array.from({ length: 64 }, request)
+  const excess = request()
+  pending.pop().emit("close")
+  pending.push(request())
+  assert.ok(pending.every((res) => !res.writableEnded))
+  signals.get("SIGTERM")()
+  assert.equal(pending.filter((res) => res.writableEnded).length, 64)
+  assert.equal(excess.status, 503)
+  assert.ok(excess.writableEnded && closed && idleClosed)
+})

@@ -2,6 +2,14 @@
 
 There are no tags and no npm releases. A version is a commit on `main`.
 
+## Unreleased
+
+### Fixed
+
+- A recovery load that returns HTTP 204 shows Retry, including when a tab selection or deep link returns to an evicted tab.
+- A first HTTP 204 ends loading without showing Retry. A shared web view keeps the visible tab and its text when a deep link to another tab returns 204.
+- The example server limits delayed responses and ends them on shutdown. The test server counts only successful sends.
+
 ## 0.2.1
 
 Fixes in the Swift package, and tests that say more. The JavaScript of the npm package is the same as in 0.2.0, and no name changed.

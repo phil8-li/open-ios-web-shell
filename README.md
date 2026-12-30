@@ -70,7 +70,7 @@ A page with one note. The app keeps the text when the page or the app ends.
 </html>
 ```
 
-Serve the folder with `python3 -m http.server 8080 --bind 127.0.0.1`. In a browser, the page works and says `unsaved`.
+Serve the folder with `python3 -m http.server 8080 --bind 127.0.0.1`. In a browser without the app, the status stays blank until you type. It then changes from `waiting` to `unsaved`.
 
 **2. The app.** Make an iOS app in Xcode, add the package, and replace the file that has `@main`:
 

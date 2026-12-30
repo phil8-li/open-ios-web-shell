@@ -49,7 +49,8 @@ function safeResolve(root, relativePath) {
 }
 
 let noContentCount = 0
-const pendingTimers = new Set()
+const maxPendingResponses = 64
+const pendingTimers = new Map()
 
 const server = http.createServer((req, res) => {
   if (req.method !== "GET" && req.method !== "HEAD") {
@@ -69,6 +70,11 @@ const server = http.createServer((req, res) => {
   const pathname = url.pathname
 
   if (pathname === "/no-content") {
+    if (pendingTimers.size >= maxPendingResponses) {
+      res.writeHead(503)
+      res.end()
+      return
+    }
     const rawDelay = Number.parseInt(url.searchParams.get("delay") ?? "500", 10)
     const delayMs = Number.isFinite(rawDelay) ? Math.min(Math.max(rawDelay, 0), 5000) : 500
     const headers = { "cache-control": "no-store" }
@@ -83,7 +89,7 @@ const server = http.createServer((req, res) => {
         noContentCount += 1
       })
     }, delayMs)
-    pendingTimers.add(timer)
+    pendingTimers.set(timer, res)
     res.on("close", () => {
       if (!res.writableEnded) {
         clearTimeout(timer)
@@ -145,9 +151,16 @@ const server = http.createServer((req, res) => {
 })
 
 function shutdown() {
-  for (const timer of pendingTimers) clearTimeout(timer)
+  for (const [timer, res] of pendingTimers) {
+    clearTimeout(timer)
+    if (!res.writableEnded && !res.destroyed) {
+      res.writeHead(503, { connection: "close" })
+      res.end()
+    }
+  }
   pendingTimers.clear()
   server.close(() => process.exit(0))
+  server.closeIdleConnections()
 }
 process.on("SIGINT", shutdown)
 process.on("SIGTERM", shutdown)

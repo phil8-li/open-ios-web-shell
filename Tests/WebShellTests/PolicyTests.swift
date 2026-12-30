@@ -532,7 +532,7 @@ final class PolicyTests: XCTestCase {
     // Untrusted and missing-URL 204 responses still fail closed with origin/URL errors first.
     for canShowMIME in [false, true] {
       let foreignMain = NavigationPolicy.response(
-        url: URL(string: "https://other.org/action"),
+        url: URL(string: "https://other.example/action"),
         statusCode: 204,
         canShowMIME: canShowMIME,
         isMainFrame: true,
@@ -542,7 +542,7 @@ final class PolicyTests: XCTestCase {
       XCTAssertTrue(NavigationPolicy.shouldPresentFailure(for: foreignMain, isMainFrame: true))
 
       let foreignSub = NavigationPolicy.response(
-        url: URL(string: "https://other.org/frame"),
+        url: URL(string: "https://other.example/frame"),
         statusCode: 204,
         canShowMIME: canShowMIME,
         isMainFrame: false,

@@ -2650,14 +2650,16 @@
           return .init(status: 404, body: "missing")
         }
       }) { base in
-        // Initial load returning 204 shows Retry (not stuck blank) without refusal or markReady.
+        // An empty first response ends loading without a failure. A later deep link still works.
         for useHTML in [false, true] {
           initialIsEmpty.set(true)
           initialUsesHTML.set(useHTML)
+          let before = hits.value
           let stage = try TestStage(base: base, tabs: ["home"])
           defer { stage.runtime.teardown() }
-          try await stage.until("initial 204 retry html=\(useHTML)") {
-            stage.retryTabs == ["home"] && !stage.web.isLoading
+          try await stage.until("initial 204 settled html=\(useHTML)") {
+            hits.value == before + 1 && !stage.web.isLoading
+              && stage.coordinator.metrics.cancelledTransitions == 1
               && stage.coordinator.provisionalTransition(for: "home") == nil
           }
           XCTAssertEqual(stage.coordinator.metrics.pageContentNanoseconds, 0)
@@ -2665,8 +2667,10 @@
           XCTAssertEqual(stage.coordinator.metrics.refusedNavigations, 0)
           XCTAssertEqual(stage.coordinator.metrics.rejectedStaleCallbacks, 0)
 
+          XCTAssertEqual(stage.retryCount, 0)
+          XCTAssertFalse(stage.coordinator.needsRecovery("home"))
           initialIsEmpty.set(false)
-          XCTAssertTrue(stage.runtime.recover("home"))
+          XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/home")))
           try await stage.ready("/p/home")
           XCTAssertEqual(stage.retryTabs, [])
         }
@@ -2722,8 +2726,142 @@
     }
 
     @MainActor
+    func testNoContentDuringRecoveryRestoresRetry() {
+      let recovering = TestFlag()
+      let evict = TestFlag()
+      let types = [
+        "html": "text/html", "plain": "text/plain", "json": "application/json",
+        "binary": "application/octet-stream",
+      ]
+      live(site: {
+        try LoopbackServer { path in
+          let id = path.dropFirst("/p/".count).split(separator: "/").first.map(String.init) ?? ""
+          if recovering.value { return .init(status: 204, type: types[id]) }
+          return evict.value ? .init(body: TestSite.page(id)) : .init(isCut: true)
+        }
+      }) { base in
+        for (shared, evicted, deepLink) in [(false, false, false), (true, false, false),
+                                            (false, true, false), (false, true, true)] {
+          for id in ["untyped"] + types.keys.sorted() {
+            recovering.set(false)
+            evict.set(evicted)
+            let stage = try TestStage(base: base, tabs: evicted ? [id, "guide"] : [id]) {
+              $0.sharedWebView = shared
+              if evicted { $0.maxActiveWebViews = 1 }
+            }
+            defer { stage.runtime.teardown() }
+            if evicted {
+              try await stage.ready("/p/\(id)")
+              stage.selectTab("guide")
+              try await stage.ready("/p/guide")
+              XCTAssertEqual(stage.runtime.activeViewCount, 1)
+              XCTAssertFalse(stage.coordinator.needsRecovery(id))
+            } else {
+              try await stage.until("failed load") { stage.retryTabs.contains(id) }
+            }
+            recovering.set(true)
+            let cancellations = stage.coordinator.metrics.cancelledTransitions
+            if deepLink {
+              XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/\(id)/empty")))
+            } else if evicted {
+              stage.selectTab(id)
+            } else {
+              XCTAssertTrue(stage.runtime.recover(id))
+            }
+            XCTAssertEqual(stage.coordinator.provisionalTransition(for: id)?.kind, deepLink ? .deepLink : .recovery)
+            XCTAssertEqual(stage.retryTabs, [])
+            try await stage.until("recovery cancelled") {
+              stage.coordinator.metrics.cancelledTransitions == cancellations + 1
+                && stage.coordinator.provisionalTransition(for: id) == nil
+            }
+            XCTAssertTrue(stage.coordinator.needsRecovery(id))
+            XCTAssertEqual(stage.retryTabs, [id], "shared=\(shared), evicted=\(evicted), tab=\(id)")
+          }
+        }
+      }
+    }
+
+    @MainActor
+    func testSharedDeepLinkNoContentKeepsVisibleTab() {
+      let hits = TestCounter()
+      live(site: {
+        try LoopbackServer { path in
+          if path == "/p/guide/empty" {
+            return .init(status: 204, type: nil, onSent: { hits.increment() })
+          }
+          return .init(body: TestSite.page("home"))
+        }
+      }) { base in
+        let stage = try TestStage(base: base) { $0.sharedWebView = true }
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        try await stage.type("keep this")
+        let epoch = try XCTUnwrap(stage.coordinator.session(for: "home")?.epoch)
+        XCTAssertTrue(stage.runtime.openDeepLink(stage.url("/p/guide/empty")))
+        XCTAssertEqual(stage.selected, "guide")
+        try await stage.until("shared 204 settled") {
+          hits.value == 1 && stage.coordinator.metrics.cancelledTransitions == 1
+            && stage.coordinator.provisionalTransition(for: "guide") == nil && !stage.web.isLoading
+        }
+        XCTAssertEqual(stage.retryCount, 0)
+        XCTAssertEqual(stage.selected, "home")
+        XCTAssertTrue(stage.coordinator.canCauseVisibleEffects("home"))
+        XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, epoch)
+        let typed = await stage.typed
+        XCTAssertEqual(typed, "keep this")
+        XCTAssertEqual(stage.host.refusals, [])
+      }
+    }
+
+    @MainActor
+    func testLateNoContentFailureDuringNewLoad() {
+      live(site: {
+        try LoopbackServer { path in
+          if path == "/p/empty" { return .init(status: 204, type: nil) }
+          return .init(body: TestSite.page(String(path.dropFirst(3))), delay: path == "/p/new" ? 0.5 : 0)
+        }
+      }) { base in
+        let stage = try TestStage(base: base, tabs: ["home"])
+        defer { stage.runtime.teardown() }
+        try await stage.ready("/p/home")
+        let web = stage.web
+        let host = try XCTUnwrap(web.navigationDelegate as? WebViewHost)
+        let old = try XCTUnwrap(web.load(URLRequest(url: stage.url("/p/empty"))))
+        try await stage.until("204 cancelled") {
+          stage.coordinator.metrics.cancelledTransitions == 1 && !web.isLoading
+        }
+        try await stage.js("location.href = '/p/new'; return 0")
+        try await stage.until("new navigation started") {
+          stage.coordinator.provisionalTransition(for: "home")?.url == stage.url("/p/new")
+        }
+        let before = stage.coordinator
+        let next = try XCTUnwrap(before.provisionalTransition(for: "home"))
+        let error = NSError(
+          domain: NavigationPolicy.webKitErrorDomain,
+          code: NavigationPolicy.frameLoadInterruptedByPolicyChangeCode)
+        host.webView(web, didFailProvisionalNavigation: old, withError: error)
+        XCTAssertEqual(stage.coordinator, before)
+        try await stage.ready("/p/new")
+        XCTAssertEqual(stage.coordinator.session(for: "home")?.epoch, next.epoch)
+        XCTAssertEqual(stage.coordinator.metrics.cancelledTransitions, 1)
+        XCTAssertEqual(stage.coordinator.metrics.rejectedStaleCallbacks, 0)
+        XCTAssertEqual(stage.retryCount, 0)
+      }
+    }
+
+    func testSendErrorDoesNotCountAsSent() {
+      let sent = TestCounter()
+      let reply = LoopbackServer.Reply(onSent: { sent.increment() })
+      reply.didSend(error: URLError(.networkConnectionLost))
+      XCTAssertEqual(sent.value, 0)
+      reply.didSend(error: nil)
+      XCTAssertEqual(sent.value, 1)
+    }
+
+    @MainActor
     func testStandardHTTPResponsesUnchangedByNoContentHandling() {
       let sent304 = TestCounter()
+      let validations = TestCounter()
       let cachedRequestCount = TestCounter()
       live(site: {
         try LoopbackServer(handling: { path, headers in
@@ -2732,11 +2870,14 @@
             cachedRequestCount.increment()
             let cacheHeaders = [
               "ETag": "\"v1\"",
-              "Last-Modified": "Wed, 21 Oct 2015 07:28:00 GMT",
-              "Date": "Tue, 29 Dec 2026 00:00:00 GMT",
               "Cache-Control": "public, max-age=0, must-revalidate",
             ]
-            if headers["if-none-match"] != nil || headers["if-modified-since"] != nil {
+            if let validator = headers["if-none-match"] {
+              validations.increment()
+              XCTAssertEqual(cachedRequestCount.value, 2)
+              XCTAssertEqual(validator, cacheHeaders["ETag"])
+            }
+            if headers["if-none-match"] == cacheHeaders["ETag"] {
               return .init(
                 status: 304, type: nil, headers: cacheHeaders,
                 onSent: { sent304.increment() })
@@ -2780,17 +2921,13 @@
         try await Task.sleep(nanoseconds: 500_000_000)
         try await stage.follow("/p/mid")
         try await stage.follow("/p/cached")
-        if sent304.value == 0 {
-          try await stage.js("location.reload(); return 0")
-          try await stage.until("cached reload committed") {
-            stage.host.count("commit /p/cached") == 3
-          }
-          try await stage.ready("/p/cached")
-        }
+        XCTAssertEqual(cachedRequestCount.value, 2)
+        XCTAssertEqual(stage.host.count("commit /p/cached"), 2)
+        // Older ephemeral stores may send two unconditional GETs. Check every validator
+        // we see, even when the store cannot guarantee a revalidation.
+        XCTAssertEqual(sent304.value, validations.value)
         if #available(macOS 14.0, iOS 17.0, *) {
-          XCTAssertGreaterThanOrEqual(
-            sent304.value, 1,
-            "Expected real HTTP 304 revalidation (cached requests: \(cachedRequestCount.value))")
+          XCTAssertEqual(sent304.value, 1)
         }
         XCTAssertEqual(stage.host.refusals, [])
         XCTAssertEqual(stage.retryCount, 0)
